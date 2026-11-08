@@ -74,3 +74,35 @@ and restarted that container. The worker recovered the original task ID,
 sealed the run, and published exactly one distinct section **128.78 seconds**
 after the interrupted request disconnected. The live shared API and worker
 remained healthy. The temporary stack was removed after the test.
+
+### Publication wait through the US East MaaS proxy
+
+The staged publication gate previously returned HTTP 503 immediately when
+a read arrived during publication. The candidate gives Atlas overview and
+the metadata reads used by MaaS Explore summary up to two seconds to acquire
+the shared gate. The route still reads only after admission. Longer
+publications can still return 503 with Retry-After.
+
+Built the complete Linux amd64 BrainAPI image from `1ecf27c` using the
+repository Dockerfile. Tested it on a private Docker network on the US East
+shared VM with isolated databases and broker. MaaS ran its real Next.js
+routes, session authorization, rate limiter, and upstream client from
+`4165219` in development mode with Webpack. The temporary checkout had
+its unrelated startup instrumentation disabled so the route could compile.
+
+A controlled 1.45 second publication hold reproduced the gate's 503 on a
+control endpoint. During the same hold, the MaaS Atlas request waited and
+returned 200 after the gate reopened. Both load runs published all 88
+sections once. The workload used synthetic crawl content and embeddings.
+
+| MaaS Atlas probe | HTTP 200 | HTTP 503 | Transport failures | Successful p95 | Successful p99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| About 8 requests/s | 595 | 0 | 58 | 3.87 s | 7.75 s |
+| 2 requests/s | 156 | 0 | 0 | 6.76 s | 8.75 s |
+
+The staging MaaS development process exhausted its container memory at
+the higher rate and also exited before the cold-summary check after the
+lower-rate run. Summary smoke returned 200 before the test load. The
+measured tail latency exceeded the 2 second rollout threshold in both
+runs. Keep the rollout gate open for a production-built MaaS proxy with
+representative resources.
