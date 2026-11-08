@@ -136,3 +136,27 @@ There were zero HTTP 503s or transport failures during the import run.
 MaaS remained healthy without an OOM kill. The p99 gate passed on the
 synthetic crawl and embedding workload. The validation used staging
 services only.
+
+### EU Central production rollout
+
+The shared host had already received atomic publication and Chat preload
+fixes by the rollout window. Release `a8f9b30` integrates those changes
+with the section recovery and Explore work. Its cloud image derives
+from the running Chat image and includes the integrated source tree.
+
+The merged candidate passed 84 focused tests. On the EU host, an
+isolated preflight against the exact cloud image served 1,000 Explore
+requests during an atomic publication hold with p99 at 706.50 ms. This
+preflight hit the BrainAPI endpoint directly. The 169.42 ms MaaS proxy
+result above was measured on the earlier staged release.
+
+The completed EPTWTS import and idle worker allowed the API and then
+the worker to move to `brainapi-cloud-runtime:integrated-a8f9b30`.
+Both became healthy. An authenticated Explore metadata request returned
+HTTP 200 through both the API and the public BrainAPI proxy.
+
+The prior Compose override is saved on the host at
+`/opt/deployment/docker-compose.override.yaml.before-integrated-a8f9b30`.
+It pins API `chat-28d19f9` and worker `atomic-worker-006959e`. The
+corresponding `.api-only` backup keeps the new API and restores the
+prior worker image.
