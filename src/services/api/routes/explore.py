@@ -3,6 +3,8 @@
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from psycopg2.errors import LockNotAvailable, QueryCanceled
+from psycopg2.pool import PoolError
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -99,6 +101,11 @@ async def read(brain_id, **kwargs):
         )
     try:
         return await run_in_threadpool(atlas_store().read, brain_id, **kwargs)
+    except (LockNotAvailable, QueryCanceled, PoolError):
+        raise HTTPException(
+            503, detail="Explore is temporarily busy. Try again shortly.",
+            headers={"Retry-After": "2"},
+        ) from None
     except SnapshotExpired:
         raise HTTPException(
             409, detail="The overview has expired. Return to the overview to refresh."

@@ -137,3 +137,33 @@ def test_failed_build_keeps_previous_snapshot_and_releases_claim(store):
     after = store.read("test-brain")
     assert after["snapshotId"] == before
     assert after["status"] == "failed"
+
+
+def test_warm_atlas_reads_bypass_schema_initialization_lock(store):
+    task = Mock()
+    with patch.dict(
+        "sys.modules", {"src.workers.tasks.explore": SimpleNamespace(build_atlas=task)}
+    ):
+        store.overview("test-brain")
+    store.build("test-brain", task.apply_async.call_args.kwargs["args"][1])
+    with store.graph._connection("test-brain") as conn:
+        with psycopg2.connect(conn.dsn) as contender, contender.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(19650614)")
+            # A regression must fail quickly, even if it attempts the old lock.
+            with conn.cursor() as reader:
+                reader.execute("SET statement_timeout = '500ms'")
+            conn.commit()
+            assert store.read("test-brain")["status"] == "ready"
+        contender.close()
+
+
+def test_overview_restarts_after_clearing_atlas_state(store):
+    task = Mock()
+    with patch.dict(
+        "sys.modules", {"src.workers.tasks.explore": SimpleNamespace(build_atlas=task)}
+    ):
+        store.overview("test-brain")
+        with store.transaction("test-brain") as cur:
+            cur.execute("TRUNCATE explore_state")
+        assert store.read("test-brain")["status"] == "building"
+        assert task.apply_async.call_count == 2

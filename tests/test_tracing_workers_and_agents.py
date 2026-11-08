@@ -1,5 +1,6 @@
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.lib.tracing import LocalTraceQueue, TraceEventType, TraceTracker
@@ -15,6 +16,19 @@ class WorkerTracingTests(unittest.TestCase):
     def tearDown(self):
         tracing_workers.tracer = self.original_tracer
         tracing_workers._task_context.runs = {}
+
+    def test_worker_records_wait_for_published_unscheduled_tasks(self):
+        headers = {}
+        with patch.object(tracing_workers.time, "time", return_value=10):
+            tracing_workers._stamp_task_publish(headers)
+        task = SimpleNamespace(name="demo.task", request=SimpleNamespace(headers=headers))
+        with patch.object(tracing_workers.time, "time", return_value=10.25):
+            tracing_workers._trace_task_prerun(task=task, task_id="queued")
+        tracing_workers._trace_task_postrun(task=task, task_id="queued")
+        waits = [event for event in self.tracker.queue.drain() if event.name.endswith(".queue_wait")]
+        self.assertEqual([event.duration_ms for event in waits], [250])
+        task.request.eta = "2026-11-08T17:30:00Z"
+        self.assertIsNone(tracing_workers._queue_wait_ms(task))
 
     def test_worker_signals_record_start_sla_and_failure(self):
         tracing_workers._trace_task_prerun(

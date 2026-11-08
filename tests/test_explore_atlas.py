@@ -5,6 +5,8 @@ from unittest.mock import Mock, patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from psycopg2.errors import LockNotAvailable
+from psycopg2.pool import PoolError
 
 from src.services.api.dependencies import get_brain_id
 from src.services.api.routes.explore import explore_router
@@ -111,7 +113,13 @@ def test_api_passes_authorized_brain_and_filters(api):
 
 @pytest.mark.parametrize(
     "error,status",
-    [(SnapshotExpired(), 409), (InvalidCursor(), 422), (KeyError("gone"), 404)],
+    [
+        (SnapshotExpired(), 409),
+        (InvalidCursor(), 422),
+        (KeyError("gone"), 404),
+        (LockNotAvailable(), 503),
+        (PoolError(), 503),
+    ],
 )
 def test_api_recoverable_errors(api, error, status):
     with (
@@ -119,12 +127,10 @@ def test_api_recoverable_errors(api, error, status):
         patch("src.services.api.routes.explore.atlas_store") as store,
     ):
         store.return_value.read.side_effect = error
-        assert (
-            api.get(
-                "/retrieve/explore/v1/communities/group:one?snapshot=old"
-            ).status_code
-            == status
-        )
+        response = api.get("/retrieve/explore/v1/communities/group:one?snapshot=old")
+        assert response.status_code == status
+        if status == 503:
+            assert response.headers["Retry-After"] == "2"
 
 
 def test_older_graph_backend_has_explicit_fallback(api):

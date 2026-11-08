@@ -49,7 +49,33 @@ def _metadata(task_id: str, task_name: str, args=None, kwargs=None) -> dict[str,
     }
 
 
+_PUBLISHED_AT_HEADER = "brainapi_published_at"
+
+
+def _stamp_task_publish(headers=None, **_):
+    if headers is not None:
+        # Retries publish a new attempt; broker redeliveries keep their age.
+        headers[_PUBLISHED_AT_HEADER] = time.time()
+
+
+def _queue_wait_ms(task) -> float | None:
+    request = getattr(task, "request", None)
+    if getattr(request, "eta", None):
+        # Scheduled delay is intentional and should not inflate queue waits.
+        return None
+    published = (getattr(request, "headers", None) or {}).get(_PUBLISHED_AT_HEADER)
+    now = time.time()
+    if type(published) not in (int, float) or not 0 < published <= now:
+        return None
+    return (now - published) * 1000
+
+
 def install_celery_tracing(_app=None, service_name: str = "brainapi-worker") -> None:
+    signals.before_task_publish.connect(
+        _stamp_task_publish,
+        weak=False,
+        dispatch_uid=f"{service_name}.trace.before_task_publish",
+    )
     signals.task_prerun.connect(
         _trace_task_prerun,
         weak=False,
@@ -84,6 +110,15 @@ def _trace_task_prerun(sender=None, task_id=None, task=None, args=None, kwargs=N
         operation=resolved_task_name,
         metadata=_metadata(resolved_task_id, resolved_task_name, args, kwargs),
     )
+    queue_wait_ms = _queue_wait_ms(task)
+    if queue_wait_ms is not None:
+        tracer.publish(
+            "latency",
+            f"{resolved_task_name}.queue_wait",
+            service="brainapi-worker",
+            operation=resolved_task_name,
+            duration_ms=queue_wait_ms,
+        )
 
 
 def _trace_task_postrun(sender=None, task_id=None, task=None, args=None, kwargs=None, retval=None, state=None, **_):

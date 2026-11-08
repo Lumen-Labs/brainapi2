@@ -45,6 +45,17 @@ _DEFAULT_MAX_CONN = max(16, int(os.getenv("CELERY_WORKER_CONCURRENCY") or 4) * 4
 _MAINTENANCE_FALLBACK_DB = "postgres"
 
 
+def _nonnegative_env(name: str) -> int:
+    value = int(os.getenv(name) or 0)
+    if value < 0:
+        raise ValueError(f"{name} must be nonnegative")
+    return value
+
+
+class PoolCapacityExceeded(psycopg2.pool.PoolError):
+    """The process has reached its checkout budget."""
+
+
 def _maintenance_dbname() -> str:
     return getattr(config.postgresql, "maintenance_database", None) or _MAINTENANCE_FALLBACK_DB
 
@@ -59,6 +70,8 @@ class _PoolRegistry:
         self._lock = threading.RLock()
         self._borrowed: dict[str, int] = {}
         self._pid: Optional[int] = None
+        self._checkout_limit = _nonnegative_env("POSTGRES_POOL_MAX_CHECKED_OUT")
+        self._statement_timeout_ms = _nonnegative_env("POSTGRES_STATEMENT_TIMEOUT_MS")
 
     def _reset_if_forked(self) -> None:
         current = os.getpid()
@@ -94,6 +107,10 @@ class _PoolRegistry:
                 user=config.postgresql.username,
                 password=config.postgresql.password,
                 dbname=dbname,
+                connect_timeout=3,
+                options=f"-c statement_timeout={self._statement_timeout_ms}"
+                if self._statement_timeout_ms else None,
+                application_name=os.getenv("POSTGRES_APPLICATION_NAME") or "brainapi",
             )
             self._pools[dbname] = pool
             self._evict_if_needed(keep=dbname)
@@ -102,6 +119,10 @@ class _PoolRegistry:
     @contextmanager
     def borrow(self, dbname: str):
         with self._lock:
+            self._reset_if_forked()
+            if self._checkout_limit and sum(self._borrowed.values()) >= self._checkout_limit:
+                logger.warning("PostgreSQL checkout budget exhausted (limit=%d)", self._checkout_limit)
+                raise PoolCapacityExceeded("PostgreSQL checkout budget exhausted")
             pool = self.get(dbname)
             conn = pool.getconn()
             self._borrowed[dbname] = self._borrowed.get(dbname, 0) + 1

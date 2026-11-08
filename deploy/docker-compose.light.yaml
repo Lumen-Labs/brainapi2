@@ -81,7 +81,7 @@ services:
     networks: [appnet]
     restart: unless-stopped
     security_opt: [no-new-privileges:true]
-    mem_limit: 768m
+    mem_limit: ${POSTGRES_MEMORY_LIMIT:-768m}
     cpus: 0.35
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
@@ -91,6 +91,11 @@ services:
 
   brainapi:
     <<: *brainapi-common
+    environment:
+      <<: *brainapi-environment
+      POSTGRES_APPLICATION_NAME: brainapi-api
+      POSTGRES_POOL_MAX_CHECKED_OUT: ${POSTGRES_API_POOL_MAX_CHECKED_OUT:-0}
+      POSTGRES_STATEMENT_TIMEOUT_MS: ${POSTGRES_API_STATEMENT_TIMEOUT_MS:-0}
     command: [-m, uvicorn, src.services.api.app:app, --host, 0.0.0.0, --port, "8000", --workers, "1", --timeout-keep-alive, "30", --limit-concurrency, "50"]
     depends_on:
       redis: {condition: service_healthy}
@@ -107,6 +112,11 @@ services:
 
   brainapi-worker:
     <<: *brainapi-common
+    environment:
+      <<: *brainapi-environment
+      POSTGRES_APPLICATION_NAME: brainapi-worker
+      POSTGRES_POOL_MAX_CHECKED_OUT: ${POSTGRES_WORKER_POOL_MAX_CHECKED_OUT:-0}
+      POSTGRES_STATEMENT_TIMEOUT_MS: ${POSTGRES_WORKER_STATEMENT_TIMEOUT_MS:-0}
     command: [-m, celery, -A, src.workers.app, worker, --loglevel=info, --pool=threads, --without-gossip, --without-mingle, --concurrency=1, --max-tasks-per-child=50]
     depends_on:
       redis: {condition: service_healthy}
@@ -129,6 +139,9 @@ services:
     <<: *brainapi-common
     environment:
       <<: *brainapi-environment
+      POSTGRES_APPLICATION_NAME: brainapi-mcp
+      POSTGRES_POOL_MAX_CHECKED_OUT: ${POSTGRES_MCP_POOL_MAX_CHECKED_OUT:-0}
+      POSTGRES_STATEMENT_TIMEOUT_MS: ${POSTGRES_MCP_STATEMENT_TIMEOUT_MS:-0}
       MCP_OAUTH_ISSUER_URL: ${MCP_OAUTH_ISSUER_URL:-}
       MCP_RESOURCE_SERVER_URL: ${MCP_RESOURCE_SERVER_URL:-}
     command: [-m, uvicorn, src.services.mcp.app:app, --host, 0.0.0.0, --port, "8001", --timeout-keep-alive, "30"]
