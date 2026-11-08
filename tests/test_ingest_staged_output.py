@@ -223,3 +223,49 @@ def test_staging_vector_lookup_sees_inserts_and_removals():
     adapter.vector_store.get_by_ids.assert_not_called()
     adapter.get_by_ids(ids, "relationships", "brain")
     adapter.vector_store.get_by_ids.assert_called_once_with(ids, "relationships", "brain")
+
+
+def test_explore_waits_for_publication_without_reading_partial_data(monkeypatch):
+    import asyncio
+    from contextlib import contextmanager
+
+    from src.services.api.middlewares import ingest_publication as middleware
+
+    busy = True
+    attempts = []
+    responses = []
+
+    @contextmanager
+    def gate(brain):
+        attempts.append(brain)
+        if busy:
+            raise middleware.BrainPublicationBusy
+        yield
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            responses.append(message["status"])
+
+    async def app(scope, receive, send):
+        assert not busy
+        await send({"type": "http.response.start", "status": 200})
+
+    async def publish():
+        nonlocal busy
+        await asyncio.sleep(0.02)
+        busy = False
+
+    async def check():
+        scope = {"type": "http", "method": "GET", "state": {"brain_id": "brain"}}
+        guarded = middleware.IngestPublicationMiddleware(app)
+        await guarded({**scope, "path": "/retrieve"}, None, send)
+        await asyncio.gather(
+            guarded({**scope, "path": "/retrieve/explore/v1/overview"}, None, send),
+            publish(),
+        )
+
+    monkeypatch.setenv("STAGED_INGESTION_ENABLED", "1")
+    monkeypatch.setattr(middleware, "brain_access", gate)
+    asyncio.run(check())
+    assert responses == [503, 200]
+    assert len(attempts) >= 3

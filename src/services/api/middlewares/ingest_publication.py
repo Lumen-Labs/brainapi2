@@ -9,6 +9,18 @@ from starlette.responses import JSONResponse
 from src.core.saving.ingest_access_gate import BrainPublicationBusy, brain_access
 
 
+# These reads power MaaS Explore. Let a brief publication finish before
+# responding, while still requiring the same shared gate as other reads.
+_EXPLORE_READS = frozenset({
+    "/retrieve/explore/v1/overview",
+    "/meta/summary",
+    "/meta/entity-properties",
+    "/meta/entity-labels",
+    "/meta/relationships-properties",
+})
+_EXPLORE_PUBLICATION_WAIT_SECONDS = 2.0
+
+
 class IngestPublicationMiddleware:
     def __init__(self, app):
         self.app = app
@@ -29,17 +41,26 @@ class IngestPublicationMiddleware:
             await self.app(scope, receive, send)
             return
 
-        access = brain_access(brain_id)
-        try:
-            await run_in_threadpool(access.__enter__)
-        except BrainPublicationBusy:
-            response = JSONResponse(
-                {"detail": "Brain data is being published. Try again shortly."},
-                status_code=503,
-                headers={"Retry-After": "2"},
-            )
-            await response(scope, receive, send)
-            return
+        wait = scope.get("method") == "GET" and path.rstrip("/") in _EXPLORE_READS
+        deadline = anyio.current_time() + (_EXPLORE_PUBLICATION_WAIT_SECONDS if wait else 0)
+        delay = 0.05
+        while True:
+            access = brain_access(brain_id)
+            try:
+                await run_in_threadpool(access.__enter__)
+                break
+            except BrainPublicationBusy:
+                remaining = deadline - anyio.current_time()
+                if remaining <= 0:
+                    response = JSONResponse(
+                        {"detail": "Brain data is being published. Try again shortly."},
+                        status_code=503,
+                        headers={"Retry-After": "2"},
+                    )
+                    await response(scope, receive, send)
+                    return
+                await anyio.sleep(min(delay, remaining))
+                delay = min(delay * 2, 0.2)
 
         try:
             await self.app(scope, receive, send)
