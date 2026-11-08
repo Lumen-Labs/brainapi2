@@ -106,3 +106,33 @@ lower-rate run. Summary smoke returned 200 before the test load. The
 measured tail latency exceeded the 2 second rollout threshold in both
 runs. Keep the rollout gate open for a production-built MaaS proxy with
 representative resources.
+
+### Production-mode MaaS verification on dedicated US East staging
+
+The full Linux amd64 BrainAPI image from `1ecf27c` and MaaS from
+`4165219` ran on a dedicated `c6i.4xlarge` (16 vCPUs, 32 GiB RAM)
+with separate PostgreSQL, Redis, and MongoDB. The host accepted no
+inbound traffic. MaaS passed its normal `npm run build`, including the
+queue TypeScript check, and ran under `next start` with production
+instrumentation enabled.
+
+The probe warmed an Atlas with 800 nodes and 799 edges. During a
+controlled 1.3-second publication hold, Atlas and a cold MaaS summary
+both waited and returned HTTP 200. Both responses arrived within 1.56
+seconds of starting the hold. A control endpoint returned the expected
+publication-gate 503 during that same hold.
+
+| Concurrent import and proxy metric | Result |
+| --- | ---: |
+| Long import (80 sections) | 83.38 s |
+| Short import (8 sections) | 17.37 s |
+| Published sections, distinct | 88/88 |
+| Atlas HTTP 200 / scheduled requests | 1,283 / 1,283 |
+| Atlas target request rate | 15.38/s |
+| Atlas p95 | 71.93 ms |
+| Atlas p99 | 169.42 ms |
+
+There were zero HTTP 503s or transport failures during the import run.
+MaaS remained healthy without an OOM kill. The p99 gate passed on the
+synthetic crawl and embedding workload. The validation used staging
+services only.
