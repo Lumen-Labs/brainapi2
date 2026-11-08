@@ -6,18 +6,31 @@ import anyio
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
+from src.config import config
+from src.core.saving import ingest_access_gate
 from src.core.saving.ingest_access_gate import BrainPublicationBusy, brain_access
+from src.lib.postgresql._provisioning import bind_brain_transaction, open_brain_read_snapshot
 
 
-# These reads power MaaS Explore. Let a brief publication finish before
-# responding, while still requiring the same shared gate as other reads.
-_EXPLORE_READS = frozenset({
-    "/retrieve/explore/v1/overview",
+_EXPLORE_READS = {
     "/meta/summary",
-    "/meta/entity-properties",
     "/meta/entity-labels",
+    "/meta/entity-properties",
     "/meta/relationships-properties",
-})
+    "/retrieve/entities",
+    "/retrieve/entities/neighbors",
+    "/retrieve/relationships",
+    "/retrieve/hops",
+    "/retrieve/text-chunks",
+}
+
+
+def _read_atomic_gate(transaction):
+    with bind_brain_transaction(transaction):
+        gate = ingest_access_gate._gates(transaction.brain_id).find_one({"_id": "publication"})
+        return bool(gate and gate.get("publication") and gate.get("atomic"))
+
+
 _EXPLORE_PUBLICATION_WAIT_SECONDS = 2.0
 
 
@@ -41,8 +54,16 @@ class IngestPublicationMiddleware:
             await self.app(scope, receive, send)
             return
 
-        wait = scope.get("method") == "GET" and path.rstrip("/") in _EXPLORE_READS
-        deadline = anyio.current_time() + (_EXPLORE_PUBLICATION_WAIT_SECONDS if wait else 0)
+        explore_read = scope.get("method") == "GET" and (
+            path.rstrip("/") in _EXPLORE_READS or path.startswith("/retrieve/explore/v1/")
+        )
+        atomic_read = (
+            explore_read
+            and os.getenv("INGEST_POSTGRES_ATOMIC_PUBLICATION") == "1"
+            and config.data_db == config.vector_db == "postgresql"
+            and config.graph_db == "networkx"
+        )
+        deadline = anyio.current_time() + (_EXPLORE_PUBLICATION_WAIT_SECONDS if explore_read else 0)
         delay = 0.05
         while True:
             access = brain_access(brain_id)
@@ -50,6 +71,8 @@ class IngestPublicationMiddleware:
                 await run_in_threadpool(access.__enter__)
                 break
             except BrainPublicationBusy:
+                if atomic_read and await self._serve_atomic_read(brain_id, scope, receive, send):
+                    return
                 remaining = deadline - anyio.current_time()
                 if remaining <= 0:
                     response = JSONResponse(
@@ -67,3 +90,18 @@ class IngestPublicationMiddleware:
         finally:
             with anyio.CancelScope(shield=True):
                 await run_in_threadpool(access.__exit__, None, None, None)
+
+    async def _serve_atomic_read(self, brain_id, scope, receive, send):
+        snapshot = open_brain_read_snapshot(brain_id)
+        transaction = await run_in_threadpool(snapshot.__enter__)
+        try:
+            # Check the marker in the same snapshot used by the read. A legacy
+            # publisher may have taken over between admission and this query.
+            if not await run_in_threadpool(_read_atomic_gate, transaction):
+                return False
+            with bind_brain_transaction(transaction):
+                await self.app(scope, receive, send)
+            return True
+        finally:
+            with anyio.CancelScope(shield=True):
+                await run_in_threadpool(snapshot.__exit__, None, None, None)
