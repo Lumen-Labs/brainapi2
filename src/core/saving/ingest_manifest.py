@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from threading import local
 from uuid import uuid4
@@ -91,7 +92,7 @@ def manifest_snapshot(brain_id, import_id, offset=0, limit=50, internal=False):
     rows = list(sections_collection(brain_id).find({"import_id": import_id}).sort("ordinal", 1))
     now = datetime.now(timezone.utc)
     for row in rows:
-        if not internal or row["status"] in TERMINAL or row["status"] == "pending" or not row.get("updated_at"):
+        if manifest.get("staged") or not internal or row["status"] in TERMINAL or row["status"] == "pending" or not row.get("updated_at"):
             continue
         try:
             stale = (now - datetime.fromisoformat(row["updated_at"])).total_seconds() > 86400
@@ -167,65 +168,110 @@ def update_section(brain_id, task_id, status, stage=None, cost=None, error=None)
     col.update_one({"_id": row["_id"], "status":{"$nin":list(TERMINAL)}}, {"$set": patch})
 
 
+def _section_message(brain_id, import_id, manifest, row, configuration):
+    payload = {"brain_id": brain_id, "data": {"data_type": "text", "text_data": row["text"]},
+        "meta_keys": {"source_url": row["url"], "source_title": row.get("page_title") or "",
+            "section_title": row["title"], "heading_path": row.get("heading_path") or [],
+            "import_id": import_id, "section_id": row["_id"]},
+        "group_tracking": manifest["group_tracking"], "skip_enrichment": manifest["skip_enrichment"]}
+    context = {"brain_id": brain_id, "import_id": import_id, "section_id": row["_id"],
+        "task_id": row["task_id"], "attempt": row.get("attempt", 1), "configuration": configuration}
+    return {"payload": payload, "headers": {"pipeline_operation": context}}
+
+
+def _register_section(brain_id, import_id, manifest, row, configuration):
+    from src.core.saving import ingest_staging
+
+    return ingest_staging.register_unit(
+        brain_id, import_id, row["_id"],
+        _section_message(
+            brain_id, import_id, manifest, row, row.get("dispatch_configuration", configuration)
+        ),
+        task_id=row["task_id"],
+    )
+
+
+def _repair_section_intents(brain_id, import_id, manifest, run, col):
+    """Complete queued dispatch intents without admitting any unrequested sections."""
+    configuration = manifest.get("configuration") or {}
+    for row in col.find({"import_id": import_id, "status": "queued"}):
+        if row["task_id"] not in run["units"]:
+            if _register_section(brain_id, import_id, manifest, row, configuration) is None:
+                return False
+    return True
+
+
+def _seal_dispatched_sections(brain_id, import_id, manifest, col):
+    from src.core.saving import ingest_cancellation, ingest_staging
+
+    if col.count_documents({"import_id": import_id, "status": "pending"}):
+        return
+    run = ingest_cancellation._runs(brain_id).find_one({"_id": import_id})
+    # Progressive discovery starts with zero units, then registers exactly one
+    # per immutable section task ID. A queued row alone must never permit sealing.
+    if run and len(run["units"]) == manifest["total"]:
+        ingest_staging.seal_units(brain_id, import_id)
+
+
 def _dispatch_sections_locked(brain_id, import_id, section_ids, routing=None):
     from src.workers.tasks.ingestion import ingest_data
     manifest = collection(brain_id).find_one({"_id": import_id})
     if not manifest:
         raise ValueError("Import not found")
-    if manifest.get("staged"):
-        from src.core.saving import ingest_cancellation, ingest_staging
+    staged = manifest.get("staged")
+    if staged:
+        from src.core.saving import ingest_cancellation
         from src.core.saving.ingest_worker import dispatch_staged_source
 
         run = ingest_cancellation._runs(brain_id).find_one({"_id": import_id})
-        if not run or run["status"] != "staging" or "discovered" not in run:
+        if not run or run["status"] != "staging" or run.get("sealed") or "discovered" not in run:
             return []
     col = sections_collection(brain_id)
-    active = col.count_documents({"import_id": import_id, "status": {"$in": ["queued", "started", "persisting", "consolidating"]}})
-    if routing:
-        prior = manifest.get("configuration")
-        if prior and prior.get("version") != routing.get("version"):
-            raise ValueError("Import configuration is already pinned")
-        collection(brain_id).update_one({"_id": import_id, "configuration": {"$exists": False}}, {"$set": {"configuration": routing}})
-    configuration = manifest.get("configuration") or routing or {}
+    prior = manifest.get("configuration")
+    if routing and prior and prior.get("version") != routing.get("version"):
+        raise ValueError("Import configuration is already pinned")
+    configuration = prior or routing or {}
     # Validate all requested routes before scheduling any work.
     from src.core.saving.pipeline_runtime import route_client
     for route in configuration.get("routes", []):
         if route.get("stage", "").startswith("ingestion."):
             route_client(route["provider"], route["model"], route.get("region"))
+    if routing and not prior:
+        collection(brain_id).update_one({"_id": import_id}, {"$set": {"configuration": configuration}})
+        manifest["configuration"] = configuration
+    if staged and not _repair_section_intents(brain_id, import_id, manifest, run, col):
+        return []
+    active = col.count_documents({"import_id": import_id, "status": {"$in": ["queued", "started", "persisting", "consolidating"]}})
     max_active = max(1, int(os.getenv("INGEST_MAX_ACTIVE_SECTIONS_PER_IMPORT", "2")))
     slots = max(0, max_active - active)
     dispatched = []
+    claim = {"status": "queued", "updated_at": datetime.now(timezone.utc).isoformat()}
+    if staged:
+        claim["dispatch_configuration"] = configuration
     for section_id in section_ids[:slots]:
-        row = col.find_one_and_update({"_id": section_id, "import_id": import_id, "status": "pending"},
-            {"$set": {"status": "queued", "updated_at": datetime.now(timezone.utc).isoformat()}})
+        row = col.find_one_and_update(
+            {"_id": section_id, "import_id": import_id, "status": "pending"},
+            {"$set": claim},
+        )
         if not row:
             continue
-        payload = {"brain_id": brain_id, "data": {"data_type": "text", "text_data": row["text"]},
-            "meta_keys": {"source_url": row["url"], "source_title": row.get("page_title") or "",
-                "section_title": row["title"], "heading_path": " / ".join(row.get("heading_path") or []),
-                "import_id": import_id, "section_id": row["_id"]},
-            "group_tracking": manifest["group_tracking"], "skip_enrichment": manifest["skip_enrichment"]}
-        try:
-            context = {"brain_id":brain_id, "import_id":import_id, "section_id":row["_id"], "task_id":row["task_id"], "attempt":row.get("attempt", 1), "configuration":configuration}
-            if manifest.get("staged"):
-                unit = ingest_staging.register_unit(
-                    brain_id, import_id, row["_id"],
-                    {"payload": payload, "headers": {"pipeline_operation": context}},
-                    task_id=row["task_id"],
-                )
-                if unit is None:
-                    col.update_one({"_id": row["_id"], "status": "queued"}, {"$set": {"status": "pending"}})
-                    continue
-                dispatch_staged_source(brain_id, import_id, unit)
-            else:
-                ingest_data.apply_async(args=[payload], task_id=row["task_id"], headers={"pipeline_operation":context})
-            dispatched.append(section_id)
-        except Exception:
-            # A failed publish can be retried with the same task identity.
-            col.update_one({"_id": row["_id"], "status": "queued"}, {"$set": {"status": "pending"}})
-            raise
-    if manifest.get("staged") and not col.count_documents({"import_id": import_id, "status": "pending"}):
-        ingest_staging.seal_units(brain_id, import_id)
+        if staged:
+            # Once queued, the row is a durable dispatch intent. A crash or a
+            # broker error leaves it for reconciliation with this same task ID.
+            unit = _register_section(brain_id, import_id, manifest, row, configuration)
+            if unit is None:
+                return dispatched
+            dispatch_staged_source(brain_id, import_id, unit)
+        else:
+            message = _section_message(brain_id, import_id, manifest, row, configuration)
+            try:
+                ingest_data.apply_async(args=[message["payload"]], task_id=row["task_id"], headers=message["headers"])
+            except Exception:
+                col.update_one({"_id": row["_id"], "status": "queued"}, {"$set": {"status": "pending"}})
+                raise
+        dispatched.append(section_id)
+    if staged:
+        _seal_dispatched_sections(brain_id, import_id, manifest, col)
     return dispatched
 
 
@@ -283,17 +329,34 @@ def install_task_context():
             _stage.reset(stage)
 
 
-def dispatch_sections(brain_id, import_id, section_ids, routing=None):
+@contextmanager
+def _section_dispatch_lock(brain_id, import_id):
     owner = str(uuid4())
     roots = collection(brain_id)
     lock = roots.find_one_and_update({"_id":import_id, "$or":[{"dispatch_until":{"$lt":time.time()}},{"dispatch_until":{"$exists":False}}]},
         {"$set":{"dispatch_owner":owner,"dispatch_until":time.time()+120}})
-    if not lock:
-        return []
     try:
-        return _dispatch_sections_locked(brain_id, import_id, section_ids, routing)
+        yield lock
     finally:
-        roots.update_one({"_id":import_id,"dispatch_owner":owner},{"$unset":{"dispatch_owner":"","dispatch_until":""}})
+        if lock:
+            roots.update_one({"_id":import_id,"dispatch_owner":owner},{"$unset":{"dispatch_owner":"","dispatch_until":""}})
+
+
+def dispatch_sections(brain_id, import_id, section_ids, routing=None):
+    with _section_dispatch_lock(brain_id, import_id) as lock:
+        if not lock:
+            return []
+        return _dispatch_sections_locked(brain_id, import_id, section_ids, routing)
+
+
+def recover_section_intents(brain_id, import_id, run):
+    """Recover progressive sections already authorized by the platform."""
+    with _section_dispatch_lock(brain_id, import_id) as manifest:
+        if not manifest or not manifest.get("staged"):
+            return
+        col = sections_collection(brain_id)
+        if _repair_section_intents(brain_id, import_id, manifest, run, col):
+            _seal_dispatched_sections(brain_id, import_id, manifest, col)
 
 
 def claim_section_execution(brain_id, task_id, redelivered=False):

@@ -137,3 +137,96 @@ def test_small_imports_publish_concurrently_under_pool_pressure(monkeypatch, tmp
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         assert list(executor.map(ingest, brains)) == [f"Small source for {brain}" for brain in brains]
+
+
+def test_progressive_recovery_repairs_queued_intent_before_sealing(monkeypatch, tmp_path):
+    if os.getenv("INGEST_TEST_POSTGRES") != "1":
+        pytest.skip("Run with INGEST_TEST_POSTGRES=1 against an isolated PostgreSQL instance")
+
+    from time import time
+    from unittest.mock import Mock
+
+    from src.adapters.data import DataAdapter
+    from src.adapters.interfaces.crawler import CrawledPage
+    from src.constants.data import TextChunk
+    from src.core.saving import (
+        ingest_access_gate, ingest_cancellation, ingest_manifest, ingest_runtime,
+        ingest_staged_input, ingest_staged_output, ingest_staging, ingest_worker,
+    )
+    from src.core.saving.pipeline_store import PostgreSQLCollection
+    from src.lib.postgresql.data import PostgreSQLDataClient
+    from src.workers.tasks.ingestion import ingest_data
+
+    brain, root = f"progressive{uuid4().hex}", "progressive-root"
+    data = DataAdapter()
+    data.add_client(PostgreSQLDataClient())
+    data.data._ensure_brain_schema(brain)
+
+    def collection(key, name):
+        return PostgreSQLCollection(data.data, key, name)
+
+    monkeypatch.setenv("INGEST_PUBLICATION_LOCK_DIR", str(tmp_path))
+    monkeypatch.setenv("INGEST_MAX_ACTIVE_SECTIONS_PER_IMPORT", "1")
+    monkeypatch.setattr(ingest_manifest, "collection", lambda key: collection(key, "ingest_manifests"))
+    monkeypatch.setattr(ingest_manifest, "sections_collection", lambda key: collection(key, "ingest_sections"))
+    monkeypatch.setattr(ingest_cancellation, "_runs", lambda key: collection(key, "ingest_runs"))
+    monkeypatch.setattr(ingest_access_gate, "_gates", lambda key: collection(key, "ingest_access_gates"))
+    monkeypatch.setattr(ingest_staged_output, "collection", collection)
+    monkeypatch.setattr(ingest_staged_input, "collection", collection)
+    broker = Mock()
+    monkeypatch.setattr(ingest_data, "apply_async", broker)
+
+    discovery = ingest_staging.create_run(brain, root, message={"payload": {}}, discovery=True)
+    claim = ingest_staging.claim_unit(brain, root, discovery)
+    ingest_manifest.create_manifest(brain, root, [
+        CrawledPage(url="https://example.test/first", text="First"),
+        CrawledPage(url="https://example.test/second", text="Second"),
+    ], {"staged": True, "skip_enrichment": True})
+    ingest_staging.complete_discovery(brain, root, discovery, claim, [], wait_for_sections=True)
+    sections = ingest_manifest.sections_collection(brain)
+    first, second = list(sections.find({"import_id": root}).sort("ordinal", 1))
+    configuration = {"version": "pinned", "routes": []}
+
+    with monkeypatch.context() as fail:
+        fail.setattr(ingest_staging, "register_unit", Mock(side_effect=SystemExit("process died")))
+        with pytest.raises(SystemExit, match="process died"):
+            ingest_manifest.dispatch_sections(brain, root, [first["_id"], second["_id"]], configuration)
+
+    assert sections.find_one({"_id": first["_id"]})["status"] == "queued"
+    assert sections.find_one({"_id": second["_id"]})["status"] == "pending"
+    assert ingest_staging.pending_dispatches(brain, root) == []
+    broker.assert_not_called()
+
+    # A killed process cannot run the dispatch lock's cleanup.
+    manifest = ingest_manifest.collection(brain)
+    manifest.update_one({"_id": root}, {"$set": {"dispatch_owner": "dead", "dispatch_until": time() + 60}})
+    ingest_runtime.recover_brain(brain, data.data, None, None)
+    broker.assert_not_called()
+    manifest.update_one({"_id": root}, {"$set": {"dispatch_until": 0}})
+    ingest_runtime.recover_brain(brain, data.data, None, None)
+    ingest_runtime.recover_brain(brain, data.data, None, None)
+
+    assert broker.call_count == 1
+    assert broker.call_args.kwargs["task_id"] == first["task_id"]
+    assert broker.call_args.kwargs["headers"]["pipeline_operation"]["configuration"] == configuration
+    assert sections.find_one({"_id": second["_id"]})["status"] == "pending"
+
+    def complete(row):
+        def write():
+            data.save_text_chunk(TextChunk(id=row["task_id"], text=row["text"]), brain)
+        assert ingest_worker.execute_staged_unit(brain, root, row["task_id"], write)
+        assert not ingest_worker.execute_staged_unit(brain, root, row["task_id"], write)
+        ingest_manifest.update_section(brain, row["task_id"], "completed")
+
+    complete(first)
+    with monkeypatch.context() as fail:
+        fail.setattr(ingest_manifest, "_seal_dispatched_sections", Mock(side_effect=SystemExit("before seal")))
+        with pytest.raises(SystemExit, match="before seal"):
+            ingest_manifest.dispatch_sections(brain, root, [second["_id"]])
+    complete(second)
+    ids = [first["task_id"], second["task_id"]]
+    assert not data.get_text_chunks_by_ids(ids, False, brain)[0]
+    ingest_runtime.recover_brain(brain, data.data, None, None)
+    ingest_runtime.recover_brain(brain, data.data, None, None)
+    assert {chunk.id for chunk in data.get_text_chunks_by_ids(ids, False, brain)[0]} == set(ids)
+    assert ingest_cancellation._runs(brain).find_one({"_id": root})["status"] == "completed"
