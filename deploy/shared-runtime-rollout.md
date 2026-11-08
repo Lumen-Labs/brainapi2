@@ -38,3 +38,39 @@ Use only the isolated hosted staging stack. Create two staging brains and submit
 1. Before the platform dispatches a section, hold a PostgreSQL row lock on the selected staging run in its brain database: `BEGIN; SELECT id FROM pipeline_documents WHERE namespace='ingest_runs' AND id = '<staging-run-id>' FOR UPDATE;`. Pick a run that has finished discovery and still has pending sections. From a separate connection, observe a section become queued while its task ID is absent from the run's `units`. This blocks registration without adding a production failpoint.
 2. Kill only the process/container that is handling the dispatch on the isolated host, then release the row lock. Confirm the outstanding request died. Observe the recovered staging API and allow the dispatch lease (up to 120 seconds) plus the worker reconciliation interval (five seconds) to elapse. Expect the same task ID to be registered and processed once, later sections to follow the normal platform dispatch, and final output to publish once. Check for duplicate output and confirm that no unrequested sections were started by the worker. Record elapsed time from fault to resumed section execution. Repeat with a final section to verify recovery also seals the run.
 3. Measure hosted Explore summary during baseline and candidate imports with `deploy/tools/probe_hosted_explore.py`. Set `EXPLORE_STAGING_HOST` and provide the short-lived staging auth in the probe's environment (`EXPLORE_STAGING_COOKIE` for the hosted MaaS route or `EXPLORE_STAGING_AUTHORIZATION` for a bearer-authenticated gateway). Never include auth values in commands saved to history, artifacts, or reports. The probe emits successful-response percentiles, all response statuses, and missed samples. Use the normal ingestion window for the latency gate and report the intentional service interruption separately. A 429 means the test exceeded the route's rate limit; choose a sustainable request rate rather than discarding those responses.
+
+### US East hosted isolation result
+
+The US East shared VM hosted an internal-only Docker stack with separate API and
+worker containers, PostgreSQL, Redis, and lock volume. The live shared services
+were not replaced or restarted. The baseline was the VM's running image; the
+candidate overlaid the progressive dispatch and Atlas store/route modules. A
+full candidate image was not exercised: the baseline image's PostgreSQL
+adapter expects a different provisioning interface.
+
+The fixture submitted cleaned content through the real section dispatch
+control endpoint and ran real Celery workers and staged publication. It used
+synthetic embeddings and a warm, empty Atlas snapshot. This covers hosted
+BrainAPI HTTP and persistence, without the MaaS proxy, external crawler, or
+external model providers.
+
+| Metric | Baseline | Candidate |
+| --- | ---: | ---: |
+| Long import (80 sections) | 88.39 s | 88.17 s |
+| Short concurrent import (8 sections) | 16.80 s | 16.26 s |
+| Published sections, distinct | 88/88 | 88/88 |
+| Explore p95 (successful responses) | 91.00 ms | 80.24 ms |
+| Explore p99 (successful responses) | 173.76 ms | 133.15 ms |
+| Explore 503s / requests | 30 / 1,768 | 30 / 1,764 |
+
+There were no other response failures in either run. The 503 rate did not
+improve; keep it in the rollout decision rather than folding those responses
+into the successful latency percentiles.
+
+For the fault test, PostgreSQL held the staging run row locked while the
+dispatcher committed the final section's queued intent. The test confirmed
+the task ID was absent from the run, killed the staging API with SIGKILL,
+and restarted that container. The worker recovered the original task ID,
+sealed the run, and published exactly one distinct section **128.78 seconds**
+after the interrupted request disconnected. The live shared API and worker
+remained healthy. The temporary stack was removed after the test.
