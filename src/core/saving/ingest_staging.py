@@ -2,6 +2,8 @@
 
 import os
 from datetime import datetime, timezone
+from hashlib import sha256
+import json
 from time import time
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -378,6 +380,30 @@ def expire_remote_ocr(brain_id, root_id, *, rejected=False):
         return None
 
     return ingest_cancellation._change(brain_id, root_id, transition)
+
+
+def accept_ocr_document(brain_id, root_id, messages):
+    """Seal all OCR pages together. Retrying the same callback is safe."""
+    digest = sha256(json.dumps(messages, sort_keys=True).encode()).hexdigest()
+    units = {
+        uuid5(NAMESPACE_URL, f"brainapi:ingest:{root_id}:ocr:{index}").hex: {
+            "state": "pending", "ordinal": index, "message": message,
+        }
+        for index, message in enumerate(messages)
+    }
+
+    def transition(run):
+        if (
+            run["status"] != "staging" or not run.get("callback_deadline")
+            or run.get("sealed") or run["units"]
+        ):
+            return None
+        return {"sealed": True, "units": units, "ocr_document_digest": digest}
+
+    run = ingest_cancellation._change(brain_id, root_id, transition)
+    if run is None or run.get("ocr_document_digest") != digest:
+        return None
+    return list(units)
 
 
 def create_batch_run(brain_id, root_id, messages):

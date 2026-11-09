@@ -21,6 +21,7 @@ from celery.exceptions import OperationalError
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from starlette.responses import JSONResponse
 from typing_extensions import Annotated
+from pydantic import BaseModel, Field
 
 from src.config import config
 from src.services.api.dependencies import get_brain_id
@@ -79,6 +80,46 @@ def _submit_staged(
         dispatch_staged_source(brain_id, task_id, unit_id)
     except OperationalError:
         logger.warning("Staged ingestion %s will be dispatched by reconciliation", task_id)
+
+
+class OcrDocument(BaseModel):
+    pages: list[str] = Field(min_length=1, max_length=5000)
+
+
+@ingest_router.post(path="/ocr-document", status_code=202, include_in_schema=False)
+async def ingest_ocr_document(
+    document: OcrDocument,
+    request: Request,
+    brain_id: str = Depends(get_brain_id),
+):
+    from src.core.saving import ingest_staging
+    from src.core.saving.ingest_worker import dispatch_staged_source
+
+    task_id = request.headers.get("Task-Identifier")
+    if not task_id:
+        raise HTTPException(422, "OCR import task identifier is required")
+    if sum(len(page.encode()) for page in document.pages) > 8_000_000:
+        raise HTTPException(413, "OCR document exceeds the text size limit")
+    messages = [
+        {"kind": "source", "payload": {"brain_id": brain_id, "data": {
+            "data_type": "text", "text_data": page,
+        }}}
+        for page in document.pages if page.strip()
+    ]
+    if not messages:
+        ingest_staging.expire_remote_ocr(brain_id, task_id, rejected=True)
+        raise HTTPException(422, "No readable text found in OCR document")
+    unit_ids = ingest_staging.accept_ocr_document(brain_id, task_id, messages)
+    if unit_ids is None:
+        raise HTTPException(409, "This OCR import no longer accepts data")
+    # The worker reconciler also dispatches persisted intents; avoid blocking
+    # the parser while publishing hundreds of Celery messages over the broker.
+    for unit_id in unit_ids[:1]:
+        try:
+            dispatch_staged_source(brain_id, task_id, unit_id)
+        except OperationalError:
+            logger.warning("OCR import %s will be dispatched by reconciliation", task_id)
+    return {"message": "Ingestion accepted", "task_id": task_id}
 
 
 @ingest_router.post(
@@ -412,10 +453,10 @@ async def ingest_file(
             if staged_ocr:
                 from src.core.saving import ingest_staging
 
-                ingest_staging.create_run(brain_id, task, callback_deadline=time() + 3600)
+                ingest_staging.create_run(brain_id, task, callback_deadline=time() + 6 * 3600)
             parser_data = {
                 "brain_id": brain_id,
-                "webhook_callback": f"{app_host}/ingest/",
+                "webhook_callback": f"{app_host}/ingest/ocr-document" if staged_ocr else f"{app_host}/ingest/",
                 "identifier": task,
             }
             if group_key:

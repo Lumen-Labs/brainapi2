@@ -380,3 +380,21 @@ def test_ocr_callback_registers_work_and_rejects_late_payload(run, monkeypatch):
     assert late.status_code == 409
     assert dispatch.call_count == 1
     set_status.assert_not_called()
+
+
+def test_ocr_document_is_atomic_and_retries_do_not_replace_pages(run):
+    from src.core.saving import ingest_staging as staging
+
+    staging.create_run("brain", "ocr-document", callback_deadline=1000)
+    pages = [{"payload": {"text": page}} for page in ("first", "second")]
+    units = staging.accept_ocr_document("brain", "ocr-document", pages)
+    assert len(set(units)) == 2
+    assert staging.accept_ocr_document("brain", "ocr-document", pages) == units
+    assert staging.accept_ocr_document("brain", "ocr-document", pages[:1]) is None
+    assert staging.accept_ocr_document("other", "ocr-document", pages) is None
+    for unit in units:
+        assert staging.close_staging("brain", "ocr-document")["status"] == "staging"
+        claim = staging.claim_unit("brain", "ocr-document", unit)
+        assert staging.complete_unit("brain", "ocr-document", unit, claim, unit)
+    assert staging.close_staging("brain", "ocr-document")["status"] == "publishing"
+    assert staging.accept_ocr_document("brain", "ocr-document", pages) == units
