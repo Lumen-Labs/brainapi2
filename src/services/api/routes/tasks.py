@@ -24,7 +24,7 @@ tasks_router = APIRouter(prefix="/tasks", tags=["tasks"])
 
 
 @tasks_router.get("/", response_model=TaskListResponse)
-async def get_tasks(brain_id: str = Depends(get_brain_id)):
+def get_tasks(brain_id: str = Depends(get_brain_id)):
     try:
         task_keys = cache_adapter.get_task_keys(brain_id)
         results = []
@@ -53,7 +53,7 @@ async def get_tasks(brain_id: str = Depends(get_brain_id)):
 
 
 @tasks_router.get("/{task_id}", response_model=TaskStateResponse)
-async def get_task(task_id: str, brain_id: str = Depends(get_brain_id)):
+def get_task(task_id: str, brain_id: str = Depends(get_brain_id)):
     """
     Get the result of a task by its ID.
     """
@@ -96,7 +96,7 @@ class CancelIngestionResponse(BaseModel):
 
 
 @tasks_router.post("/{task_id}/cancel", status_code=202, response_model=CancelIngestionResponse)
-async def cancel_ingestion(
+def cancel_ingestion(
     task_id: str,
     body: CancelIngestionRequest,
     brain_id: str = Depends(get_brain_id),
@@ -113,7 +113,7 @@ async def cancel_ingestion(
 
 
 @tasks_router.get("/{task_id}/activity", response_model=IngestionActivityResponse)
-async def get_activity(task_id: str, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100), brain_id: str = Depends(get_brain_id)):
+def get_activity(task_id: str, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100), brain_id: str = Depends(get_brain_id)):
     from src.core.saving.ingest_manifest import manifest_snapshot
     result = manifest_snapshot(brain_id, task_id, offset, limit)
     if result is None:
@@ -123,8 +123,13 @@ async def get_activity(task_id: str, offset: int = Query(0, ge=0), limit: int = 
 
 @tasks_router.post("/{task_id}/control", include_in_schema=False)
 async def control_import(task_id: str, request: Request, brain_id: str = Depends(get_brain_id)):
-    from src.core.saving.ingest_manifest import verify_control, manifest_snapshot, dispatch_sections, retry_sections
     body = await request.json()
+    return await run_in_threadpool(_control_import, task_id, brain_id, body)
+
+
+def _control_import(task_id, brain_id, body):
+    from src.core.saving.ingest_manifest import verify_control, manifest_snapshot, dispatch_sections, retry_sections
+
     action = body.get("action", "snapshot")
     if not verify_control(brain_id, task_id, action, body.get("token")):
         raise HTTPException(403, "Platform control required")

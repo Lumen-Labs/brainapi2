@@ -849,6 +849,43 @@ class PostgreSQLGraphStore:
                 self._delete_relationship(brain_id, key)
         return records
 
+    def graph_summary(self, brain_id: str) -> dict:
+        with self._connection(brain_id) as conn, conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM kg_nodes")
+            nodes = cur.fetchone()[0]
+            cur.execute("""
+                SELECT rel_type, count(*) FROM kg_relationships
+                GROUP BY rel_type ORDER BY rel_type
+            """)
+            relationships = cur.fetchall()
+            cur.execute("""
+                SELECT label, count(DISTINCT uuid)
+                FROM kg_nodes CROSS JOIN LATERAL jsonb_array_elements_text(
+                    CASE WHEN jsonb_typeof(data->'labels') = 'array'
+                         THEN data->'labels' ELSE '[]'::jsonb END
+                ) AS labels(label)
+                WHERE label IS NOT NULL
+                GROUP BY label ORDER BY label
+            """)
+            labels = cur.fetchall()
+        return {
+            "nodes": nodes,
+            "relationships": sum(count for _, count in relationships),
+            "entity_labels": [{"label": label, "count": count} for label, count in labels],
+            "relationship_types": [
+                {"type": kind, "count": count} for kind, count in relationships if kind
+            ],
+        }
+
+    def node_property_keys(self, brain_id: str) -> list[str]:
+        with self._connection(brain_id) as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT DISTINCT key FROM kg_nodes
+                CROSS JOIN LATERAL jsonb_object_keys(data) AS properties(key)
+                WHERE key NOT IN ('labels', 'uuid') ORDER BY key
+            """)
+            return [key for (key,) in cur.fetchall()]
+
     def list_labels(self, brain: _BrainGraph) -> list[str]:
         return sorted(
             {label for _, data in brain.graph.nodes(data=True) for label in data.get("labels", [])}

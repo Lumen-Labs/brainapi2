@@ -847,9 +847,7 @@ class NetworkXGraphClient(GraphClient):
 
 
     def get_graph_node_properties(self, brain_id: str) -> list[str]:
-        self._store.ensure_database(brain_id)
-        brain = self._store.get_brain(brain_id)
-        return self._store.list_node_property_keys(brain)
+        return self._store.node_property_keys(brain_id)
 
 
     def update_node(

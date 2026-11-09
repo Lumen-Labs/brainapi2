@@ -167,3 +167,17 @@ def test_overview_restarts_after_clearing_atlas_state(store):
             cur.execute("TRUNCATE explore_state")
         assert store.read("test-brain")["status"] == "building"
         assert task.apply_async.call_count == 2
+
+
+def test_graph_summary_counts_without_listing_graph_records(store):
+    from src.lib.postgresql.graph_store import PostgreSQLGraphStore
+
+    graph = PostgreSQLGraphStore()
+    graph._connection = store.graph._connection
+    assert graph.graph_summary("test-brain") == {
+        "nodes": 800,
+        "relationships": 799,
+        "entity_labels": [{"label": "PERSON", "count": 400}, {"label": "PROJECT", "count": 400}],
+        "relationship_types": [{"type": "KNOWS", "count": 799}],
+    }
+    assert graph.node_property_keys("test-brain") == ["name"]

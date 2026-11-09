@@ -56,8 +56,10 @@ def predicate(query):
             for _, args in clauses:
                 values.extend(args)
             continue
-        if key == "operation_id" and isinstance(value, str):
-            parts.append("(document->>'operation_id') = %s")
+        if isinstance(value, str) and key in {"_id", "import_id", "operation_id", "task_id"}:
+            # Match the primary key and the indexed JSON expressions. Keep
+            # the field literal so PostgreSQL can match the expression index.
+            parts.append("id = %s" if key == "_id" else f"(document->>'{key}') = %s")
             values.append(value)
             continue
         if key == "_id" and isinstance(value, dict) and set(value) == {"$in"}:
@@ -117,9 +119,12 @@ class Cursor:
         if self.order:
             # Ordinals must sort numerically, not lexicographically.
             field, direction = self.order
-            expression = '(document->>%s)::bigint' if field == 'ordinal' else 'document->>%s'
+            if field == "_id":
+                expression = "id"
+            else:
+                expression = '(document->>%s)::bigint' if field == 'ordinal' else 'document->>%s'
+                args.append(field)
             sql += ' ORDER BY ' + expression + (' DESC' if direction < 0 else ' ASC')
-            args.append(field)
         if self.maximum is not None:
             sql += ' LIMIT %s'
             args.append(self.maximum)

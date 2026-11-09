@@ -139,9 +139,12 @@ def manifest_snapshot(brain_id, import_id, offset=0, limit=50, internal=False):
     if staged_state is not None:
         status = "started" if staged_state in {"staging", "publishing", "discarding"} else staged_state
     fields = ("page_id", "title", "heading_path", "chars", "status", "stage", "task_id", "attempt", "updated_at")
+    sections_by_page = {}
+    for row in rows:
+        sections_by_page.setdefault(row.get("page_id"), []).append(row)
     page_rows = []
     for page in manifest["pages"]:
-        children = [row for row in rows if row.get("page_id") == page["id"]]
+        children = sections_by_page.get(page["id"], ())
         succeeded = sum(row["status"] == "completed" for row in children)
         errors = sum(row["status"] in {"failed", "partial_failed"} for row in children)
         running = next((row for row in children if row["status"] not in TERMINAL and row["status"] != "pending"), None)

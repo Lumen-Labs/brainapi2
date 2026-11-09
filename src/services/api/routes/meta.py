@@ -30,6 +30,18 @@ async def get_login_info(request: Request):
     """
     return await get_login_info_controller(request)
 
+@meta_router.get("/summary")
+def get_graph_summary(brain_id: str = Depends(get_brain_id)):
+    from fastapi import HTTPException
+    from src.config import config
+
+    if str(config.graph_db).lower() not in {"postgresql", "networkx"}:
+        raise HTTPException(404, "Graph summary is unavailable")
+    from src.services.explore.store import atlas_store
+
+    return atlas_store().graph.graph_summary(brain_id)
+
+
 @meta_router.get(path="/relationships-properties", response_model=StringListResponse)
 async def get_relationships_properties(
     brain_id: str = Depends(get_brain_id),
