@@ -424,3 +424,21 @@ def test_ocr_document_endpoint_records_every_readable_page(run, monkeypatch):
     assert [msg["payload"]["data"]["text_data"] for _, msg in intents] == ["page 1", "page 3"]
     assert client.post(path, json={"pages": ["different"]}, headers=headers).status_code == 409
     dispatch.assert_called_once_with("brain", "ocr-document", intents[0][0])
+
+
+def test_shared_ocr_dispatch_is_bounded_by_running_and_reserved_pages(run, monkeypatch):
+    from src.core.saving import ingest_staging as staging
+
+    monkeypatch.setenv("BRAINAPI_DEPLOYMENT_TIER", "shared")
+    monkeypatch.setattr(staging, "time", lambda: 1000)
+    staging.create_run("brain", "ocr-document", callback_deadline=2000)
+    messages = [{"payload": {"text": str(i)}} for i in range(8)]
+    first, second, third, *_ = staging.accept_ocr_document("brain", "ocr-document", messages)
+    assert [unit for unit, _ in staging.pending_dispatches("brain", "ocr-document")] == [first, second]
+    assert staging.reserve_dispatch("brain", "ocr-document", first) == messages[0]
+    assert [unit for unit, _ in staging.pending_dispatches("brain", "ocr-document")] == [second]
+    first_claim = staging.claim_unit("brain", "ocr-document", first)
+    assert staging.reserve_dispatch("brain", "ocr-document", second) == messages[1]
+    assert staging.pending_dispatches("brain", "ocr-document") == []
+    assert staging.complete_unit("brain", "ocr-document", first, first_claim, "first")
+    assert [unit for unit, _ in staging.pending_dispatches("brain", "ocr-document")] == [third]

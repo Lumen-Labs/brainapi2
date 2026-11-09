@@ -220,7 +220,7 @@ def pending_dispatches(brain_id, root_id):
     if not run or run["status"] != "staging":
         return []
     now = time()
-    return [
+    ready = [
         (unit_id, unit["message"])
         for unit_id, unit in run["units"].items()
         if unit["state"] != "complete"
@@ -228,6 +228,18 @@ def pending_dispatches(brain_id, root_id):
         and unit.get("dispatch_after", 0) <= now
     ]
 
+    if shared_admission_enabled() and run.get("ocr_document_digest"):
+        # A document can contain hundreds of pages. Avoid retrying all of them
+        # against the shared worker's two per-brain execution slots.
+        occupied = sum(
+            unit["state"] != "complete" and (
+                unit.get("expires_at", 0) > now or unit.get("dispatch_after", 0) > now
+            )
+            for unit in run["units"].values()
+        )
+        ready.sort(key=lambda item: run["units"][item[0]]["ordinal"])
+        return ready[: max(0, SHARED_ACTIVE_IMPORT_LIMIT - occupied)]
+    return ready
 
 def close_staging(brain_id, root_id, mode=None):
     """Freeze the set of completed units before publishing or discarding."""
