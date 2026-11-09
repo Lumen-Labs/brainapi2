@@ -66,6 +66,29 @@ def test_empty_and_self_loop_only_graphs():
     assert membership[0][1] == "a"
 
 
+def test_snapshot_overview_links_preserve_direction_and_parallel_edges():
+    nodes, _ = fixture(4)
+    edges = [
+        {"fromId": "0", "toId": "1"},
+        {"fromId": "2", "toId": "3"},
+        {"fromId": "1", "toId": "2"},
+        {"fromId": "1", "toId": "2"},
+        {"fromId": "2", "toId": "1"},
+    ]
+    with patch(
+        "src.services.explore.communities.nx.community.louvain_partitions",
+        return_value=[[{"0", "1"}, {"2", "3"}]],
+    ):
+        snapshot, _ = build_communities(nodes, edges)
+
+    a, b = (group["id"] for group in snapshot["groups"])
+    assert snapshot["overviewLinks"] == [
+        {"id": f"aggregate:{a}:{b}", "fromId": a, "toId": b, "count": 2},
+        {"id": f"aggregate:{b}:{a}", "fromId": b, "toId": a, "count": 1},
+    ]
+    assert snapshot["overviewLinksTruncated"] is False
+
+
 def test_cursor_is_bound_to_snapshot_scope_and_filters():
     cursor = encode_cursor(
         "snapshot", "group", ["node-300", "edge-600"], [["PERSON"], []]

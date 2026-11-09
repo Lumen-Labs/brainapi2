@@ -157,6 +157,32 @@ def test_warm_atlas_reads_bypass_schema_initialization_lock(store):
         contender.close()
 
 
+def test_unfiltered_overview_reads_published_aggregates_without_live_graph(store):
+    task = Mock()
+    with patch.dict(
+        "sys.modules", {"src.workers.tasks.explore": SimpleNamespace(build_atlas=task)}
+    ):
+        store.overview("test-brain")
+    store.build("test-brain", task.apply_async.call_args.kwargs["args"][1])
+
+    with store.graph._connection("test-brain") as conn:
+        with conn.cursor() as reader:
+            reader.execute("SET lock_timeout = '500ms'")
+        conn.commit()
+        with psycopg2.connect(conn.dsn) as writer, writer.cursor() as cursor:
+            cursor.execute("LOCK TABLE kg_nodes, kg_relationships IN ACCESS EXCLUSIVE MODE")
+            overview = store.read("test-brain")
+        writer.close()
+
+    assert overview["status"] == "ready"
+    assert overview["coverage"]["things"] == 800
+
+    # Snapshots created by an older worker continue to use live aggregation.
+    with store.transaction("test-brain") as cur:
+        cur.execute("UPDATE explore_snapshots SET payload = payload - 'overviewLinks'")
+    assert store.read("test-brain") == overview
+
+
 def test_overview_restarts_after_clearing_atlas_state(store):
     task = Mock()
     with patch.dict(
