@@ -398,3 +398,29 @@ def test_ocr_document_is_atomic_and_retries_do_not_replace_pages(run):
         assert staging.complete_unit("brain", "ocr-document", unit, claim, unit)
     assert staging.close_staging("brain", "ocr-document")["status"] == "publishing"
     assert staging.accept_ocr_document("brain", "ocr-document", pages) == units
+
+
+def test_ocr_document_endpoint_records_every_readable_page(run, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from src.core.saving import ingest_staging, ingest_worker
+    from src.services.api.dependencies import get_brain_id
+    from src.services.api.routes.ingest import ingest_router
+
+    ingest_staging.create_run("brain", "ocr-document", callback_deadline=1000)
+    dispatch = Mock()
+    monkeypatch.setattr(ingest_worker, "dispatch_staged_source", dispatch)
+    app = FastAPI()
+    app.include_router(ingest_router)
+    app.dependency_overrides[get_brain_id] = lambda: "brain"
+    client = TestClient(app)
+    path = "/ingest/ocr-document"
+    payload = {"pages": ["page 1", " ", "page 3"]}
+    headers = {"Task-Identifier": "ocr-document"}
+    assert client.post(path, json=payload).status_code == 422
+    assert client.post(path, json=payload, headers=headers).status_code == 202
+    intents = ingest_staging.pending_dispatches("brain", "ocr-document")
+    assert [msg["payload"]["data"]["text_data"] for _, msg in intents] == ["page 1", "page 3"]
+    assert client.post(path, json={"pages": ["different"]}, headers=headers).status_code == 409
+    dispatch.assert_called_once_with("brain", "ocr-document", intents[0][0])
