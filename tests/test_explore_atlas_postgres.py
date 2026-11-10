@@ -11,6 +11,7 @@ import pytest
 from psycopg2 import sql
 from psycopg2.extras import Json, execute_values
 
+from src.lib.postgresql.graph_store import PostgreSQLGraphStore
 from src.services.explore.store import AtlasStore, SnapshotExpired
 
 pytestmark = pytest.mark.skipif(
@@ -155,6 +156,25 @@ def test_warm_atlas_reads_bypass_schema_initialization_lock(store):
             conn.commit()
             assert store.read("test-brain")["status"] == "ready"
         contender.close()
+
+
+def test_cold_graph_metadata_reads_without_waiting_for_ingestion_ddl_lock(store):
+    graph = PostgreSQLGraphStore()
+    with store.graph._connection("test-brain") as conn:
+        with conn.cursor() as cursor:
+            cursor.execute("SET lock_timeout = '500ms'")
+        conn.commit()
+        with (
+            psycopg2.connect(conn.dsn) as writer,
+            writer.cursor() as cursor,
+            patch("src.lib.postgresql.graph_store.ensure_brain_database"),
+            patch("src.lib.postgresql.graph_store.borrow_brain", store.graph._connection),
+        ):
+            cursor.execute("LOCK TABLE kg_nodes, kg_relationships IN ROW EXCLUSIVE MODE")
+            assert graph.graph_summary("test-brain")["relationships"] == 799
+            assert graph.node_property_keys("test-brain") == ["name"]
+            assert not graph._schema_ready
+        writer.close()
 
 
 def test_unfiltered_overview_reads_published_aggregates_without_live_graph(store):

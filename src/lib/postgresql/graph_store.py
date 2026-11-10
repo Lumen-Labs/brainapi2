@@ -266,6 +266,30 @@ class PostgreSQLGraphStore:
         with borrow_brain(brain_id) as conn:
             yield conn
 
+    @contextmanager
+    def _metadata_connection(self, brain_id: str):
+        # Metadata only needs the two graph tables. Replaying schema DDL on
+        # the first read can wait for an ingestion transaction's write locks.
+        initialized = (
+            current_brain_transaction(brain_id) is not None
+            or brain_id in self._schema_ready
+        )
+        if not initialized:
+            ensure_brain_database(brain_id)
+        with borrow_brain(brain_id) as conn:
+            if not initialized:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT to_regclass('kg_nodes') IS NOT NULL "
+                        "AND to_regclass('kg_relationships') IS NOT NULL"
+                    )
+                    initialized = cur.fetchone()[0]
+            if initialized:
+                yield conn
+                return
+        with self._connection(brain_id) as conn:
+            yield conn
+
     def _ensure_brain_row(self, brain_id: str) -> None:
         self._ensure_brain_schema(brain_id)
 
@@ -850,7 +874,7 @@ class PostgreSQLGraphStore:
         return records
 
     def graph_summary(self, brain_id: str) -> dict:
-        with self._connection(brain_id) as conn, conn.cursor() as cur:
+        with self._metadata_connection(brain_id) as conn, conn.cursor() as cur:
             cur.execute("SELECT count(*) FROM kg_nodes")
             nodes = cur.fetchone()[0]
             cur.execute("""
@@ -878,7 +902,7 @@ class PostgreSQLGraphStore:
         }
 
     def node_property_keys(self, brain_id: str) -> list[str]:
-        with self._connection(brain_id) as conn, conn.cursor() as cur:
+        with self._metadata_connection(brain_id) as conn, conn.cursor() as cur:
             cur.execute("""
                 SELECT DISTINCT key FROM kg_nodes
                 CROSS JOIN LATERAL jsonb_object_keys(data) AS properties(key)
