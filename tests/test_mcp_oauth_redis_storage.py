@@ -512,6 +512,54 @@ class BrainapiMcpOAuthProviderRedisTests(unittest.TestCase):
         self.assertIsNotNone(asyncio.run(recreated.load_access_token(token.access_token)))
         self.assertEqual(recreated.get_pat_for_access_token(token.access_token), "brain-pat")
 
+    def test_introspect_bearer_returns_mapped_pat(self):
+        redis_client = FakeRedis()
+        provider, _client, token = _mint_oauth_token(
+            redis_client, credential_secret="secret", brainpat="team-brain-pat"
+        )
+        self.assertEqual(
+            provider.introspect_bearer(token.access_token),
+            {"active": True, "token_type": "oauth", "pat": "team-brain-pat"},
+        )
+
+    def test_introspect_bearer_ignores_raw_pats_and_unknown_tokens(self):
+        provider, _client, token = _mint_oauth_token(FakeRedis(), credential_secret="secret")
+        self.assertEqual(provider.introspect_bearer("brain-pat"), {"active": False})
+        self.assertEqual(provider.introspect_bearer("not-a-token"), {"active": False})
+        self.assertEqual(provider.introspect_bearer(""), {"active": False})
+        self.assertEqual(provider.introspect_bearer(token.refresh_token), {"active": False})
+
+    def test_introspect_http_route_returns_pat(self):
+        from starlette.applications import Starlette
+        from starlette.responses import JSONResponse
+        from starlette.routing import Route
+
+        redis_client = FakeRedis()
+        provider, _client, token = _mint_oauth_token(redis_client, credential_secret="secret")
+
+        async def introspect(request):
+            raw = request.headers.get("authorization") or ""
+            bearer = raw[7:].strip() if raw.lower().startswith("bearer ") else ""
+            return JSONResponse(provider.introspect_bearer(bearer))
+
+        with TestClient(Starlette(routes=[Route("/internal/mcp-oauth/introspect", introspect, methods=["GET"])])) as http:
+            missing = http.get("/internal/mcp-oauth/introspect")
+            self.assertEqual(missing.json(), {"active": False})
+            unknown = http.get(
+                "/internal/mcp-oauth/introspect",
+                headers={"Authorization": "Bearer not-oauth"},
+            )
+            self.assertEqual(unknown.json(), {"active": False})
+            mapped = http.get(
+                "/internal/mcp-oauth/introspect",
+                headers={"Authorization": f"Bearer {token.access_token}"},
+            )
+            self.assertEqual(mapped.status_code, 200)
+            self.assertEqual(
+                mapped.json(),
+                {"active": True, "token_type": "oauth", "pat": "brain-pat"},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -438,6 +438,23 @@ class BrainapiMcpOAuthProvider(
         key = self._access_pat_key(token)
         return self._decode_pat(self._get_text(key), key=key)
 
+    def introspect_bearer(self, token: str) -> dict:
+        token = (token or "").strip()
+        if not token:
+            return {"active": False}
+        pat = self.get_pat_for_access_token(token)
+        if not pat:
+            return {"active": False}
+        at = self._get_model(self._access_key(token), AccessToken)
+        if at is None:
+            return {"active": False}
+        if at.expires_at and at.expires_at < int(time.time()):
+            self._delete_access_token(token, at.client_id)
+            return {"active": False}
+        if at.resource != self._resource_server_url:
+            return {"active": False}
+        return {"active": True, "token_type": "oauth", "pat": pat}
+
     def issue_auth_code(
         self,
         *,
