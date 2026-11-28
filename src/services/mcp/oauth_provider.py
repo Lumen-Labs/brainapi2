@@ -442,9 +442,6 @@ class BrainapiMcpOAuthProvider(
         token = (token or "").strip()
         if not token:
             return {"active": False}
-        pat = self.get_pat_for_access_token(token)
-        if not pat:
-            return {"active": False}
         at = self._get_model(self._access_key(token), AccessToken)
         if at is None:
             return {"active": False}
@@ -452,6 +449,12 @@ class BrainapiMcpOAuthProvider(
             self._delete_access_token(token, at.client_id)
             return {"active": False}
         if at.resource != self._resource_server_url:
+            return {"active": False}
+        pat = self._load_pat(self._access_pat_key(token))
+        if self._credential_cipher and not pat:
+            self._delete_access_token(token, at.client_id)
+            return {"active": False}
+        if not pat:
             return {"active": False}
         return {"active": True, "token_type": "oauth", "pat": pat}
 

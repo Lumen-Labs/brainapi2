@@ -319,7 +319,7 @@ services:
     image: ghcr.io/lumen-labs/brainapi:v2.9.7-dev
     container_name: brainapi-mcp
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
     env_file:
       - /root/.env
     environment:

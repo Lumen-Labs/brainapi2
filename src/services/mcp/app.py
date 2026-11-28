@@ -25,6 +25,7 @@ from src.services.mcp.main import (
     mcp,
     oauth_provider,
 )
+from src.services.mcp.oauth_introspect import make_introspect_handler
 
 PLUGINS_DIR = Path(os.getenv("PLUGINS_DIR", str(_project_root / "plugins")))
 
@@ -198,25 +199,14 @@ async def _mcp_info(_request):
     return JSONResponse(body, status_code=200)
 
 
-def _bearer_from_request(request) -> str:
-    raw = request.headers.get("authorization") or ""
-    if raw.lower().startswith("bearer "):
-        return raw[7:].strip()
-    return ""
-
-
-async def _oauth_introspect(request):
-    token = _bearer_from_request(request)
-    if oauth_provider is None:
-        return JSONResponse({"active": False})
-    return JSONResponse(oauth_provider.introspect_bearer(token))
+_oauth_introspect = make_introspect_handler(lambda: oauth_provider)
 
 
 _custom_routes = [
     Route("/", _health, methods=["GET"]),
     Route("/mcp", _mcp_info, methods=["GET"]),
     Route("/mcp/info", _mcp_info, methods=["GET"]),
-    Route("/internal/mcp-oauth/introspect", _oauth_introspect, methods=["GET", "POST"]),
+    Route("/internal/mcp-oauth/introspect", _oauth_introspect, methods=["POST"]),
 ]
 app = Starlette(
     routes=_custom_routes + [Mount("/", app=_mcp_app)],

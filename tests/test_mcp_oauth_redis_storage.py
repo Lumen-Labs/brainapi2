@@ -529,36 +529,145 @@ class BrainapiMcpOAuthProviderRedisTests(unittest.TestCase):
         self.assertEqual(provider.introspect_bearer(""), {"active": False})
         self.assertEqual(provider.introspect_bearer(token.refresh_token), {"active": False})
 
-    def test_introspect_http_route_returns_pat(self):
-        from starlette.applications import Starlette
-        from starlette.responses import JSONResponse
-        from starlette.routing import Route
-
+    def test_introspect_bearer_inactive_when_encrypted_pat_missing(self):
         redis_client = FakeRedis()
-        provider, _client, token = _mint_oauth_token(redis_client, credential_secret="secret")
+        provider, _client, token = _mint_oauth_token(
+            redis_client, credential_secret="secret"
+        )
+        redis_client.delete(f"mcp:oauth:access_pat:{token.access_token}")
+        self.assertEqual(provider.introspect_bearer(token.access_token), {"active": False})
+        self.assertIsNone(redis_client.get(f"mcp:oauth:access:{token.access_token}"))
 
-        async def introspect(request):
-            raw = request.headers.get("authorization") or ""
-            bearer = raw[7:].strip() if raw.lower().startswith("bearer ") else ""
-            return JSONResponse(provider.introspect_bearer(bearer))
 
-        with TestClient(Starlette(routes=[Route("/internal/mcp-oauth/introspect", introspect, methods=["GET"])])) as http:
-            missing = http.get("/internal/mcp-oauth/introspect")
-            self.assertEqual(missing.json(), {"active": False})
-            unknown = http.get(
-                "/internal/mcp-oauth/introspect",
-                headers={"Authorization": "Bearer not-oauth"},
-            )
-            self.assertEqual(unknown.json(), {"active": False})
-            mapped = http.get(
-                "/internal/mcp-oauth/introspect",
-                headers={"Authorization": f"Bearer {token.access_token}"},
-            )
-            self.assertEqual(mapped.status_code, 200)
-            self.assertEqual(
-                mapped.json(),
-                {"active": True, "token_type": "oauth", "pat": "brain-pat"},
-            )
+def _import_mcp_app():
+    import sys
+    from unittest.mock import MagicMock
+
+    from starlette.applications import Starlette
+
+    class _Passthrough:
+        def __init__(self, app, **_kwargs):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            await self.app(scope, receive, send)
+
+    if "src.services.mcp.app" not in sys.modules:
+        main = MagicMock()
+        main.oauth_provider = None
+        main.mcp = MagicMock()
+        main.mcp.streamable_http_app.return_value = Starlette()
+        main.auth_principal_var = MagicMock()
+        main.auth_scopes_var = MagicMock()
+        main.auth_token_var = MagicMock()
+        sys.modules["src.services.mcp.main"] = main
+        tracing_mw = MagicMock()
+        tracing_mw.TraceMiddleware = _Passthrough
+        sys.modules["src.lib.tracing.middleware"] = tracing_mw
+        sys.modules["src.lib.tracing.runtime"] = MagicMock()
+        sys.modules["src.lib.disable_langchain_tracing"] = MagicMock()
+        sys.modules["src.core.plugins.context"] = MagicMock()
+        loader_mod = MagicMock()
+        loader = MagicMock()
+        loader.load_all.return_value = {}
+        loader.loaded_plugins = {}
+        loader_mod.PluginLoader.return_value = loader
+        sys.modules["src.core.plugins.loader"] = loader_mod
+        paths_mod = MagicMock()
+        paths_mod.plugin_search_dirs.return_value = ["/tmp"]
+        sys.modules["src.core.plugins.paths"] = paths_mod
+    import src.services.mcp.app as mcp_app
+
+    return mcp_app
+
+
+class McpOAuthIntrospectRouteTests(unittest.TestCase):
+    def setUp(self):
+        self._env = {
+            key: os.environ.get(key)
+            for key in ("INTERNAL_INTROSPECT_SECRET", "USAGE_CONTEXT_SECRET")
+        }
+
+    def tearDown(self):
+        for key, value in self._env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def _client(self, provider, secret="introspect-secret"):
+        if secret is None:
+            os.environ.pop("INTERNAL_INTROSPECT_SECRET", None)
+            os.environ.pop("USAGE_CONTEXT_SECRET", None)
+        else:
+            os.environ["INTERNAL_INTROSPECT_SECRET"] = secret
+        mcp_app = _import_mcp_app()
+        mcp_app.oauth_provider = provider
+        from starlette.applications import Starlette
+
+        return TestClient(Starlette(routes=mcp_app._custom_routes)), mcp_app
+
+    def _headers(self, token, secret="introspect-secret"):
+        headers = {"Authorization": f"Bearer {token}"}
+        if secret is not None:
+            headers["X-Internal-Introspect-Secret"] = secret
+        return headers
+
+    def test_app_route_returns_mapped_pat(self):
+        provider, _client, token = _mint_oauth_token(
+            FakeRedis(), credential_secret="secret"
+        )
+        http, _app = self._client(provider)
+        mapped = http.post(
+            "/internal/mcp-oauth/introspect",
+            headers=self._headers(token.access_token),
+        )
+        self.assertEqual(mapped.status_code, 200)
+        self.assertEqual(mapped.headers.get("cache-control"), "no-store")
+        self.assertEqual(
+            mapped.json(),
+            {"active": True, "token_type": "oauth", "pat": "brain-pat"},
+        )
+        unknown = http.post(
+            "/internal/mcp-oauth/introspect",
+            headers=self._headers("not-oauth"),
+        )
+        self.assertEqual(unknown.status_code, 200)
+        self.assertEqual(unknown.json(), {"active": False})
+        get = http.get(
+            "/internal/mcp-oauth/introspect",
+            headers=self._headers(token.access_token),
+        )
+        self.assertEqual(get.status_code, 405)
+
+    def test_app_route_missing_secret_is_401(self):
+        provider, _client, token = _mint_oauth_token(
+            FakeRedis(), credential_secret="secret"
+        )
+        http, _app = self._client(provider, secret=None)
+        resp = http.post(
+            "/internal/mcp-oauth/introspect",
+            headers=self._headers(token.access_token, secret="anything"),
+        )
+        self.assertEqual(resp.status_code, 401)
+        self.assertEqual(resp.headers.get("cache-control"), "no-store")
+
+    def test_app_route_wrong_secret_is_401(self):
+        provider, _client, token = _mint_oauth_token(
+            FakeRedis(), credential_secret="secret"
+        )
+        http, _app = self._client(provider)
+        resp = http.post(
+            "/internal/mcp-oauth/introspect",
+            headers=self._headers(token.access_token, secret="wrong-secret"),
+        )
+        self.assertEqual(resp.status_code, 401)
+        self.assertEqual(resp.json(), {"error": "unauthorized"})
+        missing = http.post(
+            "/internal/mcp-oauth/introspect",
+            headers={"Authorization": f"Bearer {token.access_token}"},
+        )
+        self.assertEqual(missing.status_code, 401)
 
 
 if __name__ == "__main__":
