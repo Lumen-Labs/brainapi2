@@ -11,6 +11,7 @@ from contextlib import contextmanager
 import json
 import re
 import threading
+import time
 from typing import Any, Dict, List, Optional
 
 import networkx as nx
@@ -19,7 +20,14 @@ import psycopg2.extras
 
 from src.config import config
 
-from ._provisioning import borrow, ensure_brain_database, get_brain_pool
+from ._provisioning import (
+    SCHEMA_ENSURE_ATTEMPTS,
+    borrow,
+    ensure_brain_database,
+    get_brain_pool,
+    is_schema_creation_race,
+    rollback_quietly,
+)
 from .read_query import (
     MAX_READ_QUERY_ROWS,
     READ_QUERY_TIMEOUT_MS,
@@ -236,17 +244,12 @@ class PostgreSQLGraphStore:
         self._brains: dict[str, _BrainGraph] = {}
         self._schema_ready: set[str] = set()
         self._search_ready_brains: set[str] = set()
-        self._schema_lock = threading.Lock()
+        self._schema_lock = threading.RLock()
         self._brains_lock = threading.RLock()
 
     def _ensure_brain_schema(self, brain_id: str) -> None:
-        needs_base = brain_id not in self._schema_ready
-        needs_search = (
-            bool(config.search_enabled) and brain_id not in self._search_ready_brains
-        )
-        if not needs_base and not needs_search:
-            return
-        with self._schema_lock:
+        last_exc: Exception | None = None
+        for attempt in range(SCHEMA_ENSURE_ATTEMPTS):
             needs_base = brain_id not in self._schema_ready
             needs_search = (
                 bool(config.search_enabled)
@@ -254,18 +257,41 @@ class PostgreSQLGraphStore:
             )
             if not needs_base and not needs_search:
                 return
-            ensure_brain_database(brain_id)
-            with borrow(get_brain_pool(brain_id)) as conn:
-                if needs_base:
-                    with conn.cursor() as cur:
-                        cur.execute(self._DDL)
-                    conn.commit()
-                    self._schema_ready.add(brain_id)
-                if needs_search:
-                    with conn.cursor() as cur:
-                        cur.execute(self._SEARCH_DDL)
-                    conn.commit()
-                    self._search_ready_brains.add(brain_id)
+            try:
+                with self._schema_lock:
+                    needs_base = brain_id not in self._schema_ready
+                    needs_search = (
+                        bool(config.search_enabled)
+                        and brain_id not in self._search_ready_brains
+                    )
+                    if not needs_base and not needs_search:
+                        return
+                    ensure_brain_database(brain_id)
+                    with borrow(get_brain_pool(brain_id)) as conn:
+                        try:
+                            if needs_base:
+                                with conn.cursor() as cur:
+                                    cur.execute(self._DDL)
+                                conn.commit()
+                                self._schema_ready.add(brain_id)
+                            if needs_search:
+                                with conn.cursor() as cur:
+                                    cur.execute(self._SEARCH_DDL)
+                                conn.commit()
+                                self._search_ready_brains.add(brain_id)
+                        except Exception:
+                            rollback_quietly(conn)
+                            raise
+                return
+            except Exception as exc:
+                last_exc = exc
+                if not is_schema_creation_race(exc) or attempt == SCHEMA_ENSURE_ATTEMPTS - 1:
+                    raise
+                self._schema_ready.discard(brain_id)
+                self._search_ready_brains.discard(brain_id)
+                time.sleep(0.05 * (attempt + 1))
+        if last_exc is not None:
+            raise last_exc
 
     @contextmanager
     def _connection(self, brain_id: str):
@@ -400,14 +426,30 @@ class PostgreSQLGraphStore:
             self._brains.pop(brain_id, None)
 
     def _db_graph_counts(self, brain_id: str) -> tuple[int, int]:
-        self._ensure_brain_schema(brain_id)
-        with borrow(get_brain_pool(brain_id)) as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT COUNT(*) FROM kg_nodes")
-                nodes = int(cur.fetchone()[0])
-                cur.execute("SELECT COUNT(*) FROM kg_relationships")
-                rels = int(cur.fetchone()[0])
-        return nodes, rels
+        last_exc: Exception | None = None
+        for attempt in range(SCHEMA_ENSURE_ATTEMPTS):
+            try:
+                self._ensure_brain_schema(brain_id)
+                with borrow(get_brain_pool(brain_id)) as conn:
+                    try:
+                        with conn.cursor() as cur:
+                            cur.execute("SELECT COUNT(*) FROM kg_nodes")
+                            nodes = int(cur.fetchone()[0])
+                            cur.execute("SELECT COUNT(*) FROM kg_relationships")
+                            rels = int(cur.fetchone()[0])
+                    except Exception:
+                        rollback_quietly(conn)
+                        raise
+                return nodes, rels
+            except Exception as exc:
+                last_exc = exc
+                if not is_schema_creation_race(exc) or attempt == SCHEMA_ENSURE_ATTEMPTS - 1:
+                    raise
+                self._schema_ready.discard(brain_id)
+                time.sleep(0.05 * (attempt + 1))
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("graph counts retry exhausted")
 
     def _load_brain(self, brain_id: str) -> _BrainGraph:
         """Read path: refresh from Postgres when another process wrote data."""
@@ -437,31 +479,53 @@ class PostgreSQLGraphStore:
         return self._reload_brain_locked(brain_id)
 
     def _reload_brain_locked(self, brain_id: str) -> _BrainGraph:
+        last_exc: Exception | None = None
+        for attempt in range(SCHEMA_ENSURE_ATTEMPTS):
+            try:
+                return self._reload_brain_once(brain_id)
+            except Exception as exc:
+                last_exc = exc
+                if (
+                    not is_schema_creation_race(exc)
+                    or attempt == SCHEMA_ENSURE_ATTEMPTS - 1
+                ):
+                    raise
+                self._schema_ready.discard(brain_id)
+                time.sleep(0.05 * (attempt + 1))
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("graph reload retry exhausted")
+
+    def _reload_brain_once(self, brain_id: str) -> _BrainGraph:
         self._ensure_brain_schema(brain_id)
         brain = _BrainGraph(brain_id)
         with self._connection(brain_id) as conn:
-            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute("SELECT uuid, data FROM kg_nodes")
-                for row in cur.fetchall():
-                    data = dict(row["data"])
-                    data["uuid"] = row["uuid"]
-                    brain.graph.add_node(row["uuid"], **data)
-                cur.execute(
-                    """
-                    SELECT uuid, rel_type, source_uuid, target_uuid, data
-                    FROM kg_relationships
-                    """
-                )
-                for row in cur.fetchall():
-                    payload = dict(row["data"])
-                    payload["uuid"] = row["uuid"]
-                    payload["rel_type"] = row["rel_type"]
-                    brain.graph.add_edge(
-                        row["source_uuid"],
-                        row["target_uuid"],
-                        key=row["uuid"],
-                        **payload,
+            try:
+                with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                    cur.execute("SELECT uuid, data FROM kg_nodes")
+                    for row in cur.fetchall():
+                        data = dict(row["data"])
+                        data["uuid"] = row["uuid"]
+                        brain.graph.add_node(row["uuid"], **data)
+                    cur.execute(
+                        """
+                        SELECT uuid, rel_type, source_uuid, target_uuid, data
+                        FROM kg_relationships
+                        """
                     )
+                    for row in cur.fetchall():
+                        payload = dict(row["data"])
+                        payload["uuid"] = row["uuid"]
+                        payload["rel_type"] = row["rel_type"]
+                        brain.graph.add_edge(
+                            row["source_uuid"],
+                            row["target_uuid"],
+                            key=row["uuid"],
+                            **payload,
+                        )
+            except Exception:
+                rollback_quietly(conn)
+                raise
         if brain.graph.number_of_edges() == 0:
             self._hydrate_relationships_from_vectors(brain_id, brain)
         self._brains[brain_id] = brain

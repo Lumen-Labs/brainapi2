@@ -47,6 +47,52 @@ _MAINTENANCE_FALLBACK_DB = "postgres"
 _DEFAULT_POOL_TIMEOUT = 5.0
 _DEFAULT_CONNECT_TIMEOUT = 5
 _DEFAULT_STATEMENT_TIMEOUT_MS = 15000
+SCHEMA_RACE_SQLSTATES = frozenset(
+    {
+        "42P01",
+        "42P07",
+        "23505",
+        "25P02",
+        "40P01",
+        "42710",
+    }
+)
+SCHEMA_ENSURE_ATTEMPTS = 3
+
+
+_SCHEMA_RACE_ERRORS = tuple(
+    error
+    for name in (
+        "UndefinedTable",
+        "DuplicateTable",
+        "UniqueViolation",
+        "InFailedSqlTransaction",
+        "DeadlockDetected",
+        "DuplicateObject",
+    )
+    if (error := getattr(psycopg2.errors, name, None)) is not None
+)
+
+
+def is_schema_creation_race(exc: BaseException) -> bool:
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        pgcode = str(getattr(current, "pgcode", "") or "")
+        if pgcode in SCHEMA_RACE_SQLSTATES:
+            return True
+        if isinstance(current, _SCHEMA_RACE_ERRORS):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def rollback_quietly(conn) -> None:
+    try:
+        conn.rollback()
+    except Exception:
+        pass
 
 
 class PoolTimeout(Exception):
