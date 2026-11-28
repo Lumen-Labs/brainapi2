@@ -59,6 +59,7 @@ from src.constants.tasks.ingestion import IngestionTaskArgs
 from src.core.saving.ingest_staging import (
     REMOTE_OCR_EMPTY_ERROR,
     REMOTE_OCR_REJECTED_ERROR,
+    REMOTE_OCR_SUBMIT_TIMEOUT_ERROR,
     TERMINAL_TASK_STATUSES,
     fail_expired_remote_ocr,
     is_small_remote_ocr,
@@ -70,7 +71,21 @@ from src.services.api.errors import cache_unavailable
 MAX_TASK_RETRIES = 3
 RETRY_DELAY_BASE = 0.1
 DEFAULT_STAGED_UPLOAD_MAX_BYTES = 12 * 1024 * 1024
+DEFAULT_DOCPARSER_TIMEOUT_SECONDS = 20
 logger = logging.getLogger(__name__)
+
+
+def docparser_timeout_seconds():
+    raw = os.getenv("DOCPARSER_TIMEOUT_SECONDS")
+    if raw is None or not str(raw).strip():
+        return DEFAULT_DOCPARSER_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_DOCPARSER_TIMEOUT_SECONDS
+    if value <= 0:
+        return DEFAULT_DOCPARSER_TIMEOUT_SECONDS
+    return value
 
 
 def staged_upload_max_bytes():
@@ -212,7 +227,25 @@ async def _queue_docling_file(
             await asyncio.sleep(RETRY_DELAY_BASE * (attempt + 1))
 
 
-def _forward_remote_ocr(
+def _fail_remote_ocr_submit(brain_id, task, error):
+    fail_expired_remote_ocr(brain_id, task, rejected=True)
+    set_ingestion_task_status(
+        task,
+        brain_id,
+        "failed",
+        stage="ocr",
+        error=error,
+        extra={"remote_ocr_deadline": None},
+    )
+
+
+def _post_remote_ocr(url, files, data, headers, timeout):
+    return requests.post(
+        url, files=files, data=data, headers=headers, timeout=timeout,
+    )
+
+
+async def _forward_remote_ocr(
     request, brain_id, task, file, filename, content, group_key, source_id=None
 ):
     app_host = "{}://{}".format(
@@ -221,6 +254,8 @@ def _forward_remote_ocr(
         or request.headers.get("Host")
         or request.base_url.netloc,
     ).rstrip("/")
+    if content is None:
+        content = file.file.read()
     small = is_small_remote_ocr(_upload_size(file, content))
     deadline = remote_ocr_callback_deadline()
     extra = {"remote_ocr_deadline": deadline}
@@ -254,15 +289,28 @@ def _forward_remote_ocr(
     }
     if group_key:
         parser_data["group_tracking"] = group_key
-    upload = io.BytesIO(content) if content is not None else file.file
-    response = requests.post(
-        f"{config.docparser_endpoint}/ingest",
-        files={"file": (filename, upload, file.content_type)},
-        data=parser_data,
-        headers={"Authorization": f"Bearer {config.docparser_token}"},
-    )
+    timeout = docparser_timeout_seconds()
+    try:
+        response = await asyncio.to_thread(
+            _post_remote_ocr,
+            f"{config.docparser_endpoint}/ingest",
+            {"file": (filename, io.BytesIO(content), file.content_type)},
+            parser_data,
+            {"Authorization": f"Bearer {config.docparser_token}"},
+            timeout,
+        )
+    except requests.Timeout as exc:
+        _fail_remote_ocr_submit(brain_id, task, REMOTE_OCR_SUBMIT_TIMEOUT_ERROR)
+        raise HTTPException(
+            status_code=503, detail=REMOTE_OCR_SUBMIT_TIMEOUT_ERROR,
+        ) from exc
+    except requests.RequestException as exc:
+        _fail_remote_ocr_submit(brain_id, task, REMOTE_OCR_REJECTED_ERROR)
+        raise HTTPException(
+            status_code=503, detail=REMOTE_OCR_REJECTED_ERROR,
+        ) from exc
     if response.status_code != 200:
-        fail_expired_remote_ocr(brain_id, task, rejected=True)
+        _fail_remote_ocr_submit(brain_id, task, REMOTE_OCR_REJECTED_ERROR)
         raise HTTPException(status_code=503, detail=REMOTE_OCR_REJECTED_ERROR)
 
 
@@ -966,6 +1014,6 @@ async def _dispatch_file_ingest(
             brain_id, task, filename, payload, context, group_key, source_id,
         )
         return
-    _forward_remote_ocr(
+    await _forward_remote_ocr(
         request, brain_id, task, file, filename, content, group_key, source_id,
     )

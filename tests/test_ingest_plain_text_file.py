@@ -1,4 +1,5 @@
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -17,6 +18,8 @@ from src.core.saving.ingest_plain_text import (
 from src.core.saving.source_passages import UNTITLED_KEY_PREFIX, default_text_source_key
 from src.core.saving.ingest_staging import (
     REMOTE_OCR_DEADLINE_SECONDS,
+    REMOTE_OCR_REJECTED_ERROR,
+    REMOTE_OCR_SUBMIT_TIMEOUT_ERROR,
     REMOTE_OCR_TIMEOUT_ERROR,
     SMALL_REMOTE_OCR_DEADLINE_SECONDS,
     SMALL_REMOTE_OCR_MAX_BYTES,
@@ -380,6 +383,97 @@ def test_file_page_payload_uses_supplied_source_id(monkeypatch):
         "offer-sheet:p1",
         "offer-sheet:p2",
     ]
+
+
+def test_docparser_timeout_marks_ingest_failed(monkeypatch):
+    app, ingest = _ingest_app()
+    status = Mock()
+    failed = Mock()
+    monkeypatch.setattr(ingest.config, "ocr_mode", "docparser")
+    monkeypatch.setattr(ingest.config, "docparser_endpoint", "http://docparser.example")
+    monkeypatch.setattr(ingest.config, "docparser_token", "parser-token")
+    monkeypatch.setenv("DOCPARSER_TIMEOUT_SECONDS", "1")
+    monkeypatch.setattr(ingest, "set_ingestion_task_status", status)
+    monkeypatch.setattr(ingest, "fail_expired_remote_ocr", failed)
+    monkeypatch.setattr(
+        ingest.requests,
+        "post",
+        Mock(side_effect=ingest.requests.Timeout("slow parser")),
+    )
+
+    response = TestClient(app).post(
+        "/ingest/file",
+        files={"file": ("report.pdf", b"%PDF-1.4 mock", "application/pdf")},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == REMOTE_OCR_SUBMIT_TIMEOUT_ERROR
+    failed.assert_called_once()
+    assert any(
+        call.args[2] == "failed"
+        for call in status.call_args_list
+        if len(call.args) > 2
+    )
+    assert ingest.docparser_timeout_seconds() == 1.0
+    assert ingest.DEFAULT_DOCPARSER_TIMEOUT_SECONDS < 60
+
+
+def test_docparser_post_uses_timeout_off_event_loop(monkeypatch):
+    import inspect as inspectmod
+
+    app, ingest = _ingest_app()
+    threads = []
+    assert "asyncio.to_thread" in inspectmod.getsource(ingest._forward_remote_ocr)
+    assert "timeout" in inspectmod.getsource(ingest._post_remote_ocr)
+
+    def post(*args, **kwargs):
+        threads.append(threading.current_thread().name)
+        assert kwargs.get("timeout") == ingest.docparser_timeout_seconds()
+        assert kwargs["timeout"] < 60
+        return SimpleNamespace(status_code=200)
+
+    monkeypatch.setattr(ingest.config, "ocr_mode", "docparser")
+    monkeypatch.setattr(ingest.config, "docparser_endpoint", "http://docparser.example")
+    monkeypatch.setattr(ingest.config, "docparser_token", "parser-token")
+    monkeypatch.setattr(ingest, "set_ingestion_task_status", Mock())
+    monkeypatch.setattr(ingest.requests, "post", post)
+
+    response = TestClient(app).post(
+        "/ingest/file",
+        files={"file": ("report.pdf", b"%PDF-1.4 mock", "application/pdf")},
+    )
+
+    assert response.status_code == 202
+    assert threads
+    assert all(name != "MainThread" for name in threads)
+
+
+def test_docparser_error_marks_ingest_failed(monkeypatch):
+    app, ingest = _ingest_app()
+    status = Mock()
+    failed = Mock()
+    monkeypatch.setattr(ingest.config, "ocr_mode", "docparser")
+    monkeypatch.setattr(ingest.config, "docparser_endpoint", "http://docparser.example")
+    monkeypatch.setattr(ingest.config, "docparser_token", "parser-token")
+    monkeypatch.setattr(ingest, "set_ingestion_task_status", status)
+    monkeypatch.setattr(ingest, "fail_expired_remote_ocr", failed)
+    monkeypatch.setattr(
+        ingest.requests, "post", Mock(return_value=SimpleNamespace(status_code=502)),
+    )
+
+    response = TestClient(app).post(
+        "/ingest/file",
+        files={"file": ("report.pdf", b"%PDF-1.4 mock", "application/pdf")},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == REMOTE_OCR_REJECTED_ERROR
+    failed.assert_called_once()
+    assert any(
+        call.args[2] == "failed"
+        for call in status.call_args_list
+        if len(call.args) > 2
+    )
 
 
 def test_pdf_upload_still_goes_to_docparser(monkeypatch):

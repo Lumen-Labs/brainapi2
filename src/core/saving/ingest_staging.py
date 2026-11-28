@@ -16,6 +16,7 @@ SMALL_REMOTE_OCR_DEADLINE_SECONDS = 300
 SMALL_REMOTE_OCR_MAX_BYTES = 1024 * 1024
 OCR_PAGE_IDLE_SECONDS = 120
 REMOTE_OCR_TIMEOUT_ERROR = "Document parser did not return a result before the deadline"
+REMOTE_OCR_SUBMIT_TIMEOUT_ERROR = "Document parser did not respond before the timeout"
 REMOTE_OCR_REJECTED_ERROR = "Document parser rejected the ingestion request"
 REMOTE_OCR_EMPTY_ERROR = "Ingestion produced no text"
 TERMINAL_TASK_STATUSES = {"completed", "failed", "partial_failed"}
