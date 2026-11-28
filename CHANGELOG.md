@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### MCP
+
+- `search_public_brains` lists live public Hub brains via `GET {DASHBOARD_URL}/api/hub/search`. Catalog search only; not billed.
+
 ## 2.22.0 — 2026-11-25
 
 Current `main` since 2.21.2. Adds the agent-first intent MCP tools, hosted ChatGPT MCP OAuth consent, and Postgres pool hardening, plus spreadsheet experiment fixes. Spreadsheets stay off unless `SPREADSHEET_EXPERIMENT_BRAINS` is set.

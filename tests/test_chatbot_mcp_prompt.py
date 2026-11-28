@@ -10,6 +10,7 @@ class ChatbotMcpPromptTests(unittest.TestCase):
         self.assertIn("brainapi_recall", text)
         self.assertIn("brainapi_check", text)
         self.assertIn("search_semantically", text)
+        self.assertIn("search_public_brains", text)
         self.assertIn("as_of", text)
         self.assertIn("include_validity_unknown", text)
         self.assertIn("traverse_graph", text)

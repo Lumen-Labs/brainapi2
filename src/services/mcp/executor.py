@@ -64,6 +64,7 @@ async def execute_mcp_tool(
         reopen_conflict,
         resolve_conflict,
         search_memory,
+        search_public_brains,
         search_semantically,
         traverse_graph,
     )
@@ -113,6 +114,14 @@ async def execute_mcp_tool(
             return result if isinstance(result, str) else json.dumps(result, default=str)
         if tool_name == "list_brains":
             result = await list_brains()
+            return result if isinstance(result, str) else json.dumps(result, default=str)
+        if tool_name == "search_public_brains":
+            result = await search_public_brains(
+                q=str(params.get("q") or ""),
+                tag=str(params.get("tag") or ""),
+                cursor=str(params.get("cursor") or ""),
+                limit=int(params.get("limit") or 20),
+            )
             return result if isinstance(result, str) else json.dumps(result, default=str)
         if tool_name == "search_semantically":
             result = await search_semantically(

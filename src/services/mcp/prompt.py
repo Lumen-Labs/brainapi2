@@ -56,6 +56,20 @@ MCP_TOOL_SPECS: list[dict[str, object]] = [
         "parameters": {},
     },
     {
+        "name": "search_public_brains",
+        "description": (
+            "Search listed public brains by name, description, or tags. "
+            "Returns { items, nextCursor } with slug, title, description, tags, "
+            "ownerTeamName, and href. Catalog search over live Hub listings; not billed."
+        ),
+        "parameters": {
+            "q": "str (optional)",
+            "tag": "str (optional)",
+            "cursor": "str (optional)",
+            "limit": "int 1-50, default 20",
+        },
+    },
+    {
         "name": "search_semantically",
         "description": "Semantic search when node UUIDs or exact names are unknown.",
         "parameters": {
