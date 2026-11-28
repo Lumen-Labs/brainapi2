@@ -611,7 +611,9 @@ class VerifyFactRequest(BaseModel):
         default=None,
         description=(
             "Ignored. Actor identity is taken from the authenticated token "
-            "principal; caller-supplied verified_by is not stored."
+            "principal, or from a valid signed X-Usage-Context actorUserId/"
+            "userId when the caller is the system PAT. Caller-supplied "
+            "verified_by is not stored."
         ),
     )
     verification_source: Optional[str] = Field(

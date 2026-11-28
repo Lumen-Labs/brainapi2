@@ -431,6 +431,100 @@ def _app_without_verification(brain_id: str = BRAIN_ID) -> FastAPI:
     return app
 
 
+def _app_system(brain_id: str = BRAIN_ID) -> FastAPI:
+    app = FastAPI()
+    install_error_handlers(app)
+
+    @app.middleware("http")
+    async def inject_brain(request: Request, call_next):
+        request.state.brain_id = brain_id
+        request.state.principal = "system"
+        request.state.scopes = ["brainapi", "verification"]
+        return await call_next(request)
+
+    app.include_router(model_router)
+    app.include_router(retrieve_router)
+    return app
+
+
+def _dashboard_usage_context(secret: str, actor_user_id: str) -> str:
+    import base64
+    import hashlib
+    import hmac
+    import json
+    import time
+
+    payload = {
+        "v": 1,
+        "source": "dashboard_explore",
+        "billable": False,
+        "actorUserId": actor_user_id,
+        "iat": int(time.time()),
+        "exp": int(time.time()) + 60,
+    }
+    encoded = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    signature = base64.urlsafe_b64encode(
+        hmac.new(secret.encode(), f"v1.{encoded}".encode(), hashlib.sha256).digest()
+    ).decode().rstrip("=")
+    return f"v1.{encoded}.{signature}"
+
+
+def test_system_pat_signed_usage_context_stores_user_actor():
+    client = _memory_graph_client()
+    adapter = _adapter_for(client)
+    ids = _seed_facts(adapter)
+    token = _dashboard_usage_context("test-secret", "42")
+    with _patched_graph_adapter(adapter), patch.dict(
+        os.environ, {"USAGE_CONTEXT_SECRET": "test-secret"}
+    ):
+        api = TestClient(_app_system())
+        verified = api.post(
+            f"/model/facts/{ids['made']}/verify",
+            headers={"X-Usage-Context": token},
+            json={
+                "verified_by": "dashboard:99",
+                "verification_source": "dashboard:42",
+            },
+        )
+        rejected = api.post(
+            f"/model/facts/{ids['targeted']}/reject",
+            headers={"X-Usage-Context": token},
+            json={
+                "verified_by": "dashboard:99",
+                "verification_source": "dashboard:42",
+            },
+        )
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["verification"]["verified_by"] == "user:42"
+    assert verified.json()["verification"]["verification_source"] == "dashboard:42"
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["verification"]["verified_by"] == "user:42"
+
+
+def test_system_pat_forged_usage_context_stays_system():
+    client = _memory_graph_client()
+    adapter = _adapter_for(client)
+    ids = _seed_facts(adapter)
+    forged = _dashboard_usage_context("other-secret", "42")
+    with _patched_graph_adapter(adapter), patch.dict(
+        os.environ, {"USAGE_CONTEXT_SECRET": "test-secret"}
+    ):
+        api = TestClient(_app_system())
+        verified = api.post(
+            f"/model/facts/{ids['made']}/verify",
+            headers={"X-Usage-Context": forged},
+            json={"verified_by": "dashboard:42"},
+        )
+        unsigned = api.post(
+            f"/model/facts/{ids['targeted']}/reject",
+            json={"verified_by": "dashboard:42"},
+        )
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["verification"]["verified_by"] == "system"
+    assert unsigned.status_code == 200, unsigned.text
+    assert unsigned.json()["verification"]["verified_by"] == "system"
+
+
 def test_verify_rejects_plain_brain_token():
     from src.core.auth.scopes import VERIFICATION_PERMISSION_DENIED
 

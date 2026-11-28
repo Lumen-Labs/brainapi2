@@ -646,6 +646,28 @@ class ServiceIgnoresCallerIdentityWhenActorSet(unittest.TestCase):
         self.assertEqual(record.verification.verified_by, "brainpat:demo")
 
 
+def _dashboard_usage_context(secret, **body):
+    import base64
+    import hashlib
+    import hmac
+    import json
+    import time
+
+    payload = {
+        "v": 1,
+        "source": "dashboard_explore",
+        "billable": False,
+        "iat": int(time.time()),
+        "exp": int(time.time()) + 60,
+        **body,
+    }
+    encoded = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    signature = base64.urlsafe_b64encode(
+        hmac.new(secret.encode(), f"v1.{encoded}".encode(), hashlib.sha256).digest()
+    ).decode().rstrip("=")
+    return f"v1.{encoded}.{signature}"
+
+
 def _signed_usage_context(secret, **body):
     import base64
     import hashlib
@@ -740,6 +762,7 @@ class SystemUsageContextActorTests(unittest.TestCase):
         with patch.dict(os.environ, {"USAGE_CONTEXT_SECRET": "test-secret"}):
             self.assertEqual(require_verification_permission(request), "brainpat:demo")
 
+<<<<<<< HEAD
     def test_dashboard_token_sets_actor_for_verify_reject_and_conflict_resolve(self):
         from fastapi import FastAPI, Request
         from fastapi.testclient import TestClient
@@ -867,6 +890,50 @@ class SystemUsageContextActorTests(unittest.TestCase):
         self.assertEqual(
             fallback.json()["verification"]["verified_by"], "brainpat:demo"
         )
+
+    def test_dashboard_actor_user_id_without_job_id(self):
+        from src.core.auth.scopes import VERIFICATION_SCOPE
+        from src.core.saving.ingest_manifest import (
+            decode_signed_usage_context,
+            decode_usage_context,
+        )
+        from src.services.api.dependencies import require_verification_permission
+
+        token = _dashboard_usage_context("test-secret", actorUserId="42")
+        request = self._request(
+            "system",
+            [DEFAULT_SCOPE, VERIFICATION_SCOPE],
+            {"X-Usage-Context": token},
+        )
+        with patch.dict(os.environ, {"USAGE_CONTEXT_SECRET": "test-secret"}):
+            self.assertIsNone(decode_usage_context(token))
+            body = decode_signed_usage_context(token)
+            self.assertIsNotNone(body)
+            self.assertNotIn("jobId", body)
+            self.assertEqual(body.get("actorUserId"), "42")
+            self.assertEqual(require_verification_permission(request), "user:42")
+
+    def test_forged_or_unsigned_dashboard_context_stays_system(self):
+        from src.core.auth.scopes import VERIFICATION_SCOPE
+        from src.services.api.dependencies import require_verification_permission
+
+        valid = _dashboard_usage_context("test-secret", actorUserId="42")
+        forged = _dashboard_usage_context("other-secret", actorUserId="42")
+        unsigned = self._request(
+            "system",
+            [DEFAULT_SCOPE, VERIFICATION_SCOPE],
+            {"X-Usage-Context": valid + "tampered"},
+        )
+        wrong_secret = self._request(
+            "system",
+            [DEFAULT_SCOPE, VERIFICATION_SCOPE],
+            {"X-Usage-Context": forged},
+        )
+        missing = self._request("system", [DEFAULT_SCOPE, VERIFICATION_SCOPE])
+        with patch.dict(os.environ, {"USAGE_CONTEXT_SECRET": "test-secret"}):
+            self.assertEqual(require_verification_permission(unsigned), "system")
+            self.assertEqual(require_verification_permission(wrong_secret), "system")
+            self.assertEqual(require_verification_permission(missing), "system")
 
 
 if __name__ == "__main__":
