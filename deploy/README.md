@@ -41,6 +41,7 @@ The heavy profile uses Neo4j Enterprise (`neo4j:5.26.16-enterprise`) because eac
 sudo install -d -m 755 /etc/brainapi
 sudo install -m 600 -o "$USER" deploy/env.light.example /etc/brainapi/light.env
 # Set BRAINAPI_ENV_FILE to the absolute file path in /etc/brainapi/light.env.
+# GHCR tags are `vX.Y.Z-<shortsha>` (example: `v2.23.2-5826a97b`). Bare `v2.23.2` / `v2.22.0` 404.
 
 # 2. Validate first, then start and wait for health.
 # Light compose `name:` is brainapi; heavy is brainapi-heavy.
@@ -48,6 +49,9 @@ docker compose --env-file /etc/brainapi/light.env \
   -f deploy/docker-compose.light.yaml config -q
 docker compose --env-file /etc/brainapi/light.env \
   -f deploy/docker-compose.light.yaml up -d --wait
+curl -sS http://localhost/health
+# {"status":"ok","service":"brainapi","version":"2.23.2","build":"..."}
+# `version` comes from the image tag, not pyproject (2.23.0).
 # or
 docker compose --env-file /etc/brainapi/heavy.env \
   -f deploy/docker-compose.heavy.yaml up -d --wait
@@ -109,18 +113,22 @@ so encrypt and access-control the backup directory. The generated manifest
 contains only profile/version metadata, service names, restore order, and
 checksums; it never contains secrets.
 
-The default backup project name matches compose: `brainapi` (light) and `brainapi-heavy` (heavy). Override with `--project-name` only when you started the stack with a different name (CI uses `brainapi-ci`). `/srv/brainapi/backups` must be created with sudo (`sudo install -d -m 700 /srv/brainapi/backups`) or overridden with `--backup-dir`. A failed backup deletes the partial directory so it does not leave a 0-byte dump.
+The default backup project name matches compose: `brainapi` (light) and `brainapi-heavy` (heavy). Override with `--project-name` only when you started the stack with a different name (CI uses `brainapi-ci`). `/srv/brainapi/backups` must be created with sudo (`sudo install -d -m 700 -o "$USER" /srv/brainapi/backups`) or overridden with `--backup-dir`. A failed backup deletes the partial directory so it does not leave a 0-byte dump. If restarting the stack after backup fails, the command exits non-zero.
 
 ```bash
+sudo install -d -m 700 -o "$USER" /srv/brainapi/backups
 deploy/brainapi-backup backup --profile light \
   --env-file /etc/brainapi/light.env
 deploy/brainapi-backup verify --profile light \
   --env-file /etc/brainapi/light.env --archive /srv/brainapi/backups/light-UTCSTAMP
+# Restore requires a stopped, empty volume set. Tear down first:
+docker compose --env-file /etc/brainapi/light.env \
+  -f deploy/docker-compose.light.yaml down -v
 deploy/brainapi-backup restore --profile light \
   --env-file /etc/brainapi/light.env --archive /srv/brainapi/backups/light-UTCSTAMP
 ```
 
-When the stack was started with the CI stub, pass `--compose-file deploy/docker-compose.ci.yaml` on backup and restore.
+When the stack was started with the CI stub, pass `--compose-file deploy/docker-compose.ci.yaml` on backup and restore. If you omit it, backup inspects the running stack and uses the same compose files; a mismatch or a failed restart exits non-zero.
 
 Backup stops nginx, API, MCP, and workers before capture. Restore refuses a
 running stack, a profile/image mismatch, a checksum mismatch, or any non-empty

@@ -41,12 +41,16 @@ Both profiles run `brainapi` (API + Console), `brainapi-worker`, `brainapi-mcp`,
 sudo install -d -m 755 /etc/brainapi
 sudo install -m 600 -o "$USER" deploy/env.light.example /etc/brainapi/light.env
 # Set BRAINAPI_ENV_FILE=/etc/brainapi/light.env (absolute) inside that file.
-# Set BRAINAPI_IMAGE to the image you will run (template default is the current release tag).
+# Set BRAINAPI_IMAGE to a published GHCR tag. Tags are `vX.Y.Z-<shortsha>`
+# (example: `v2.23.2-5826a97b`). Bare tags such as `v2.23.2` and `v2.22.0` 404.
 
 docker compose --env-file /etc/brainapi/light.env \
   -f deploy/docker-compose.light.yaml config -q
 docker compose --env-file /etc/brainapi/light.env \
   -f deploy/docker-compose.light.yaml up -d --wait
+curl -sS http://localhost/health
+# {"status":"ok","service":"brainapi","version":"2.23.2","build":"..."}
+# `version` comes from the image tag (`v2.23.2-<gitsha>` → `2.23.2`).
 ```
 
 The light compose file sets `name: brainapi`. Heavy sets `name: brainapi-heavy`. Pass `--project-name` only when you need a different name (CI). Do not mix profiles under the same project.
@@ -63,6 +67,21 @@ docker compose --env-file /etc/brainapi/light.env \
 `GET /system/brains-list` requires the system PAT. Brain keys are omitted unless you pass `?include_pats=true` (the embedded Console and MaaS adapters that need keys must send the system token and that flag).
 
 When pairing with the MaaS dashboard, set `BRAINPAT_SCOPES="brainapi verification"` (the env templates already do) so the system PAT can verify/reject facts. `POST /system/brains` accepts optional `pat_scopes` (`brainapi` and/or `verification`); the dashboard sends both when creating brains. Existing brains with empty `pat_scopes` stay `brainapi`-only. Set the same `USAGE_CONTEXT_SECRET` on the dashboard, this engine, and any proxy that signs `X-Usage-Context`. If they differ, dashboard Verify calls 403, or writes are attributed to the system principal.
+
+## Document parsing
+
+Self-host templates default to `OCR_MODE=docling` so PDF and Office uploads stay on this host. They never call Lumen-hosted services unless you opt in. The published image does not include the `docling-ocr` extra; install it with `python scripts/install_extras.py docling-ocr` in a custom image, or those uploads fail locally instead of leaving this host.
+
+Hosted parsing is an explicit opt-in:
+
+```bash
+OCR_MODE="docparser"
+DOCPARSER_ENDPOINT="https://docparser.lumen-labs.ai"
+DOCPARSER_TOKEN="your-docparser-token"
+DOCPARSER_TIMEOUT_SECONDS="20"
+```
+
+A slow or unreachable parser is bounded by `DOCPARSER_TIMEOUT_SECONDS` (default 20, under nginx's 60s) and runs off the API event loop so `/health` stays responsive. A failed or timed-out parse marks the ingest failed.
 
 Required Compose interpolation names (no values here): `BRAINAPI_IMAGE`, `BRAINAPI_ENV_FILE`, `REDIS_PASSWORD`, plus profile backends (`POSTGRES_PASSWORD` on light; `NEO4J_PASSWORD`, `NEO4J_ACCEPT_LICENSE_AGREEMENT`, `MONGO_PASSWORD`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MILVUS_TOKEN`, `MILVUS_ROOT_PASSWORD` on heavy).
 
@@ -103,10 +122,10 @@ Leave `SPREADSHEET_EXPERIMENT_BRAINS` empty to keep spreadsheet import off. Set 
 ## Upgrade
 
 1. Back up with `deploy/brainapi-backup backup` (see `deploy/README.md`).
-2. Point `BRAINAPI_IMAGE` at the new image tag in the private env file.
+2. Point `BRAINAPI_IMAGE` at a published `vX.Y.Z-<shortsha>` tag in the private env file.
 3. `docker compose --env-file ... -f deploy/docker-compose.<profile>.yaml up -d --wait`
 4. System tables/collections are created on startup (`CREATE TABLE IF NOT EXISTS` / upsert). Existing brains keep their data.
-5. Verify `/health`, then a source-sync webhook or poll, then a crawl-spec run if you use re-crawl.
+5. Verify `/health` (`version` matches the image tag, for example `2.23.2`), then a source-sync webhook or poll, then a crawl-spec run if you use re-crawl.
 
 nginx re-resolves the API and MCP upstreams through Docker DNS (`valid=10s`), so recreating those containers no longer leaves 502s. Restarting nginx after an image change is not required.
 

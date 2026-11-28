@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 import yaml
@@ -178,6 +179,93 @@ def test_write_stream_deletes_partial_dump(tmp_path):
     assert not destination.exists()
 
 
+def test_restart_stopped_services_raises_on_failure():
+    from deploy.backup_restore import restart_stopped_services
+
+    class FailingStack:
+        dry_run = False
+
+        def run(self, args, check=True, capture=False):
+            return subprocess.CompletedProcess(
+                args, 1, stdout="", stderr="no such service: embedding-stub"
+            )
+
+    with pytest.raises(RuntimeError, match="Failed to restart"):
+        restart_stopped_services(FailingStack(), ["nginx", "brainapi"])
+
+
+def test_restart_stopped_services_skips_empty_list():
+    from deploy.backup_restore import restart_stopped_services
+
+    class UnusedStack:
+        dry_run = False
+
+        def run(self, *args, **kwargs):
+            raise AssertionError("start must not run when nothing was stopped")
+
+    restart_stopped_services(UnusedStack(), [])
+
+
+def test_backup_does_not_swallow_restart_failure(monkeypatch, tmp_path):
+    from deploy.backup_restore import Stack, backup
+
+    env_file = tmp_path / "light.env"
+    env_file.write_text("BRAINAPI_IMAGE=brainapi:test\n", encoding="utf-8")
+    stack = Stack("light", env_file, "brainapi", True)
+    monkeypatch.setattr(
+        "deploy.backup_restore._running_services", lambda _stack: ["nginx"]
+    )
+    monkeypatch.setattr(
+        "deploy.backup_restore.restart_stopped_services",
+        Mock(side_effect=RuntimeError("Failed to restart services after backup")),
+    )
+    with pytest.raises(RuntimeError, match="Failed to restart"):
+        backup(stack, tmp_path / "backups")
+
+
+def test_resolve_compose_overrides_detects_running_stack(monkeypatch):
+    from deploy.backup_restore import (
+        DEPLOY,
+        resolve_compose_overrides,
+    )
+
+    light = (DEPLOY / "docker-compose.light.yaml").resolve()
+    ci = (DEPLOY / "docker-compose.ci.yaml").resolve()
+    monkeypatch.setattr(
+        "deploy.backup_restore.inspect_running_compose_files",
+        lambda project: [light, ci],
+    )
+    extras = resolve_compose_overrides("light", "brainapi", [])
+    assert extras == [ci]
+
+
+def test_resolve_compose_overrides_mismatch_raises(monkeypatch, tmp_path):
+    from deploy.backup_restore import resolve_compose_overrides
+
+    light = (DEPLOY / "docker-compose.light.yaml").resolve()
+    ci = (DEPLOY / "docker-compose.ci.yaml").resolve()
+    other = tmp_path / "other.yaml"
+    other.write_text("name: other\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "deploy.backup_restore.inspect_running_compose_files",
+        lambda project: [light, ci],
+    )
+    with pytest.raises(RuntimeError, match="differ from"):
+        resolve_compose_overrides("light", "brainapi", [other])
+
+
+def test_parse_compose_config_files_label_splits_comma_paths():
+    from deploy.backup_restore import parse_compose_config_files_label
+
+    files = parse_compose_config_files_label(
+        "/tmp/docker-compose.light.yaml,/tmp/docker-compose.ci.yaml\n"
+    )
+    assert [path.name for path in files] == [
+        "docker-compose.light.yaml",
+        "docker-compose.ci.yaml",
+    ]
+
+
 def test_write_stream_rejects_empty_dump(tmp_path):
     from deploy.backup_restore import _write_stream
 
@@ -191,6 +279,32 @@ def test_write_stream_rejects_empty_dump(tmp_path):
     with pytest.raises(RuntimeError, match="empty file"):
         _write_stream(EmptyStack(), ["exec", "pg_dump"], destination)
     assert not destination.exists()
+
+
+def _assigned_env_value(text: str, key: str) -> str | None:
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        if name.strip() == key:
+            return value.strip().strip("'\"")
+    return None
+
+
+@pytest.mark.parametrize("profile", ["light", "heavy"])
+def test_selfhost_templates_default_to_local_ocr(profile):
+    env = (DEPLOY / f"env.{profile}.example").read_text(encoding="utf-8")
+    assert _assigned_env_value(env, "OCR_MODE") == "docling"
+    assert _assigned_env_value(env, "DOCPARSER_ENDPOINT") == ""
+    assert _assigned_env_value(env, "DOCPARSER_TOKEN") == ""
+    timeout = _assigned_env_value(env, "DOCPARSER_TIMEOUT_SECONDS")
+    assert timeout is not None
+    assert float(timeout) < 60
+    image = _assigned_env_value(env, "BRAINAPI_IMAGE")
+    assert image is not None
+    assert image.endswith("v2.23.2-5826a97b")
+    assert ":v2.23.2\"" not in env.split("BRAINAPI_IMAGE", 1)[1].splitlines()[0]
 
 
 @pytest.mark.parametrize("profile", ["light", "heavy"])
@@ -485,3 +599,17 @@ def test_selfhost_docs_quote_busl_license_parameters():
         assert "hello@lumen-labs.ai" in text
         assert "non-production use of the Licensed Work" in text
         assert "must purchase a commercial license from the Licensor" in text
+
+
+def test_selfhost_docs_cover_ocr_tags_backup_and_health():
+    guide = (ROOT / "docs" / "self-host.md").read_text(encoding="utf-8")
+    deploy_readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+    assert "OCR_MODE=docling" in guide
+    assert "opt-in" in guide
+    assert '"version":"2.23.2"' in guide.replace(" ", "")
+    assert "vX.Y.Z-<shortsha>" in guide
+    assert "v2.23.2-5826a97b" in guide
+    assert 'sudo install -d -m 700 -o "$USER" /srv/brainapi/backups' in deploy_readme
+    assert "down -v" in deploy_readme
+    assert "vX.Y.Z-<shortsha>" in deploy_readme
+    assert '"version":"2.23.2"' in deploy_readme.replace(" ", "")
