@@ -26,11 +26,20 @@ def _unauthorized():
     return JSONResponse({"error": "unauthorized"}, status_code=401, headers=dict(_NO_STORE))
 
 
+def _secrets_match(provided: str, expected: str) -> bool:
+    if not expected:
+        return False
+    try:
+        return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+    except (TypeError, ValueError):
+        return False
+
+
 def make_introspect_handler(get_provider):
     async def oauth_introspect(request):
         expected = internal_introspect_secret()
         provided = request.headers.get("x-internal-introspect-secret") or ""
-        if not expected or not hmac.compare_digest(provided, expected):
+        if not expected or not _secrets_match(provided, expected):
             return _unauthorized()
         provider = get_provider()
         if provider is None:

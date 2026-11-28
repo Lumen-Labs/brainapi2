@@ -541,7 +541,7 @@ class BrainapiMcpOAuthProviderRedisTests(unittest.TestCase):
 
 def _import_mcp_app():
     import sys
-    from unittest.mock import MagicMock
+    from unittest.mock import MagicMock, patch
 
     from starlette.applications import Starlette
 
@@ -552,33 +552,41 @@ def _import_mcp_app():
         async def __call__(self, scope, receive, send):
             await self.app(scope, receive, send)
 
-    if "src.services.mcp.app" not in sys.modules:
-        main = MagicMock()
-        main.oauth_provider = None
-        main.mcp = MagicMock()
-        main.mcp.streamable_http_app.return_value = Starlette()
-        main.auth_principal_var = MagicMock()
-        main.auth_scopes_var = MagicMock()
-        main.auth_token_var = MagicMock()
-        sys.modules["src.services.mcp.main"] = main
-        tracing_mw = MagicMock()
-        tracing_mw.TraceMiddleware = _Passthrough
-        sys.modules["src.lib.tracing.middleware"] = tracing_mw
-        sys.modules["src.lib.tracing.runtime"] = MagicMock()
-        sys.modules["src.lib.disable_langchain_tracing"] = MagicMock()
-        sys.modules["src.core.plugins.context"] = MagicMock()
-        loader_mod = MagicMock()
-        loader = MagicMock()
-        loader.load_all.return_value = {}
-        loader.loaded_plugins = {}
-        loader_mod.PluginLoader.return_value = loader
-        sys.modules["src.core.plugins.loader"] = loader_mod
-        paths_mod = MagicMock()
-        paths_mod.plugin_search_dirs.return_value = ["/tmp"]
-        sys.modules["src.core.plugins.paths"] = paths_mod
-    import src.services.mcp.app as mcp_app
+    if "src.services.mcp.app" in sys.modules:
+        import src.services.mcp.app as mcp_app
 
-    return mcp_app
+        return mcp_app
+
+    main = MagicMock()
+    main.oauth_provider = None
+    main.mcp = MagicMock()
+    main.mcp.streamable_http_app.return_value = Starlette()
+    main.auth_principal_var = MagicMock()
+    main.auth_scopes_var = MagicMock()
+    main.auth_token_var = MagicMock()
+    tracing_mw = MagicMock()
+    tracing_mw.TraceMiddleware = _Passthrough
+    loader_mod = MagicMock()
+    loader = MagicMock()
+    loader.load_all.return_value = {}
+    loader.loaded_plugins = {}
+    loader_mod.PluginLoader.return_value = loader
+    paths_mod = MagicMock()
+    paths_mod.plugin_search_dirs.return_value = ["/tmp"]
+    stubs = {
+        "src.services.mcp.main": main,
+        "src.lib.tracing.middleware": tracing_mw,
+        "src.lib.tracing.runtime": MagicMock(),
+        "src.lib.disable_langchain_tracing": MagicMock(),
+        "src.core.plugins.context": MagicMock(),
+        "src.core.plugins.loader": loader_mod,
+        "src.core.plugins.paths": paths_mod,
+    }
+    stubs = {name: mod for name, mod in stubs.items() if name not in sys.modules}
+    with patch.dict(sys.modules, stubs):
+        import src.services.mcp.app as mcp_app
+
+        return mcp_app
 
 
 class McpOAuthIntrospectRouteTests(unittest.TestCase):
@@ -668,6 +676,22 @@ class McpOAuthIntrospectRouteTests(unittest.TestCase):
             headers={"Authorization": f"Bearer {token.access_token}"},
         )
         self.assertEqual(missing.status_code, 401)
+
+    def test_app_route_non_ascii_secret_is_401(self):
+        provider, _client, token = _mint_oauth_token(
+            FakeRedis(), credential_secret="secret"
+        )
+        http, _app = self._client(provider)
+        resp = http.post(
+            "/internal/mcp-oauth/introspect",
+            headers={
+                "Authorization": f"Bearer {token.access_token}",
+                "X-Internal-Introspect-Secret": "caf\xe9".encode("latin-1"),
+            },
+        )
+        self.assertEqual(resp.status_code, 401)
+        self.assertEqual(resp.headers.get("cache-control"), "no-store")
+        self.assertEqual(resp.json(), {"error": "unauthorized"})
 
 
 if __name__ == "__main__":
