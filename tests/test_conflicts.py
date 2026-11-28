@@ -8,6 +8,7 @@ from src.core.saving.conflicts import (
     VerificationPermissionDenied,
     annotation_payload,
     antonym_or_negation,
+    canon_event,
     claim_key_for,
     classify_disagreement,
     conflict_detect_max_relationships,
@@ -32,6 +33,7 @@ from src.core.saving.conflicts import (
     resolve_conflict_authorized,
     same_source_revision,
     snapshot_from_triple,
+    split_negated_predicate,
     values_equivalent,
 )
 from src.core.saving.conflict_report import build_report, render_markdown
@@ -3510,6 +3512,333 @@ class RestConflictActorAndReopenTests(unittest.TestCase):
         self.assertEqual(
             reopened.json()["conflict"]["resolution"]["resolved_by"], "brainpat:brain"
         )
+
+
+class EventHubClaimTests(unittest.TestCase):
+    def test_canon_event_and_split_negated_predicate(self):
+        self.assertEqual(canon_event("Founded 2009"), "FOUNDED_YEAR")
+        self.assertEqual(canon_event("HAS_COST"), "PRICE")
+        self.assertEqual(
+            split_negated_predicate("LACKS_CERTIFICATION"),
+            ("HAS_CERTIFICATION", True),
+        )
+
+    def _kestrel_price_triples(self, *, qan2_amount=14900, qan2_source="paste:qan2"):
+        kestrel_a = _node("kestrel-n1", "Kestrel X2 pump", ["PRODUCT"])
+        kestrel_b = _node("kestrel-n2", "Kestrel X2 pump", ["PRODUCT"])
+        costs_a = _node("costs-n1", "Costs", ["EVENT"])
+        costs_b = _node("costs-n2", "Costs", ["EVENT"])
+        return [
+            _triple(
+                kestrel_a,
+                _pred(
+                    "qan1-price",
+                    "HAS_COST",
+                    {"source_key": "paste:qan1"},
+                    description="Costs 12400",
+                    amount=12400,
+                ),
+                costs_a,
+            ),
+            _triple(
+                kestrel_b,
+                _pred(
+                    "qan2-price",
+                    "MADE",
+                    {"source_key": qan2_source},
+                    description="Costs 14900",
+                    amount=qan2_amount,
+                ),
+                costs_b,
+            ),
+        ]
+
+    def _founding_year_triples(self):
+        org_a = _node("halvorsen-n1", "Halvorsen Dynamics", ["ORGANIZATION"])
+        org_b = _node("halvorsen-n2", "Halvorsen Dynamics", ["ORGANIZATION"])
+        founded_a = _node("founded-n1", "Founded", ["EVENT"])
+        founded_b = _node("founded-n2", "Founded", ["EVENT"])
+        return [
+            _triple(
+                org_a,
+                _pred(
+                    "qan1-founded",
+                    "EXPERIENCED",
+                    {"source_key": "paste:qan1"},
+                    description="Founded 2004",
+                    amount=2004,
+                ),
+                founded_a,
+            ),
+            _triple(
+                founded_b,
+                _pred(
+                    "qan2-founded",
+                    "TARGETED",
+                    {"source_key": "paste:qan2"},
+                    description="Halvorsen Dynamics 2011",
+                    amount=2011,
+                ),
+                org_b,
+            ),
+        ]
+
+    def _certification_triples(self):
+        org_a = _node("fjordline-n1", "Fjordline Logistics", ["ORGANIZATION"])
+        org_b = _node("fjordline-n2", "Fjordline Logistics", ["ORGANIZATION"])
+        iso_a = _node("iso-9001-a", "ISO 9001", ["CERTIFICATION"])
+        iso_b = _node("iso-9001-b", "ISO 9001", ["CERTIFICATION"])
+        certified = _node("certified-n1", "Certified", ["EVENT"])
+        return [
+            _triple(
+                org_a,
+                _pred(
+                    "qan3-has-cert",
+                    "HAS_CERTIFICATION",
+                    {"source_key": "paste:qan3", "polarity": "neutral"},
+                    description="ISO 9001",
+                    amount=9001,
+                ),
+                iso_a,
+            ),
+            _triple(
+                org_a,
+                _pred(
+                    "qan3-made-certified",
+                    "MADE",
+                    {"source_key": "paste:qan3", "polarity": "positive"},
+                    description="Certified 9001",
+                    amount=9001,
+                ),
+                certified,
+            ),
+            _triple(
+                org_b,
+                _pred(
+                    "qan4-lacks-cert",
+                    "LACKS_CERTIFICATION",
+                    {"source_key": "paste:qan4", "polarity": "neutral"},
+                    description="ISO 9001",
+                    amount=9001,
+                ),
+                iso_b,
+            ),
+        ]
+
+    def _open_conflicts(self, triples, **kwargs):
+        store = MemoryConflictStore()
+        found = detect_conflicts(
+            store, FakeGraph(triples), "brain", use_llm=False, **kwargs
+        )
+        open_rows = [item for item in found if item.status == "open"]
+        return found, open_rows
+
+    def test_qan_price_hub_shapes_conflict(self):
+        found, open_rows = self._open_conflicts(self._kestrel_price_triples())
+        self.assertEqual(len(open_rows), 1)
+        conflict = open_rows[0]
+        self.assertEqual(conflict.disagreement_type, "numeric_mismatch")
+        self.assertEqual(set(conflict.fact_ids()), {"qan1-price", "qan2-price"})
+        self.assertEqual(found.llm_pairs_total, 0)
+
+    def test_qan_founding_year_reversed_hub_conflicts(self):
+        found, open_rows = self._open_conflicts(self._founding_year_triples())
+        self.assertEqual(len(open_rows), 1)
+        conflict = open_rows[0]
+        self.assertEqual(conflict.disagreement_type, "numeric_mismatch")
+        self.assertEqual(conflict.subject.name, "Halvorsen Dynamics")
+        self.assertEqual(set(conflict.fact_ids()), {"qan1-founded", "qan2-founded"})
+        self.assertEqual(found.llm_pairs_total, 0)
+
+    def test_qan_negated_certification_conflicts(self):
+        found, open_rows = self._open_conflicts(self._certification_triples())
+        self.assertEqual(len(open_rows), 1)
+        conflict = open_rows[0]
+        self.assertEqual(conflict.disagreement_type, "polarity_conflict")
+        self.assertEqual(set(conflict.fact_ids()), {"qan3-has-cert", "qan4-lacks-cert"})
+        self.assertEqual(found.llm_pairs_total, 0)
+
+    def test_qan_all_four_pastes_yield_three_conflicts(self):
+        triples = (
+            self._kestrel_price_triples()
+            + self._founding_year_triples()
+            + self._certification_triples()
+        )
+        found, open_rows = self._open_conflicts(triples)
+        self.assertEqual(len(open_rows), 3)
+        self.assertEqual(found.llm_pairs_total, 0)
+        kinds = {item.disagreement_type for item in open_rows}
+        self.assertEqual(
+            kinds, {"numeric_mismatch", "polarity_conflict"}
+        )
+        pairs = {frozenset(item.fact_ids()) for item in open_rows}
+        self.assertEqual(
+            pairs,
+            {
+                frozenset({"qan1-price", "qan2-price"}),
+                frozenset({"qan1-founded", "qan2-founded"}),
+                frozenset({"qan3-has-cert", "qan4-lacks-cert"}),
+            },
+        )
+
+    def test_same_price_different_formatting_is_not_a_conflict(self):
+        kestrel_a = _node("kestrel-n1", "Kestrel X2 pump", ["PRODUCT"])
+        kestrel_b = _node("kestrel-n2", "Kestrel X2 pump", ["PRODUCT"])
+        costs_a = _node("costs-n1", "Costs", ["EVENT"])
+        costs_b = _node("costs-n2", "Costs", ["EVENT"])
+        triples = [
+            _triple(
+                kestrel_a,
+                _pred(
+                    "price-comma",
+                    "HAS_COST",
+                    {"source_key": "paste:qan1"},
+                    description="12,400 EUR",
+                    amount=12400,
+                ),
+                costs_a,
+            ),
+            _triple(
+                kestrel_b,
+                _pred(
+                    "price-plain",
+                    "MADE",
+                    {"source_key": "paste:qan2"},
+                    description="12400 EUR",
+                    amount=12400,
+                ),
+                costs_b,
+            ),
+        ]
+        found, open_rows = self._open_conflicts(triples)
+        self.assertEqual(open_rows, [])
+        self.assertEqual(found.llm_pairs_total, 0)
+
+    def test_same_source_reingest_of_qan1_is_not_a_conflict(self):
+        kestrel = _node("kestrel-n1", "Kestrel X2 pump", ["PRODUCT"])
+        costs_a = _node("costs-n1", "Costs", ["EVENT"])
+        costs_b = _node("costs-n2", "Costs", ["EVENT"])
+        triples = [
+            _triple(
+                kestrel,
+                _pred(
+                    "qan1-price-a",
+                    "HAS_COST",
+                    {"source_key": "paste:qan1"},
+                    description="Costs 12400",
+                    amount=12400,
+                ),
+                costs_a,
+            ),
+            _triple(
+                kestrel,
+                _pred(
+                    "qan1-price-b",
+                    "HAS_COST",
+                    {"source_key": "paste:qan1"},
+                    description="Costs 12400",
+                    amount=12400,
+                ),
+                costs_b,
+            ),
+        ]
+        found, open_rows = self._open_conflicts(triples)
+        self.assertEqual(open_rows, [])
+        self.assertEqual(found.llm_pairs_total, 0)
+
+    def test_distinct_iso_certifications_are_not_conflicts(self):
+        org = _node("fjordline-n1", "Fjordline Logistics", ["ORGANIZATION"])
+        iso9001 = _node("iso-9001", "ISO 9001", ["CERTIFICATION"])
+        iso14001 = _node("iso-14001", "ISO 14001", ["CERTIFICATION"])
+        triples = [
+            _triple(
+                org,
+                _pred(
+                    "has-9001",
+                    "HAS_CERTIFICATION",
+                    {"source_key": "paste:a"},
+                    description="ISO 9001",
+                    amount=9001,
+                ),
+                iso9001,
+            ),
+            _triple(
+                org,
+                _pred(
+                    "has-14001",
+                    "HAS_CERTIFICATION",
+                    {"source_key": "paste:b"},
+                    description="ISO 14001",
+                    amount=14001,
+                ),
+                iso14001,
+            ),
+        ]
+        found, open_rows = self._open_conflicts(triples)
+        self.assertEqual(open_rows, [])
+        self.assertEqual(found.llm_pairs_total, 0)
+
+        lacks = [
+            _triple(
+                org,
+                _pred(
+                    "lacks-9001",
+                    "LACKS_CERTIFICATION",
+                    {"source_key": "paste:c", "polarity": "neutral"},
+                    description="ISO 9001",
+                    amount=9001,
+                ),
+                iso9001,
+            ),
+            _triple(
+                org,
+                _pred(
+                    "lacks-14001",
+                    "LACKS_CERTIFICATION",
+                    {"source_key": "paste:d", "polarity": "neutral"},
+                    description="ISO 14001",
+                    amount=14001,
+                ),
+                iso14001,
+            ),
+        ]
+        found, open_rows = self._open_conflicts(lacks)
+        self.assertEqual(open_rows, [])
+        self.assertEqual(found.llm_pairs_total, 0)
+        snap = snapshot_from_triple(lacks[0])
+        self.assertIsNone(snap["amount"])
+
+    def test_legit_multi_valued_made_edges_are_not_conflicts(self):
+        org = _node("org-hire", "Orvik Tools AS", ["ORGANIZATION"])
+        hired_a = _node("hired-a", "Hired", ["EVENT"])
+        hired_b = _node("hired-b", "Hired", ["EVENT"])
+        alice = _node("alice", "Alice Berg", ["PERSON"])
+        bob = _node("bob", "Bob Nilsen", ["PERSON"])
+        triples = [
+            _triple(
+                org,
+                _pred("made-alice", "MADE", {"source_key": "paste:a"}),
+                hired_a,
+            ),
+            _triple(
+                org,
+                _pred("made-bob", "MADE", {"source_key": "paste:b"}),
+                hired_b,
+            ),
+            _triple(
+                hired_a,
+                _pred("targeted-alice", "TARGETED", {"source_key": "paste:a"}),
+                alice,
+            ),
+            _triple(
+                hired_b,
+                _pred("targeted-bob", "TARGETED", {"source_key": "paste:b"}),
+                bob,
+            ),
+        ]
+        found, open_rows = self._open_conflicts(triples)
+        self.assertEqual(open_rows, [])
+        self.assertEqual(found.llm_pairs_total, 0)
 
 
 if __name__ == "__main__":

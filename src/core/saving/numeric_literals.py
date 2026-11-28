@@ -28,6 +28,13 @@ _UNIT_RE = re.compile(
     r"%|percent|units?|people|employees?)$",
     re.IGNORECASE,
 )
+_STANDARD_ID_PREFIXES = frozenset(
+    {"ISO", "IEC", "EN", "DIN", "SOC", "PCI", "RFC", "IEEE"}
+)
+_STANDARD_ID_RE = re.compile(
+    r"\b(?:ISO|IEC|EN|DIN|SOC|PCI|RFC|IEEE)[\s\-]*\d",
+    re.IGNORECASE,
+)
 _TOKEN_SPLIT_RE = re.compile(r"\s+")
 _SUFFIX_MULTIPLIER = {
     "k": 1_000.0,
@@ -56,6 +63,15 @@ def _adjacent_token(text: str, index: int, *, forward: bool) -> str:
     if not parts:
         return ""
     return parts[0] if forward else parts[-1]
+
+
+def _is_standard_identifier_prefix(token: str) -> bool:
+    cleaned = (token or "").strip(" -_").upper()
+    return cleaned in _STANDARD_ID_PREFIXES
+
+
+def looks_like_standard_identifier(text: str | None) -> bool:
+    return bool(_STANDARD_ID_RE.search(str(text or "")))
 
 
 def _has_currency_or_unit(token: str) -> bool:
@@ -90,6 +106,8 @@ def _should_skip_match(
 ) -> bool:
     previous = _adjacent_token(text, match.start(), forward=False)
     nxt = _adjacent_token(text, match.end(), forward=True)
+    if _is_standard_identifier_prefix(previous):
+        return True
     if _has_currency_or_unit(nxt):
         return False
     if _VERSION_PREFIX_RE.match(previous) and looks_like_year(number) and not suffix:
