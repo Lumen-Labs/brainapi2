@@ -105,6 +105,23 @@ def test_nginx_routes_console_api_and_mcp():
     assert "location /" in config
     assert "brainapi_api" in config
     assert "brainapi_mcp" in config
+    assert "proxy_buffering off" in config
+    assert "proxy_read_timeout 3600s" in config
+
+
+def test_hosted_engine_nginx_sends_mcp_through_billing_proxy():
+    config = (
+        ROOT / "src" / "services" / "webserver" / "nginx" / "hosted-engine.conf"
+    ).read_text(encoding="utf-8")
+    mcp_block = config.split("location /mcp", 1)[1].split("location /", 1)[0]
+    assert "proxy_pass http://host.docker.internal:8080;" in mcp_block
+    assert "proxy_pass http://host.docker.internal:8001;" not in mcp_block
+    assert "proxy_buffering off;" in mcp_block
+    assert "proxy_request_buffering off;" in mcp_block
+    assert "proxy_read_timeout 3600s;" in mcp_block
+    assert "gzip off;" in mcp_block
+    rest_block = config.split("location /", 1)[1]
+    assert "proxy_pass http://host.docker.internal:8080;" in rest_block
 
 
 def test_backup_manifest_verification_detects_tampering(tmp_path):
