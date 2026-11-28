@@ -7,6 +7,7 @@ from src.core.auth.scopes import VERIFICATION_PERMISSION_DENIED
 from src.core.saving.conflicts import (
     VerificationPermissionDenied,
     annotation_payload,
+    antonym_or_negation,
     claim_key_for,
     classify_disagreement,
     conflict_detect_max_relationships,
@@ -40,6 +41,7 @@ from src.services.mcp.conflicts import (
     dismiss_conflict_tool,
     read_conflict,
     read_conflicts,
+    reopen_conflict_tool,
     resolve_conflict_tool,
 )
 from src.services.mcp.prompt import MCP_TOOL_SPECS
@@ -324,6 +326,92 @@ class QuantityAndMatchTests(unittest.TestCase):
                 {"value": "warehouse A", "polarity": "neutral"},
             )
         )
+
+    def test_antonym_and_negation_boundaries_and_direct_negation(self):
+        # Direct negation of the same claim is a deterministic polarity conflict.
+        self.assertTrue(antonym_or_negation("active", "not active"))
+        self.assertTrue(antonym_or_negation("restocking fee", "no restocking fee"))
+        self.assertTrue(antonym_or_negation("refundable", "non-refundable"))
+        kind, _ = classify_disagreement(
+            {"value": "active", "polarity": "neutral"},
+            {"value": "not active", "polarity": "neutral"},
+        )
+        self.assertEqual(kind, "polarity_conflict")
+
+        # Agreeing negated phrases, unrelated substrings, and unrelated terms
+        # with one negated side must not trigger deterministic polarity conflicts.
+        self.assertFalse(
+            antonym_or_negation("non-refundable deposit", "non-refundable fee")
+        )
+        self.assertFalse(antonym_or_negation("non-refundable", "nonrefundable"))
+        self.assertFalse(antonym_or_negation("yesterday", "north"))
+        self.assertFalse(antonym_or_negation("untrue", "false"))
+        self.assertFalse(antonym_or_negation("green", "no fee"))
+        for left_val, right_val in (
+            ("non-refundable deposit", "non-refundable fee"),
+            ("yesterday", "north"),
+            ("green", "no fee"),
+        ):
+            kind, _ = classify_disagreement(
+                {"value": left_val, "polarity": "neutral"},
+                {"value": right_val, "polarity": "neutral"},
+            )
+            self.assertNotEqual(kind, "polarity_conflict")
+            snaps = [
+                snapshot_from_triple(
+                    _triple(
+                        _node("p", "Policy"),
+                        _pred(
+                            "a",
+                            "HAS_POLICY",
+                            {"valid_from": "2024-01-01T00:00:00Z", "source_key": "s1"},
+                        ),
+                        _node("v1", left_val),
+                    )
+                ),
+                snapshot_from_triple(
+                    _triple(
+                        _node("p", "Policy"),
+                        _pred(
+                            "b",
+                            "HAS_POLICY",
+                            {"valid_from": "2024-01-01T00:00:00Z", "source_key": "s2"},
+                        ),
+                        _node("v2", right_val),
+                    )
+                ),
+            ]
+            definite, _ = find_conflict_candidates(snaps)
+            self.assertEqual(definite, [])
+
+        neg_snaps = [
+            snapshot_from_triple(
+                _triple(
+                    _node("p", "Policy"),
+                    _pred(
+                        "a",
+                        "HAS_STATUS",
+                        {"valid_from": "2024-01-01T00:00:00Z", "source_key": "s1"},
+                    ),
+                    _node("v1", "active"),
+                )
+            ),
+            snapshot_from_triple(
+                _triple(
+                    _node("p", "Policy"),
+                    _pred(
+                        "b",
+                        "HAS_STATUS",
+                        {"valid_from": "2024-01-01T00:00:00Z", "source_key": "s2"},
+                    ),
+                    _node("v2", "not active"),
+                )
+            ),
+        ]
+        definite, semantic = find_conflict_candidates(neg_snaps)
+        self.assertEqual(len(definite), 1)
+        self.assertEqual(definite[0][2], "polarity_conflict")
+        self.assertEqual(semantic, [])
 
 
 class DetectionEngineTests(unittest.TestCase):
@@ -934,9 +1022,36 @@ class McpConflictToolTests(unittest.TestCase):
         )
         conflict_id = next(iter(store.rows))
         dismissed = dismiss_conflict_tool(
-            store, "brain", conflict_id, authorized=True, notes="noise"
+            store,
+            "brain",
+            conflict_id,
+            authorized=True,
+            notes="noise",
+            actor="brainpat:brain",
+            has_verification=True,
         )
         self.assertEqual(dismissed["conflict"]["status"], "dismissed")
+        denied = reopen_conflict_tool(
+            store,
+            "brain",
+            conflict_id,
+            authorized=True,
+            notes="look again",
+            actor="brainpat:brain",
+            has_verification=False,
+        )
+        self.assertIn(VERIFICATION_PERMISSION_DENIED, str(denied))
+        self.assertEqual(store.rows[conflict_id].status, "dismissed")
+        reopened = reopen_conflict_tool(
+            store,
+            "brain",
+            conflict_id,
+            authorized=True,
+            notes="look again",
+            actor="brainpat:brain",
+            has_verification=True,
+        )
+        self.assertEqual(reopened["conflict"]["status"], "open")
 
     def test_verified_side_denied_without_verification_scope(self):
         store = MemoryConflictStore()
@@ -3308,7 +3423,7 @@ class RestConflictActorAndReopenTests(unittest.TestCase):
         token = f"v1.{encoded}.{signature}"
 
         store, graph, conflict = self._seed()
-        api = self._app("system", ["brainapi"], store)
+        api = self._app("system", ["brainapi", "verification"], store)
         with patch(
             "src.services.api.controllers.conflicts.data_adapter", store
         ), patch(
@@ -3341,6 +3456,60 @@ class RestConflictActorAndReopenTests(unittest.TestCase):
         self.assertTrue(opened["resolution"]["resolved_at"])
         self.assertGreaterEqual(len(opened["sides"]), 2)
         self.assertTrue(opened["subject"]["name"])
+
+    def test_dismiss_and_reopen_denied_without_verification_scope(self):
+        store, graph, conflict = self._seed()
+        api = self._app("brainpat:brain", ["brainapi"], store)
+        with patch(
+            "src.services.api.controllers.conflicts.data_adapter", store
+        ), patch(
+            "src.services.api.controllers.conflicts.graph_adapter", graph
+        ):
+            dismissed = api.post(
+                f"/retrieve/conflicts/{conflict.id}/dismiss",
+                json={"notes": "dup"},
+            )
+            reopened = api.post(
+                f"/retrieve/conflicts/{conflict.id}/reopen",
+                json={"notes": "look again"},
+            )
+        self.assertEqual(dismissed.status_code, 403)
+        self.assertEqual(dismissed.json()["error"]["code"], VERIFICATION_PERMISSION_DENIED)
+        self.assertEqual(reopened.status_code, 403)
+        self.assertEqual(reopened.json()["error"]["code"], VERIFICATION_PERMISSION_DENIED)
+        self.assertEqual(store.rows[conflict.id].status, "open")
+
+    def test_dismiss_and_reopen_succeed_with_verification_scope(self):
+        store, graph, conflict = self._seed()
+        api = self._app("brainpat:brain", ["brainapi", "verification"], store)
+        with patch(
+            "src.services.api.controllers.conflicts.data_adapter", store
+        ), patch(
+            "src.services.api.controllers.conflicts.graph_adapter", graph
+        ):
+            dismissed = api.post(
+                f"/retrieve/conflicts/{conflict.id}/dismiss",
+                json={"notes": "dup"},
+            )
+        self.assertEqual(dismissed.status_code, 200, dismissed.text)
+        self.assertEqual(dismissed.json()["conflict"]["status"], "dismissed")
+        self.assertEqual(
+            dismissed.json()["conflict"]["resolution"]["resolved_by"], "brainpat:brain"
+        )
+        with patch(
+            "src.services.api.controllers.conflicts.data_adapter", store
+        ), patch(
+            "src.services.api.controllers.conflicts.graph_adapter", graph
+        ):
+            reopened = api.post(
+                f"/retrieve/conflicts/{conflict.id}/reopen",
+                json={"notes": "look again"},
+            )
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        self.assertEqual(reopened.json()["conflict"]["status"], "open")
+        self.assertEqual(
+            reopened.json()["conflict"]["resolution"]["resolved_by"], "brainpat:brain"
+        )
 
 
 if __name__ == "__main__":
