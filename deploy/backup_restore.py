@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -79,6 +80,16 @@ RESTORE_ORDER = {
         "stack",
     ),
 }
+DEFAULT_PROJECT_NAMES = {
+    "light": "brainapi",
+    "heavy": "brainapi-heavy",
+}
+
+
+def default_project_name(profile: str, override: str | None = None) -> str:
+    if override:
+        return override
+    return DEFAULT_PROJECT_NAMES[profile]
 
 
 def _load_env(path: Path) -> dict[str, str]:
@@ -90,6 +101,118 @@ def _load_env(path: Path) -> dict[str, str]:
         key, value = line.split("=", 1)
         values.setdefault(key.strip(), value.strip().strip("'\""))
     return values
+
+
+def profile_compose_file(profile: str) -> Path:
+    return (DEPLOY / f"docker-compose.{profile}.yaml").resolve()
+
+
+def parse_compose_config_files_label(raw: str) -> list[Path]:
+    text = (raw or "").strip()
+    if not text:
+        return []
+    if "," in text:
+        tokens = text.split(",")
+    elif ".yaml:" in text or ".yml:" in text:
+        tokens = text.split(":")
+    else:
+        tokens = [text]
+    files: list[Path] = []
+    seen: set[Path] = set()
+    for token in tokens:
+        token = token.strip()
+        if not token:
+            continue
+        path = Path(token).expanduser()
+        try:
+            path = path.resolve()
+        except OSError:
+            path = Path(token)
+        if path in seen:
+            continue
+        seen.add(path)
+        files.append(path)
+    return files
+
+
+def inspect_running_compose_files(project: str) -> list[Path] | None:
+    listed = subprocess.run(
+        [
+            "docker",
+            "ps",
+            "-aq",
+            "--filter",
+            f"label=com.docker.compose.project={project}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if listed.returncode != 0:
+        return None
+    container_ids = [
+        line.strip() for line in listed.stdout.splitlines() if line.strip()
+    ]
+    if not container_ids:
+        return None
+    inspected = subprocess.run(
+        [
+            "docker",
+            "inspect",
+            container_ids[0],
+            "--format",
+            '{{index .Config.Labels "com.docker.compose.project.config_files"}}',
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if inspected.returncode != 0:
+        return None
+    files = parse_compose_config_files_label(inspected.stdout)
+    return files or None
+
+
+def resolve_compose_overrides(
+    profile: str,
+    project: str,
+    extra_files: list[Path],
+    *,
+    inspect_project: bool = True,
+) -> list[Path]:
+    profile_file = profile_compose_file(profile)
+    requested = [path.resolve() for path in extra_files]
+    running_files = inspect_running_compose_files(project) if inspect_project else None
+    if running_files is None:
+        return requested
+    stack_files = list(running_files)
+    extras = [path for path in stack_files if path != profile_file]
+    if requested:
+        missing = [path for path in extras if path not in set(requested)]
+        if missing:
+            listed = ", ".join(str(path) for path in extras) or "(none)"
+            raise RuntimeError(
+                "Compose files for the running stack differ from --compose-file. "
+                f"Running stack overrides: {listed}. Pass the same --compose-file "
+                "overrides used to start the stack, or omit --compose-file to "
+                "detect them."
+            )
+        return requested
+    return extras
+
+
+def restart_stopped_services(stack: "Stack", services: list[str]) -> None:
+    if not services:
+        return
+    result = stack.run(["start", *services], check=False, capture=True)
+    if stack.dry_run:
+        return
+    if result.returncode != 0:
+        detail = ((result.stderr or "") + "\n" + (result.stdout or "")).strip()
+        raise RuntimeError(
+            f"Failed to restart services after backup ({result.returncode}): "
+            f"{detail or ', '.join(services)}"
+        )
 
 
 class Stack:
@@ -105,7 +228,7 @@ class Stack:
         self.env_file = env_file.resolve()
         self.project = project
         self.dry_run = dry_run
-        self.compose_files = [DEPLOY / f"docker-compose.{profile}.yaml"]
+        self.compose_files = [profile_compose_file(profile)]
         self.compose_files.extend(path.resolve() for path in (compose_files or []))
         self.env = _load_env(self.env_file)
         self.env["BRAINAPI_ENV_FILE"] = str(self.env_file)
@@ -183,8 +306,14 @@ def _write_stream(stack: Stack, args: list[str], destination: Path) -> None:
         stack.run(args)
         destination.touch()
         return
-    with destination.open("wb") as output:
-        stack.run(args, stdout=output)
+    try:
+        with destination.open("wb") as output:
+            stack.run(args, stdout=output)
+        if destination.stat().st_size == 0:
+            raise RuntimeError(f"Backup produced an empty file: {destination.name}")
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
 
 
 def _dump_postgres_brain_databases(stack: Stack, destination: Path) -> None:
@@ -395,23 +524,29 @@ def _archive_volume(stack: Stack, key: str, destination: Path) -> None:
         stack.docker(["run", "--rm", "-v", f"{stack.volume_name(key)}:/source:ro", ARCHIVER_IMAGE, "tar", "-C", "/source", "-czf", "-", "."])
         destination.touch()
         return
-    with destination.open("wb") as output:
-        stack.docker(
-            [
-                "run",
-                "--rm",
-                "-v",
-                f"{stack.volume_name(key)}:/source:ro",
-                ARCHIVER_IMAGE,
-                "tar",
-                "-C",
-                "/source",
-                "-czf",
-                "-",
-                ".",
-            ],
-            stdout=output,
-        )
+    try:
+        with destination.open("wb") as output:
+            stack.docker(
+                [
+                    "run",
+                    "--rm",
+                    "-v",
+                    f"{stack.volume_name(key)}:/source:ro",
+                    ARCHIVER_IMAGE,
+                    "tar",
+                    "-C",
+                    "/source",
+                    "-czf",
+                    "-",
+                    ".",
+                ],
+                stdout=output,
+            )
+        if destination.stat().st_size == 0:
+            raise RuntimeError(f"Backup produced an empty file: {destination.name}")
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
 
 
 def _restore_volume(stack: Stack, key: str, archive: Path) -> None:
@@ -549,9 +684,11 @@ def backup(stack: Stack, backup_root: Path) -> Path:
         )
         verify_backup(destination, stack.profile)
         return destination
+    except Exception:
+        shutil.rmtree(destination, ignore_errors=True)
+        raise
     finally:
-        if running:
-            stack.run(["start", *running], check=False)
+        restart_stopped_services(stack, running)
 
 
 def _assert_empty_stopped(stack: Stack) -> None:
@@ -638,7 +775,14 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("command", choices=("backup", "verify", "restore"))
     parser.add_argument("--profile", choices=("light", "heavy"), required=True)
     parser.add_argument("--env-file", type=Path, required=True)
-    parser.add_argument("--project-name", default="brainapi")
+    parser.add_argument(
+        "--project-name",
+        default=None,
+        help=(
+            "Compose project name. Defaults to brainapi (light) or "
+            "brainapi-heavy (heavy), matching the compose `name:` field."
+        ),
+    )
     parser.add_argument("--backup-dir", type=Path, default=Path(os.getenv("BACKUP_DIR", "/srv/brainapi/backups")))
     parser.add_argument("--archive", type=Path, help="Backup directory for verify/restore")
     parser.add_argument(
@@ -646,7 +790,11 @@ def _parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         type=Path,
-        help="Additional Compose override file; may be repeated.",
+        help=(
+            "Additional Compose override file; may be repeated. "
+            "If omitted, backup inspects the running stack and uses the same "
+            "files. A mismatch with the running stack is an error."
+        ),
     )
     parser.add_argument("--dry-run", action="store_true")
     return parser
@@ -661,12 +809,13 @@ def main() -> int:
             verify_backup(args.archive.resolve(), args.profile)
             print(f"Verified {args.archive}")
             return 0
+        project = default_project_name(args.profile, args.project_name)
         stack = Stack(
             args.profile,
             args.env_file,
-            args.project_name,
+            project,
             args.dry_run,
-            args.compose_file,
+            resolve_compose_overrides(args.profile, project, args.compose_file),
         )
         if args.command == "backup":
             destination = backup(stack, args.backup_dir)

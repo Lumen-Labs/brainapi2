@@ -43,6 +43,8 @@ from src.core.auth.scopes import (
     DEFAULT_SCOPE,
     VERIFICATION_SCOPE,
     effective_pat_scopes,
+    env_system_pat_scopes,
+    extra_pat_scopes,
     grantable_oauth_scopes,
     has_verification_scope,
 )
@@ -102,6 +104,21 @@ class ScopeModelTests(unittest.TestCase):
             valid_scopes=[DEFAULT_SCOPE, VERIFICATION_SCOPE],
         )
         self.assertTrue(has_verification_scope(granted))
+
+    def test_extra_pat_scopes_keep_verification_only(self):
+        self.assertEqual(extra_pat_scopes(["brainapi", "verification"]), [VERIFICATION_SCOPE])
+        self.assertEqual(extra_pat_scopes([]), [])
+        with self.assertRaises(ValueError):
+            extra_pat_scopes(["admin"])
+
+    def test_env_system_pat_scopes_include_verification_when_set(self):
+        with patch.dict(os.environ, {"BRAINPAT_SCOPES": "brainapi verification"}):
+            self.assertEqual(
+                env_system_pat_scopes(),
+                [DEFAULT_SCOPE, VERIFICATION_SCOPE],
+            )
+        with patch.dict(os.environ, {"BRAINPAT_SCOPES": ""}):
+            self.assertEqual(env_system_pat_scopes(), [DEFAULT_SCOPE])
 
 
 class RawSearchMemoryFilterTests(unittest.TestCase):
@@ -629,6 +646,28 @@ class ServiceIgnoresCallerIdentityWhenActorSet(unittest.TestCase):
         self.assertEqual(record.verification.verified_by, "brainpat:demo")
 
 
+def _dashboard_usage_context(secret, **body):
+    import base64
+    import hashlib
+    import hmac
+    import json
+    import time
+
+    payload = {
+        "v": 1,
+        "source": "dashboard_explore",
+        "billable": False,
+        "iat": int(time.time()),
+        "exp": int(time.time()) + 60,
+        **body,
+    }
+    encoded = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    signature = base64.urlsafe_b64encode(
+        hmac.new(secret.encode(), f"v1.{encoded}".encode(), hashlib.sha256).digest()
+    ).decode().rstrip("=")
+    return f"v1.{encoded}.{signature}"
+
+
 def _signed_usage_context(secret, **body):
     import base64
     import hashlib
@@ -749,7 +788,7 @@ class SystemUsageContextActorTests(unittest.TestCase):
         store._brains_lock = __import__("threading").RLock()
         store._schema_ready = set()
         store._search_ready_brains = set()
-        store._schema_lock = __import__("threading").Lock()
+        store._schema_lock = __import__("threading").RLock()
         store._persist_node = MagicMock()
         store._persist_relationship = MagicMock()
         store.ensure_database = lambda brain_id: store._brains.setdefault(
@@ -850,6 +889,50 @@ class SystemUsageContextActorTests(unittest.TestCase):
         self.assertEqual(
             fallback.json()["verification"]["verified_by"], "brainpat:demo"
         )
+
+    def test_dashboard_actor_user_id_without_job_id(self):
+        from src.core.auth.scopes import VERIFICATION_SCOPE
+        from src.core.saving.ingest_manifest import (
+            decode_signed_usage_context,
+            decode_usage_context,
+        )
+        from src.services.api.dependencies import require_verification_permission
+
+        token = _dashboard_usage_context("test-secret", actorUserId="42")
+        request = self._request(
+            "system",
+            [DEFAULT_SCOPE, VERIFICATION_SCOPE],
+            {"X-Usage-Context": token},
+        )
+        with patch.dict(os.environ, {"USAGE_CONTEXT_SECRET": "test-secret"}):
+            self.assertIsNone(decode_usage_context(token))
+            body = decode_signed_usage_context(token)
+            self.assertIsNotNone(body)
+            self.assertNotIn("jobId", body)
+            self.assertEqual(body.get("actorUserId"), "42")
+            self.assertEqual(require_verification_permission(request), "user:42")
+
+    def test_forged_or_unsigned_dashboard_context_stays_system(self):
+        from src.core.auth.scopes import VERIFICATION_SCOPE
+        from src.services.api.dependencies import require_verification_permission
+
+        valid = _dashboard_usage_context("test-secret", actorUserId="42")
+        forged = _dashboard_usage_context("other-secret", actorUserId="42")
+        unsigned = self._request(
+            "system",
+            [DEFAULT_SCOPE, VERIFICATION_SCOPE],
+            {"X-Usage-Context": valid + "tampered"},
+        )
+        wrong_secret = self._request(
+            "system",
+            [DEFAULT_SCOPE, VERIFICATION_SCOPE],
+            {"X-Usage-Context": forged},
+        )
+        missing = self._request("system", [DEFAULT_SCOPE, VERIFICATION_SCOPE])
+        with patch.dict(os.environ, {"USAGE_CONTEXT_SECRET": "test-secret"}):
+            self.assertEqual(require_verification_permission(unsigned), "system")
+            self.assertEqual(require_verification_permission(wrong_secret), "system")
+            self.assertEqual(require_verification_permission(missing), "system")
 
 
 if __name__ == "__main__":

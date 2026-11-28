@@ -128,7 +128,7 @@ def uses_postgresql_backend(env: dict[str, str]) -> bool:
 
 def required_groups(env: dict[str, str]) -> list[str]:
     groups: list[str] = []
-    if env.get("OCR_MODE", "docparser").lower() == "docling":
+    if env.get("OCR_MODE", "docling").lower() == "docling":
         groups.append("docling-ocr")
     if uses_postgresql_backend(env):
         groups.append("postgresql-backend")

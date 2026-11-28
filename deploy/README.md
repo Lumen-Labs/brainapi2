@@ -9,23 +9,49 @@ Choose **heavy** or **light** when bringing up a new deployment. Customer self-h
 | Graph | Neo4j | NetworkX on Postgres |
 | Data | MongoDB | PostgreSQL |
 | Vectors | Milvus | PostgreSQL + pgvector |
-| LLMs | GCP Vertex (small) + Azure (large) | DeepSeek (small + large) |
+| LLMs | Same as `deploy/env.heavy.example` | Same as `deploy/env.light.example` |
 | Embeddings | Azure | OpenAI (`text-embedding-3-large`) |
 | Container limits | Full (current production) | Smaller footprint (`mem_limit` / `cpus`) |
 | Suggested VM | ~8–16 GB RAM / 4+ vCPU | ~2 GB RAM / 1 vCPU |
 
+## License
+
+BrainAPI is the Licensed Work under the [Business Source License 1.1](../LICENSE). That file is the source of truth.
+
+License parameters:
+
+- **Additional Use Grant:** None
+- **Change Date:** 2030-08-13
+- **Change License:** Apache License, Version 2.0
+
+The Licensor grants the right to "copy, modify, create derivative works, redistribute, and make non-production use of the Licensed Work." Because the Additional Use Grant is None, this license does not grant production use.
+
+If your use does not comply with the license currently in effect, you "must purchase a commercial license from the Licensor, its affiliated entities, or authorized resellers, or you must refrain from using the Licensed Work."
+
+For commercial licensing, contact [hello@lumen-labs.ai](mailto:hello@lumen-labs.ai). Effective on the Change Date, or the fourth anniversary of the first publicly available distribution of this version under this license, whichever comes first, this version is licensed under Apache License, Version 2.0.
+
+Starting the light or heavy Compose files does not by itself change those terms. Whether a given self-host is production use depends on how you use the Licensed Work.
+
 ## Quick start
+
+The heavy profile uses Neo4j Enterprise (`neo4j:5.26.16-enterprise`) because each brain is a Neo4j database. Set `NEO4J_ACCEPT_LICENSE_AGREEMENT` to `yes` or `eval` only if you hold a Neo4j licence; Compose refuses to start when it is unset. Community is not a drop-in replacement for this profile.
 
 ```bash
 # 1. Copy a profile template outside the repository and replace every secret.
-install -m 600 deploy/env.light.example /etc/brainapi/light.env
+sudo install -d -m 755 /etc/brainapi
+sudo install -m 600 -o "$USER" deploy/env.light.example /etc/brainapi/light.env
 # Set BRAINAPI_ENV_FILE to the absolute file path in /etc/brainapi/light.env.
+# GHCR tags are `vX.Y.Z-<shortsha>` (example: `v2.23.2-5826a97b`). Bare `v2.23.2` / `v2.22.0` 404.
 
 # 2. Validate first, then start and wait for health.
+# Light compose `name:` is brainapi; heavy is brainapi-heavy.
 docker compose --env-file /etc/brainapi/light.env \
   -f deploy/docker-compose.light.yaml config -q
 docker compose --env-file /etc/brainapi/light.env \
   -f deploy/docker-compose.light.yaml up -d --wait
+curl -sS http://localhost/health
+# {"status":"ok","service":"brainapi","version":"2.23.2","build":"..."}
+# `version` comes from the image tag, not pyproject (2.23.0).
 # or
 docker compose --env-file /etc/brainapi/heavy.env \
   -f deploy/docker-compose.heavy.yaml up -d --wait
@@ -60,6 +86,10 @@ nginx server file; do not expose port 80 beyond a trusted proxy without HTTPS.
   it up only when the stack is redeployed with these files.
 - `BRAINAPI_IMAGE`, `BRAINAPI_ENV_FILE`, Redis credentials, and profile backend
   credentials are required and fail during Compose interpolation when absent.
+- Self-host templates set `BRAINPAT_SCOPES="brainapi verification"` so the
+  system PAT can verify facts from the MaaS dashboard. `USAGE_CONTEXT_SECRET`
+  must be identical on the dashboard, this engine, and any proxy that signs
+  `X-Usage-Context`.
 - Mount cloud credentials with a private operator-owned Compose override; no
   host-specific credential path is present in the production profiles.
 - Do not mix profiles under the same Compose project name. Their volume layouts
@@ -83,14 +113,22 @@ so encrypt and access-control the backup directory. The generated manifest
 contains only profile/version metadata, service names, restore order, and
 checksums; it never contains secrets.
 
+The default backup project name matches compose: `brainapi` (light) and `brainapi-heavy` (heavy). Override with `--project-name` only when you started the stack with a different name (CI uses `brainapi-ci`). `/srv/brainapi/backups` must be created with sudo (`sudo install -d -m 700 -o "$USER" /srv/brainapi/backups`) or overridden with `--backup-dir`. A failed backup deletes the partial directory so it does not leave a 0-byte dump. If restarting the stack after backup fails, the command exits non-zero.
+
 ```bash
+sudo install -d -m 700 -o "$USER" /srv/brainapi/backups
 deploy/brainapi-backup backup --profile light \
-  --env-file /etc/brainapi/light.env --project-name brainapi
+  --env-file /etc/brainapi/light.env
 deploy/brainapi-backup verify --profile light \
   --env-file /etc/brainapi/light.env --archive /srv/brainapi/backups/light-UTCSTAMP
+# Restore requires a stopped, empty volume set. Tear down first:
+docker compose --env-file /etc/brainapi/light.env \
+  -f deploy/docker-compose.light.yaml down -v
 deploy/brainapi-backup restore --profile light \
   --env-file /etc/brainapi/light.env --archive /srv/brainapi/backups/light-UTCSTAMP
 ```
+
+When the stack was started with the CI stub, pass `--compose-file deploy/docker-compose.ci.yaml` on backup and restore. If you omit it, backup inspects the running stack and uses the same compose files; a mismatch or a failed restart exits non-zero.
 
 Backup stops nginx, API, MCP, and workers before capture. Restore refuses a
 running stack, a profile/image mismatch, a checksum mismatch, or any non-empty
@@ -105,7 +143,8 @@ stub; it is not a production deployment file. It lets both profiles exercise
 the complete storage and gateway path without external model credentials:
 
 ```bash
-docker compose -f deploy/docker-compose.light.yaml \
+docker compose --env-file /etc/brainapi/light.env \
+  -f deploy/docker-compose.light.yaml \
   -f deploy/docker-compose.ci.yaml up -d --wait
 python scripts/production_smoke.py exercise --profile light \
   --system-token "$BRAINPAT_TOKEN" --artifact-dir release-artifacts

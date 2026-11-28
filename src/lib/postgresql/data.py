@@ -10,6 +10,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import json
 import threading
+import time
 from datetime import datetime
 from typing import Any, Iterator, List, Literal, Optional, Tuple
 
@@ -34,6 +35,7 @@ from ._naming import (
     is_internal_brain_db_suffix,
 )
 from ._provisioning import (
+    SCHEMA_ENSURE_ATTEMPTS,
     borrow,
     ensure_brain_database,
     ensure_database_exists,
@@ -41,7 +43,9 @@ from ._provisioning import (
     get_system_pool,
     clear_brain_database,
     drop_brain_database,
+    is_schema_creation_race,
     list_brain_database_names,
+    rollback_quietly,
 )
 
 
@@ -317,7 +321,7 @@ class PostgreSQLDataClient(DataClient):
     """
 
     def __init__(self):
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._system_initialized = False
         self._initialized_brains: set[str] = set()
         self._search_ready_brains: set[str] = set()
@@ -351,19 +355,8 @@ class PostgreSQLDataClient(DataClient):
             self._system_initialized = True
 
     def _ensure_brain_schema(self, brain_id: str) -> None:
-        alt_regconfig = config.search_fts_regconfig_for_brain(brain_id)
-        needs_base = brain_id not in self._initialized_brains
-        needs_search = (
-            config.search_enabled and brain_id not in self._search_ready_brains
-        )
-        needs_alt = (
-            config.search_enabled
-            and alt_regconfig is not None
-            and brain_id not in self._search_alt_brains
-        )
-        if not needs_base and not needs_search and not needs_alt:
-            return
-        with self._lock:
+        last_exc: Exception | None = None
+        for attempt in range(SCHEMA_ENSURE_ATTEMPTS):
             alt_regconfig = config.search_fts_regconfig_for_brain(brain_id)
             needs_base = brain_id not in self._initialized_brains
             needs_search = (
@@ -376,26 +369,61 @@ class PostgreSQLDataClient(DataClient):
             )
             if not needs_base and not needs_search and not needs_alt:
                 return
-            ensure_brain_database(brain_id)
-            with borrow(get_brain_pool(brain_id)) as conn:
-                with conn.cursor() as cur:
+            try:
+                with self._lock:
+                    alt_regconfig = config.search_fts_regconfig_for_brain(brain_id)
+                    needs_base = brain_id not in self._initialized_brains
+                    needs_search = (
+                        config.search_enabled
+                        and brain_id not in self._search_ready_brains
+                    )
+                    needs_alt = (
+                        config.search_enabled
+                        and alt_regconfig is not None
+                        and brain_id not in self._search_alt_brains
+                    )
+                    if not needs_base and not needs_search and not needs_alt:
+                        return
+                    ensure_brain_database(brain_id)
+                    with borrow(get_brain_pool(brain_id)) as conn:
+                        try:
+                            with conn.cursor() as cur:
+                                if needs_base:
+                                    cur.execute(_BRAIN_DDL)
+                                    cur.execute(_INGEST_GROUP_DDL)
+                                    cur.execute(_CONFLICTS_DDL)
+                                    from src.core.saving.pipeline_store import (
+                                        DDL as PIPELINE_DDL,
+                                    )
+                                    cur.execute(PIPELINE_DDL)
+                                if needs_search:
+                                    cur.execute(_SEARCH_DDL)
+                                if needs_alt and alt_regconfig is not None:
+                                    cur.execute(_search_alt_ddl(alt_regconfig))
+                            conn.commit()
+                        except Exception:
+                            rollback_quietly(conn)
+                            raise
                     if needs_base:
-                        cur.execute(_BRAIN_DDL)
-                        cur.execute(_INGEST_GROUP_DDL)
-                        cur.execute(_CONFLICTS_DDL)
-                        from src.core.saving.pipeline_store import DDL as PIPELINE_DDL
-                        cur.execute(PIPELINE_DDL)
+                        self._initialized_brains.add(brain_id)
                     if needs_search:
-                        cur.execute(_SEARCH_DDL)
-                    if needs_alt and alt_regconfig is not None:
-                        cur.execute(_search_alt_ddl(alt_regconfig))
-                conn.commit()
-            if needs_base:
-                self._initialized_brains.add(brain_id)
-            if needs_search:
-                self._search_ready_brains.add(brain_id)
-            if needs_alt:
-                self._search_alt_brains.add(brain_id)
+                        self._search_ready_brains.add(brain_id)
+                    if needs_alt:
+                        self._search_alt_brains.add(brain_id)
+                return
+            except Exception as exc:
+                last_exc = exc
+                if (
+                    not is_schema_creation_race(exc)
+                    or attempt == SCHEMA_ENSURE_ATTEMPTS - 1
+                ):
+                    raise
+                self._initialized_brains.discard(brain_id)
+                self._search_ready_brains.discard(brain_id)
+                self._search_alt_brains.discard(brain_id)
+                time.sleep(0.05 * (attempt + 1))
+        if last_exc is not None:
+            raise last_exc
 
     def save_text_chunk(self, text_chunk: TextChunk, brain_id: str) -> TextChunk:
         document = text_chunk.model_dump(mode="json")
@@ -715,8 +743,8 @@ class PostgreSQLDataClient(DataClient):
             conn.commit()
         return structured_data
 
-    def create_brain(self, name_key: str) -> Brain:
-        brain = Brain(name_key=name_key)
+    def create_brain(self, name_key: str, pat_scopes: list[str] | None = None) -> Brain:
+        brain = Brain(name_key=name_key, pat_scopes=list(pat_scopes or []))
         document = brain.model_dump(mode="json")
         with self._system_connection() as conn:
             with conn.cursor() as cur:
@@ -759,6 +787,11 @@ class PostgreSQLDataClient(DataClient):
         if not row:
             return None
         return Brain.model_validate(row["document"])
+
+    def ping(self) -> None:
+        from src.lib.postgresql._provisioning import ping_system_database
+
+        ping_system_database()
 
     def get_brains_list(self) -> List[Brain]:
         with self._system_connection() as conn:
