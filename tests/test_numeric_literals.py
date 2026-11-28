@@ -143,6 +143,86 @@ class NumericLiteralTests(unittest.TestCase):
         self.assertEqual(spanned.amount, 12400.0)
         self.assertEqual(spanned.tip.name, "Q3 2024 listing")
 
+    def test_metre_suffix_is_not_million(self):
+        self.assertEqual(parse_stated_number("3 m"), 3.0)
+        self.assertEqual(parse_stated_number("3m"), 3.0)
+        self.assertEqual(parse_stated_number("the pipe is 3 m"), 3.0)
+        self.assertEqual(parse_stated_number("3 meters"), 3.0)
+        self.assertEqual(parse_stated_number("3 metres long"), 3.0)
+        self.assertEqual(parse_stated_number("3 m tall"), 3.0)
+        self.assertEqual(parse_stated_number("3 mm clearance"), 3.0)
+        self.assertEqual(parse_stated_number("3 km"), 3.0)
+        self.assertNotEqual(parse_stated_number("3 m"), 3_000_000.0)
+
+    def test_million_suffix_requires_currency_or_count(self):
+        self.assertEqual(parse_stated_number("$3m"), 3_000_000.0)
+        self.assertEqual(parse_stated_number("3m EUR"), 3_000_000.0)
+        self.assertEqual(parse_stated_number("3 M USD"), 3_000_000.0)
+        self.assertEqual(parse_stated_number("3mn users"), 3_000_000.0)
+        self.assertEqual(parse_stated_number("raised 3m"), 3_000_000.0)
+        self.assertEqual(parse_stated_number("3 million"), 3_000_000.0)
+        self.assertEqual(parse_stated_number("Q3 2024 revenue was 1.2M"), 1_200_000.0)
+
+    def test_ambiguous_m_suffix_documented_behaviour(self):
+        self.assertEqual(parse_stated_number("3 m"), 3.0)
+        self.assertEqual(parse_stated_number("3m"), 3.0)
+        self.assertEqual(parse_stated_number("1.2M"), 1.2)
+        self.assertEqual(parse_stated_number("3mn"), 3.0)
+        self.assertEqual(parse_stated_number("3 M"), 3.0)
+        self.assertEqual(parse_stated_number("raised 3 m"), 3.0)
+        self.assertEqual(parse_stated_number("3 m EUR"), 3_000_000.0)
+        self.assertEqual(parse_stated_number("raised 3m"), 3_000_000.0)
+
+    def test_us_and_european_numeric_formats(self):
+        self.assertEqual(parse_stated_number("14,900"), 14900.0)
+        self.assertEqual(parse_stated_number("1,234.56"), 1234.56)
+        self.assertEqual(parse_stated_number("5.20"), 5.2)
+        self.assertEqual(parse_stated_number("14.900 EUR"), 14900.0)
+        self.assertEqual(parse_stated_number("1.234,56"), 1234.56)
+        self.assertEqual(parse_stated_number("14.900,50 EUR"), 14900.5)
+        self.assertEqual(parse_stated_number("1,5"), 1.5)
+        self.assertEqual(parse_stated_number("1,50 EUR"), 1.5)
+        self.assertEqual(parse_stated_number("€14.900"), 14900.0)
+        self.assertEqual(parse_stated_number("1.234.567"), 1_234_567.0)
+        self.assertEqual(parse_stated_number("14'900"), 14900.0)
+        self.assertEqual(parse_stated_number("Kestrel X2 pump costs 14.900 EUR"), 14900.0)
+        self.assertEqual(parse_stated_number("the pipe is 3 m and costs 14.900 EUR"), 14900.0)
+        self.assertEqual(parse_stated_number("the pipe is 3m and costs 14.900 EUR"), 14900.0)
+        self.assertEqual(parse_stated_number("12.4k"), 12400.0)
+
+    def test_ambiguous_dot_grouping_documented_behaviour(self):
+        self.assertEqual(parse_stated_number("1.234"), 1.234)
+        self.assertEqual(parse_stated_number("1.234 EUR"), 1234.0)
+        self.assertEqual(parse_stated_number("14.900"), 14900.0)
+        self.assertEqual(parse_stated_number("1.000"), 1.0)
+        self.assertEqual(parse_stated_number("1.000 EUR"), 1000.0)
+        self.assertEqual(parse_stated_number("1.234 million"), 1_234_000.0)
+
+    def test_dotted_european_dates_are_not_amounts(self):
+        self.assertIsNone(parse_stated_number("05.03.2024"))
+        self.assertIsNone(parse_stated_number("signed on 05.03.2024"))
+        self.assertIsNone(parse_stated_number("2024.03.05"))
+
+    def test_retain_european_price_and_metre_without_renaming(self):
+        priced = _Rel(
+            name="PRICED_AT",
+            description="Kestrel X2 pump costs 14.900 EUR",
+            tip=_Endpoint("unit price", "EVENT"),
+        )
+        length = _Rel(
+            name="MEASURES",
+            description="the pipe is 3 m",
+            tip=_Endpoint("pipe length", "EVENT"),
+        )
+        priced_name = priced.tip.name
+        length_name = length.tip.name
+        retain_numeric_on_relationship(priced)
+        retain_numeric_on_relationship(length)
+        self.assertEqual(priced.amount, 14900.0)
+        self.assertEqual(length.amount, 3.0)
+        self.assertEqual(priced.tip.name, priced_name)
+        self.assertEqual(length.tip.name, length_name)
+
 
 if __name__ == "__main__":
     unittest.main()
