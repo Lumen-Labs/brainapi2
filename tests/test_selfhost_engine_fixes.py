@@ -36,9 +36,15 @@ def test_brains_list_requires_system_pat():
     app.add_middleware(BrainPATMiddleware)
     app.include_router(system_router)
     with patch.dict(os.environ, {"BRAINPAT_TOKEN": "system-token"}):
-        response = TestClient(app).get("/system/brains-list")
-    assert response.status_code == 401
-    assert response.json()["error"]["code"] == "AUTH_INVALID"
+        missing = TestClient(app).get("/system/brains-list")
+        brain = TestClient(app).get(
+            "/system/brains-list",
+            headers={"BrainPAT": "per-brain-token"},
+        )
+    assert missing.status_code == 401
+    assert missing.json()["error"]["code"] == "AUTH_INVALID"
+    assert brain.status_code == 401
+    assert brain.json()["error"]["code"] == "AUTH_INVALID"
 
 
 def test_brains_list_redacts_pats_unless_requested():

@@ -467,3 +467,21 @@ def test_compose_loads_image_plugins_and_runs_beat(profile):
         assert name in guide
     assert "sk-" not in guide
     assert "password=" not in guide.lower()
+
+
+def test_selfhost_docs_quote_busl_license_parameters():
+    license_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert license_text.startswith("Business Source License 1.1")
+    assert "Additional Use Grant: None" in license_text
+    assert "Change Date:          2030-08-13" in license_text
+    assert "Change License:       Apache License, Version 2.0" in license_text
+    assert "hello@lumen-labs.ai" in license_text
+    for path in (ROOT / "docs" / "self-host.md", DEPLOY / "README.md"):
+        text = path.read_text(encoding="utf-8")
+        assert "Business Source License 1.1" in text
+        assert "Additional Use Grant" in text and "None" in text
+        assert "2030-08-13" in text
+        assert "Apache License, Version 2.0" in text
+        assert "hello@lumen-labs.ai" in text
+        assert "non-production use of the Licensed Work" in text
+        assert "must purchase a commercial license from the Licensor" in text

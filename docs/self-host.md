@@ -2,7 +2,23 @@
 
 Run this engine in your own cloud with the shipped Compose files. Use **light** for a smaller Postgres/pgvector stack, or **heavy** for Neo4j + MongoDB + Milvus. Only nginx publishes host ports (`80` / `443`).
 
-BrainAPI is licensed under the [Business Source License 1.1](../LICENSE). Evaluation and non-production self-hosting are free. Running these production profiles for a live product or service requires a commercial license ([hello@lumen-labs.ai](mailto:hello@lumen-labs.ai)). See the [LICENSE](../LICENSE) file.
+## License
+
+BrainAPI is the Licensed Work under the [Business Source License 1.1](../LICENSE). That file is the source of truth.
+
+License parameters:
+
+- **Additional Use Grant:** None
+- **Change Date:** 2030-08-13
+- **Change License:** Apache License, Version 2.0
+
+The Licensor grants the right to "copy, modify, create derivative works, redistribute, and make non-production use of the Licensed Work." Because the Additional Use Grant is None, this license does not grant production use.
+
+If your use does not comply with the license currently in effect, you "must purchase a commercial license from the Licensor, its affiliated entities, or authorized resellers, or you must refrain from using the Licensed Work."
+
+For commercial licensing, contact [hello@lumen-labs.ai](mailto:hello@lumen-labs.ai). Effective on the Change Date, or the fourth anniversary of the first publicly available distribution of this version under this license, whichever comes first, this version is licensed under Apache License, Version 2.0.
+
+Starting the light or heavy Compose files does not by itself change those terms. Whether a given self-host is production use depends on how you use the Licensed Work.
 
 This guide covers a versioned-rules test (source versions + webhook/poll source sync), a help-center audit (scheduled re-crawl), and a paid production pilot. Spreadsheet import stays off unless you set `SPREADSHEET_EXPERIMENT_BRAINS` per host.
 

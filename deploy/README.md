@@ -14,9 +14,25 @@ Choose **heavy** or **light** when bringing up a new deployment. Customer self-h
 | Container limits | Full (current production) | Smaller footprint (`mem_limit` / `cpus`) |
 | Suggested VM | ~8–16 GB RAM / 4+ vCPU | ~2 GB RAM / 1 vCPU |
 
-## Quick start
+## License
 
-BrainAPI is licensed under the [Business Source License 1.1](../LICENSE). Evaluation and non-production use of these profiles is free. Production use requires a commercial license. See [LICENSE](../LICENSE).
+BrainAPI is the Licensed Work under the [Business Source License 1.1](../LICENSE). That file is the source of truth.
+
+License parameters:
+
+- **Additional Use Grant:** None
+- **Change Date:** 2030-08-13
+- **Change License:** Apache License, Version 2.0
+
+The Licensor grants the right to "copy, modify, create derivative works, redistribute, and make non-production use of the Licensed Work." Because the Additional Use Grant is None, this license does not grant production use.
+
+If your use does not comply with the license currently in effect, you "must purchase a commercial license from the Licensor, its affiliated entities, or authorized resellers, or you must refrain from using the Licensed Work."
+
+For commercial licensing, contact [hello@lumen-labs.ai](mailto:hello@lumen-labs.ai). Effective on the Change Date, or the fourth anniversary of the first publicly available distribution of this version under this license, whichever comes first, this version is licensed under Apache License, Version 2.0.
+
+Starting the light or heavy Compose files does not by itself change those terms. Whether a given self-host is production use depends on how you use the Licensed Work.
+
+## Quick start
 
 The heavy profile uses Neo4j Enterprise (`neo4j:5.26.16-enterprise`) because each brain is a Neo4j database. Set `NEO4J_ACCEPT_LICENSE_AGREEMENT` to `yes` or `eval` only if you hold a Neo4j licence; Compose refuses to start when it is unset. Community is not a drop-in replacement for this profile.
 
