@@ -762,7 +762,6 @@ class SystemUsageContextActorTests(unittest.TestCase):
         with patch.dict(os.environ, {"USAGE_CONTEXT_SECRET": "test-secret"}):
             self.assertEqual(require_verification_permission(request), "brainpat:demo")
 
-<<<<<<< HEAD
     def test_dashboard_token_sets_actor_for_verify_reject_and_conflict_resolve(self):
         from fastapi import FastAPI, Request
         from fastapi.testclient import TestClient
@@ -789,7 +788,7 @@ class SystemUsageContextActorTests(unittest.TestCase):
         store._brains_lock = __import__("threading").RLock()
         store._schema_ready = set()
         store._search_ready_brains = set()
-        store._schema_lock = __import__("threading").Lock()
+        store._schema_lock = __import__("threading").RLock()
         store._persist_node = MagicMock()
         store._persist_relationship = MagicMock()
         store.ensure_database = lambda brain_id: store._brains.setdefault(
