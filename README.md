@@ -320,6 +320,8 @@ BrainAPI shines wherever messy, ever-changing text needs to become structured, q
 
 The MCP server runs as a separate process on port **8001** (`http://localhost:8001/mcp`).
 
+`search_public_brains` lists live public Hub brains (`q`, `tag`, `cursor`, `limit` default 20 max 50). It calls `GET {DASHBOARD_URL}/api/hub/search` with no credentials and is not billed. Set `DASHBOARD_URL` to the Hub origin; leave it unset to disable the catalog call. Retrieval tools (`brainapi_recall`, `brainapi_check`, `search_semantically`, `traverse_graph`, `search_memory`) are separate.
+
 1. Start it: `make start-mcp` (or it's already running via `brainapi start`).
 2. In Claude Desktop → **Settings → Developer → Edit Config**, add:
 

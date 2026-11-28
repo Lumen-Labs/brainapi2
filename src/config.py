@@ -711,6 +711,7 @@ class Config:
         self.docparser_endpoint = os.getenv("DOCPARSER_ENDPOINT")
         self.docparser_token = os.getenv("DOCPARSER_TOKEN")
         self.app_host = os.getenv("APP_HOST")
+        self.dashboard_url = os.getenv("DASHBOARD_URL")
         self.crawler_provider = os.getenv("CRAWLER_PROVIDER", "lumen").strip().lower()
         self.lumen_crawler_key = (os.getenv("LUMEN_CRAWLER_KEY") or "").strip()
         self.lumen_crawler_endpoint = (

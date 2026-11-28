@@ -53,6 +53,7 @@ from src.services.mcp.intent_tools import register_intent_tools
 from src.services.mcp.oauth_provider import BrainapiMcpOAuthProvider
 from src.services.mcp.prompt import HISTORY_NAVIGATION_GUIDE
 from src.services.mcp.errors import McpToolError, raise_if_tool_error_result
+from src.services.mcp.public_brains import search_public_brains_sync
 from src.services.mcp.utils import guard_brainpat
 from src.services.mcp.conflicts import (
     conflict_report_tool,
@@ -544,6 +545,25 @@ async def list_brains() -> list[str] | str:
     This tool lists all the brains/memory stores available
     """
     return await asyncio.to_thread(_list_brains_sync)
+
+
+@mcp.tool()
+async def search_public_brains(
+    q: str = "",
+    tag: str = "",
+    cursor: str = "",
+    limit: int = 20,
+) -> Any:
+    """
+    Search listed public brains by name, description, or tags.
+
+    Calls the public Hub catalog and returns { items, nextCursor } unchanged.
+    Each item has slug, title, description, tags, ownerTeamName, and href.
+    Live public listings only. No private brain data. Catalog search is not billed.
+    """
+    return await asyncio.to_thread(
+        search_public_brains_sync, q, tag, cursor, limit
+    )
 
 
 def _current_principal_and_scopes() -> tuple[str | None, tuple[str, ...] | list[str]]:
