@@ -55,6 +55,17 @@ class NumericLiteralTests(unittest.TestCase):
         self.assertIsNone(parse_stated_number("firmware v3"))
         self.assertIsNone(parse_stated_number("iPhone 15"))
 
+    def test_parse_skips_standard_identifiers(self):
+        self.assertIsNone(parse_stated_number("ISO 9001"))
+        self.assertIsNone(parse_stated_number("ISO-9001"))
+        self.assertIsNone(parse_stated_number("IEC 62443"))
+        self.assertIsNone(parse_stated_number("EN 1090"))
+        self.assertIsNone(parse_stated_number("DIN 476"))
+        self.assertIsNone(parse_stated_number("SOC 2"))
+        self.assertIsNone(parse_stated_number("PCI 3"))
+        self.assertIsNone(parse_stated_number("RFC 9110"))
+        self.assertIsNone(parse_stated_number("IEEE 802"))
+
     def test_parse_skips_quarter_years_and_iso_dates(self):
         self.assertEqual(parse_stated_number("Q3 2024 revenue was 1.2M"), 1_200_000.0)
         self.assertNotEqual(parse_stated_number("Q3 2024 revenue was 1.2M"), 3)

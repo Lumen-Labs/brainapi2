@@ -108,6 +108,7 @@ FUNCTIONAL_PREDICATES = frozenset(
         "RATE",
         "AMOUNT",
         "PRICE",
+        "COST",
         "COSTS",
         "PRICED_AT",
         "UNIT_PRICE",
@@ -348,6 +349,111 @@ def claim_key_for(subject_uuid: str, predicate: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
+_EVENT_LABEL = "EVENT"
+_ORG_LABELS = _COMPATIBLE_LABEL_GROUPS[0]
+_NEGATED_PREDICATE_PREFIXES = (
+    "LACKS_",
+    "DOES_NOT_",
+    "IS_NOT_",
+    "WITHOUT_",
+    "NON_",
+    "NOT_",
+    "NO_",
+)
+_CANON_STRIP_PREFIXES = ("HAS_", "WAS_", "IS_")
+_CANON_STRIP_SUFFIXES = ("_IN", "_AT")
+_CANON_LEMMA = {
+    "costs": "cost",
+    "priced": "price",
+    "prices": "price",
+}
+_CANON_EVENT_MAP = {
+    "cost": "PRICE",
+    "price": "PRICE",
+    "priced": "PRICE",
+    "costs": "PRICE",
+    "founded": "FOUNDED_YEAR",
+    "founding": "FOUNDED_YEAR",
+    "established": "FOUNDED_YEAR",
+    "incorporated": "FOUNDED_YEAR",
+    "certified": "CERTIFICATION",
+    "certification": "CERTIFICATION",
+}
+_ACTOR_EVENT_PREDICATES = frozenset(
+    {"MADE", "EXPERIENCED", "INITIATED", "PERFORMED"}
+)
+_EVENT_TARGET_PREDICATES = frozenset({"TARGETED", "RESULTED_IN"})
+_NUMERIC_CLAIM_PREDICATES = frozenset({"PRICE", "COST", "FOUNDED_YEAR"})
+_CURRENCY_TOKEN_RE = re.compile(
+    r"\b(?:eur|usd|gbp|jpy|cny|chf|sek|nok|dkk|cad|aud|inr)\b|[€$£¥]",
+    re.I,
+)
+_CANON_YEAR_RE = re.compile(r"\b(?:1[0-9]{3}|20[0-9]{2})\b")
+
+
+def _label_set(labels: Iterable[str] | None) -> set[str]:
+    return {str(item).strip().upper() for item in (labels or []) if str(item).strip()}
+
+
+def _is_event_labels(labels: Iterable[str] | None) -> bool:
+    return _EVENT_LABEL in _label_set(labels)
+
+
+def _is_org_like_labels(labels: Iterable[str] | None) -> bool:
+    return bool(_label_set(labels) & _ORG_LABELS)
+
+
+def _subject_is_event(snapshot: dict[str, Any]) -> bool:
+    labels = _subject_labels(snapshot)
+    labels |= _label_set(snapshot.get("claim_subject_labels"))
+    return _EVENT_LABEL in labels
+
+
+def split_negated_predicate(name: str | None) -> tuple[str, bool]:
+    pred = normalize_predicate(name)
+    for prefix in _NEGATED_PREDICATE_PREFIXES:
+        if pred.startswith(prefix) and pred != prefix:
+            rest = pred[len(prefix) :]
+            if prefix == "LACKS_" and rest and not rest.startswith("HAS_"):
+                rest = f"HAS_{rest}"
+            return rest, True
+    return pred, False
+
+
+def canon_event(text: str | None) -> str:
+    raw = (text or "").strip().lower()
+    if not raw:
+        return ""
+    raw = _CANON_YEAR_RE.sub(" ", raw)
+    raw = _CURRENCY_TOKEN_RE.sub(" ", raw)
+    raw = re.sub(r"\d+", " ", raw)
+    raw = re.sub(r"[^a-z]+", "_", raw).strip("_")
+    changed = True
+    while raw and changed:
+        changed = False
+        upper = raw.upper()
+        for prefix in _CANON_STRIP_PREFIXES:
+            if upper.startswith(prefix) and len(upper) > len(prefix):
+                raw = raw[len(prefix) :].strip("_")
+                upper = raw.upper()
+                changed = True
+        for suffix in _CANON_STRIP_SUFFIXES:
+            if upper.endswith(suffix) and len(upper) > len(suffix):
+                raw = raw[: -len(suffix)].strip("_")
+                upper = raw.upper()
+                changed = True
+    tokens = [part for part in raw.split("_") if part]
+    tokens = [_CANON_LEMMA.get(part, part) for part in tokens]
+    joined = "_".join(tokens)
+    if joined in _CANON_EVENT_MAP:
+        return _CANON_EVENT_MAP[joined]
+    for part in tokens:
+        mapped = _CANON_EVENT_MAP.get(part)
+        if mapped:
+            return mapped
+    return joined.upper() if joined else ""
+
+
 def pair_key_for(fact_a: str, fact_b: str) -> str:
     left, right = sorted((str(fact_a), str(fact_b)))
     return f"{left}|{right}"
@@ -413,8 +519,14 @@ def _polarity_of(node: Any, props: dict[str, Any]) -> str:
 
 
 def _amount_of(predicate: Any, props: dict[str, Any], value_text: str) -> float | None:
-    from src.core.saving.numeric_literals import coerce_amount, parse_stated_number
+    from src.core.saving.numeric_literals import (
+        coerce_amount,
+        looks_like_standard_identifier,
+        parse_stated_number,
+    )
 
+    if looks_like_standard_identifier(value_text):
+        return None
     raw = getattr(predicate, "amount", None)
     if raw is None:
         raw = props.get("amount")
@@ -437,6 +549,10 @@ def _amount_of(predicate: Any, props: dict[str, Any], value_text: str) -> float 
 
 def parse_quantity(text: str | None) -> tuple[float, str] | None:
     if not text:
+        return None
+    from src.core.saving.numeric_literals import looks_like_standard_identifier
+
+    if looks_like_standard_identifier(text):
         return None
     lowered = text.strip().lower()
     word = _WORD_DURATION_RE.search(lowered)
@@ -696,6 +812,234 @@ def snapshot_from_triple(triple: Any) -> dict[str, Any] | None:
         "source_text": props.get("source_text") or props.get("source_span"),
         "source_span": props.get("source_span"),
     }
+
+
+def _numeric_claim_value(amount: Any, fallback: str) -> str:
+    from src.core.saving.numeric_literals import amount_identity_token
+
+    token = amount_identity_token(amount)
+    return token if token else fallback
+
+
+def _claim_copy(
+    snapshot: dict[str, Any],
+    *,
+    subject_uuid: str,
+    subject_name: str,
+    subject_labels: list[str],
+    predicate: str,
+    value: str,
+    amount: Any,
+    polarity: str,
+    claim_object: str = "",
+) -> dict[str, Any]:
+    claim = dict(snapshot)
+    labels = list(subject_labels or [])
+    claim["claim_subject_uuid"] = subject_uuid
+    claim["claim_subject_name"] = subject_name
+    claim["claim_subject_labels"] = labels
+    claim["claim_predicate"] = predicate
+    claim["claim_object"] = claim_object
+    claim["subject_uuid"] = subject_uuid
+    claim["subject_name"] = subject_name
+    claim["subject_labels"] = labels
+    claim["subject_type"] = labels[0] if labels else ""
+    claim["predicate"] = predicate
+    claim["value"] = value
+    claim["amount"] = amount
+    claim["polarity"] = polarity
+    if claim_object:
+        claim["object_name"] = claim_object
+    return claim
+
+
+def _outgoing_by_predicate(
+    outgoing: dict[str, list[dict[str, Any]]],
+    node_uuid: str,
+    predicates: frozenset[str],
+) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    for item in outgoing.get(node_uuid, []):
+        name = normalize_predicate(item.get("predicate") or "")
+        if name in predicates:
+            found.append(item)
+    return found
+
+
+def _claim_polarity(snapshot: dict[str, Any], *, negated: bool, canon: str) -> str:
+    if negated:
+        return "negative"
+    current = str(snapshot.get("polarity") or "neutral").strip().lower()
+    if current in {"positive", "negative"}:
+        return current
+    if canon == "CERTIFICATION":
+        return "positive"
+    return current or "neutral"
+
+
+def _derive_one_claim(
+    snapshot: dict[str, Any],
+    outgoing: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any] | None:
+    pred = normalize_predicate(snapshot.get("predicate") or "")
+    if not pred:
+        return None
+    base_pred, negated = split_negated_predicate(pred)
+    subj_labels = list(snapshot.get("subject_labels") or [])
+    obj_labels = list(snapshot.get("object_labels") or [])
+    subj_event = _is_event_labels(subj_labels)
+    obj_event = _is_event_labels(obj_labels)
+    amount = snapshot.get("amount")
+    object_name = str(snapshot.get("object_name") or "")
+    subject_name = str(snapshot.get("subject_name") or "")
+    event_uuid = str(snapshot.get("object_uuid") or "")
+    targeted = (
+        _outgoing_by_predicate(outgoing, event_uuid, _EVENT_TARGET_PREDICATES)
+        if event_uuid
+        else []
+    )
+    targeted_obj = targeted[0] if targeted else None
+    if targeted_obj is not None and amount is None:
+        amount = targeted_obj.get("amount")
+
+    actor_event = (
+        pred in _ACTOR_EVENT_PREDICATES
+        or pred.startswith("HAS_")
+        or obj_event
+    )
+    if actor_event and obj_event and not subj_event:
+        canon = canon_event(object_name or snapshot.get("value") or "")
+        if not canon:
+            return None
+        claim_object = ""
+        if targeted_obj is not None:
+            claim_object = str(
+                targeted_obj.get("object_name") or targeted_obj.get("value") or ""
+            )
+        if canon == "CERTIFICATION" and not claim_object:
+            return None
+        subject_uuid = str(snapshot.get("subject_uuid") or "")
+        subject_name_out = subject_name
+        subject_labels_out = subj_labels
+        if canon == "FOUNDED_YEAR":
+            if targeted_obj is not None and _is_org_like_labels(
+                targeted_obj.get("object_labels")
+            ):
+                subject_uuid = str(targeted_obj.get("object_uuid") or subject_uuid)
+                subject_name_out = str(
+                    targeted_obj.get("object_name") or subject_name_out
+                )
+                subject_labels_out = list(targeted_obj.get("object_labels") or [])
+            elif not _is_org_like_labels(subj_labels) and _is_org_like_labels(obj_labels):
+                return None
+        if _is_event_labels(subject_labels_out):
+            return None
+        value = (
+            _numeric_claim_value(amount, object_name or str(snapshot.get("value") or ""))
+            if canon in _NUMERIC_CLAIM_PREDICATES
+            else (claim_object or object_name or str(snapshot.get("value") or ""))
+        )
+        if canon in _NUMERIC_CLAIM_PREDICATES:
+            value = _numeric_claim_value(amount, value)
+        return _claim_copy(
+            snapshot,
+            subject_uuid=subject_uuid,
+            subject_name=subject_name_out,
+            subject_labels=subject_labels_out,
+            predicate=canon,
+            value=value,
+            amount=amount if canon in _NUMERIC_CLAIM_PREDICATES else snapshot.get("amount"),
+            polarity=_claim_polarity(snapshot, negated=negated, canon=canon),
+            claim_object=claim_object,
+        )
+
+    if pred in _EVENT_TARGET_PREDICATES and subj_event and not obj_event:
+        canon = canon_event(subject_name or snapshot.get("value") or "")
+        if not canon:
+            return None
+        subject_uuid = str(snapshot.get("object_uuid") or "")
+        subject_name_out = object_name
+        subject_labels_out = obj_labels
+        if canon == "FOUNDED_YEAR" and not _is_org_like_labels(obj_labels):
+            return None
+        if _is_event_labels(subject_labels_out) or not subject_uuid:
+            return None
+        value = (
+            _numeric_claim_value(amount, object_name or str(snapshot.get("value") or ""))
+            if canon in _NUMERIC_CLAIM_PREDICATES
+            else (object_name or str(snapshot.get("value") or ""))
+        )
+        return _claim_copy(
+            snapshot,
+            subject_uuid=subject_uuid,
+            subject_name=subject_name_out,
+            subject_labels=subject_labels_out,
+            predicate=canon,
+            value=value,
+            amount=amount if canon in _NUMERIC_CLAIM_PREDICATES else snapshot.get("amount"),
+            polarity=_claim_polarity(snapshot, negated=negated, canon=canon),
+            claim_object=object_name,
+        )
+
+    canon = canon_event(base_pred)
+    if not canon:
+        return None
+    if _is_event_labels(subj_labels):
+        return None
+    from src.core.saving.numeric_literals import looks_like_standard_identifier
+
+    claim_object = object_name or str(snapshot.get("value") or "")
+    if looks_like_standard_identifier(claim_object):
+        amount = None
+    value = (
+        _numeric_claim_value(amount, claim_object)
+        if canon in _NUMERIC_CLAIM_PREDICATES
+        else claim_object
+    )
+    return _claim_copy(
+        snapshot,
+        subject_uuid=str(snapshot.get("subject_uuid") or ""),
+        subject_name=subject_name,
+        subject_labels=subj_labels,
+        predicate=canon,
+        value=value,
+        amount=amount,
+        polarity=_claim_polarity(snapshot, negated=negated, canon=canon),
+        claim_object=claim_object,
+    )
+
+
+def derive_claim_snapshots(
+    snapshots: list[dict[str, Any]],
+    triples: Iterable[Any] | None = None,
+) -> list[dict[str, Any]]:
+    outgoing: dict[str, list[dict[str, Any]]] = {}
+    indexed: list[dict[str, Any]] = list(snapshots)
+    if triples:
+        seen_ids = {str(item.get("fact_id") or "") for item in indexed}
+        for triple in triples:
+            extra = snapshot_from_triple(triple)
+            if extra is None:
+                continue
+            fact_id = str(extra.get("fact_id") or "")
+            if fact_id and fact_id in seen_ids:
+                continue
+            indexed.append(extra)
+            if fact_id:
+                seen_ids.add(fact_id)
+    for snapshot in indexed:
+        subject_uuid = str(snapshot.get("subject_uuid") or "").strip()
+        if subject_uuid:
+            outgoing.setdefault(subject_uuid, []).append(snapshot)
+    derived: list[dict[str, Any]] = []
+    for snapshot in snapshots:
+        claim = _derive_one_claim(snapshot, outgoing)
+        if claim is None:
+            continue
+        if _subject_is_event(claim):
+            continue
+        derived.append(claim)
+    return derived
 
 
 def _structurally_incompatible(left: dict[str, Any], right: dict[str, Any]) -> bool:
@@ -1507,6 +1851,50 @@ def judge_semantic_pairs(
     return results
 
 
+def _claim_subject_uuid(snapshot: dict[str, Any]) -> str:
+    return str(
+        snapshot.get("claim_subject_uuid") or snapshot.get("subject_uuid") or ""
+    ).strip()
+
+
+def _claim_predicate(snapshot: dict[str, Any]) -> str:
+    return str(
+        snapshot.get("claim_predicate") or snapshot.get("predicate") or ""
+    ).strip()
+
+
+def _claim_subject_name(snapshot: dict[str, Any]) -> str:
+    return normalize_value(
+        snapshot.get("claim_subject_name") or snapshot.get("subject_name") or ""
+    )
+
+
+def _claim_object_key(snapshot: dict[str, Any]) -> str:
+    return normalize_value(
+        snapshot.get("claim_object")
+        or snapshot.get("object_name")
+        or snapshot.get("value")
+        or ""
+    )
+
+
+def _eligible_pair(left: dict[str, Any], right: dict[str, Any]) -> str | None:
+    if left.get("fact_id") == right.get("fact_id"):
+        return None
+    pair = pair_key_for(left.get("fact_id") or "", right.get("fact_id") or "")
+    if _subject_is_event(left) or _subject_is_event(right):
+        return None
+    if not _same_conflict_subject(left, right):
+        return None
+    if left.get("deprecated") or right.get("deprecated"):
+        return None
+    if same_source_revision(left, right):
+        return None
+    if not intervals_overlap(left, right):
+        return None
+    return pair
+
+
 def find_conflict_candidates(
     snapshots: list[dict[str, Any]],
 ) -> tuple[
@@ -1515,25 +1903,40 @@ def find_conflict_candidates(
 ]:
     grouped: dict[str, list[dict[str, Any]]] = {}
     name_groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    polarity_id_groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    polarity_name_groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for snapshot in snapshots:
-        subject_uuid = str(snapshot.get("subject_uuid") or "").strip()
-        predicate = str(snapshot.get("predicate") or "").strip()
+        if _subject_is_event(snapshot):
+            continue
+        subject_uuid = _claim_subject_uuid(snapshot)
+        predicate = _claim_predicate(snapshot)
         if not predicate:
             continue
         if subject_uuid:
             key = claim_key_for(subject_uuid, predicate)
             grouped.setdefault(key, []).append(snapshot)
-        name = normalize_value(snapshot.get("subject_name") or "")
+        name = _claim_subject_name(snapshot)
         if name:
             name_groups.setdefault((name, normalize_predicate(predicate)), []).append(
                 snapshot
             )
+        object_key = _claim_object_key(snapshot)
+        if object_key:
+            pred_key = normalize_predicate(predicate)
+            if subject_uuid:
+                polarity_id_groups.setdefault(
+                    (subject_uuid, pred_key, object_key), []
+                ).append(snapshot)
+            if name:
+                polarity_name_groups.setdefault(
+                    (name, pred_key, object_key), []
+                ).append(snapshot)
     member_lists = list(grouped.values())
     for members in name_groups.values():
         uuids = {
-            str(item.get("subject_uuid") or "").strip()
+            _claim_subject_uuid(item)
             for item in members
-            if str(item.get("subject_uuid") or "").strip()
+            if _claim_subject_uuid(item)
         }
         if len(uuids) > 1:
             member_lists.append(members)
@@ -1543,28 +1946,18 @@ def find_conflict_candidates(
     for members in member_lists:
         if len(members) < 2:
             continue
-        predicate = members[0].get("predicate") or ""
+        predicate = _claim_predicate(members[0])
         values = [item.get("value") or "" for item in members]
         if not is_functional_predicate(predicate, values):
             continue
         for i, left in enumerate(members):
             for right in members[i + 1 :]:
-                if left.get("fact_id") == right.get("fact_id"):
+                pair = _eligible_pair(left, right)
+                if pair is None or pair in seen_pairs:
                     continue
-                pair = pair_key_for(left.get("fact_id") or "", right.get("fact_id") or "")
-                if pair in seen_pairs:
-                    continue
-                if not _same_conflict_subject(left, right):
-                    continue
-                if normalize_predicate(left.get("predicate") or "") != normalize_predicate(
-                    right.get("predicate") or ""
+                if normalize_predicate(_claim_predicate(left)) != normalize_predicate(
+                    _claim_predicate(right)
                 ):
-                    continue
-                if left.get("deprecated") or right.get("deprecated"):
-                    continue
-                if same_source_revision(left, right):
-                    continue
-                if not intervals_overlap(left, right):
                     continue
                 classified = classify_disagreement(left, right)
                 if classified is None:
@@ -1575,6 +1968,30 @@ def find_conflict_candidates(
                     semantic.append((left, right))
                 else:
                     definite.append((left, right, kind, confidence))
+    polarity_lists = list(polarity_id_groups.values())
+    for members in polarity_name_groups.values():
+        uuids = {
+            _claim_subject_uuid(item)
+            for item in members
+            if _claim_subject_uuid(item)
+        }
+        if len(uuids) > 1:
+            polarity_lists.append(members)
+    for members in polarity_lists:
+        if len(members) < 2:
+            continue
+        for i, left in enumerate(members):
+            for right in members[i + 1 :]:
+                pair = _eligible_pair(left, right)
+                if pair is None or pair in seen_pairs:
+                    continue
+                if not opposite_polarity(
+                    left.get("polarity") or "neutral",
+                    right.get("polarity") or "neutral",
+                ):
+                    continue
+                seen_pairs.add(pair)
+                definite.append((left, right, "polarity_conflict", 0.95))
     return definite, semantic
 
 
@@ -1646,7 +2063,8 @@ def detect_conflicts(
         ]
     chunks = _load_chunk_map(adapter, brain_id, chunk_ids)
     snapshots = [_enrich_source(item, chunks) for item in snapshots]
-    definite, semantic = find_conflict_candidates(snapshots)
+    derived = derive_claim_snapshots(snapshots, triples)
+    definite, semantic = find_conflict_candidates([*snapshots, *derived])
     found: dict[str, FactConflict] = {}
     for left, right, kind, confidence in definite:
         conflict = _build_conflict(left, right, kind, confidence, "deterministic")
