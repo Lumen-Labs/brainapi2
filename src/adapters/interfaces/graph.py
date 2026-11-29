@@ -533,6 +533,9 @@ class GraphClient(ABC):
         topic_id: Optional[str] = None,
         entity_id: Optional[str] = None,
         source: Optional[str] = None,
+        interview_chunk_ids: Optional[list[str]] = None,
+        topic_chunk_ids: Optional[list[str]] = None,
+        source_chunk_ids: Optional[list[str]] = None,
     ) -> tuple[list[dict], int]:
         """List fact relationships and EVENT nodes filtered by verification state."""
         raise NotImplementedError("list_facts_by_verification method not implemented")

@@ -1182,6 +1182,9 @@ class GraphAdapter:
         topic_id: str | None = None,
         entity_id: str | None = None,
         source: str | None = None,
+        interview_chunk_ids: list[str] | None = None,
+        topic_chunk_ids: list[str] | None = None,
+        source_chunk_ids: list[str] | None = None,
     ) -> tuple[list[dict], int]:
         return self.graph.list_facts_by_verification(
             brain_id,
@@ -1193,6 +1196,9 @@ class GraphAdapter:
             topic_id=topic_id,
             entity_id=entity_id,
             source=source,
+            interview_chunk_ids=interview_chunk_ids,
+            topic_chunk_ids=topic_chunk_ids,
+            source_chunk_ids=source_chunk_ids,
         )
 
     def rebuild_hub_bridge_index(self, brain_id: str = "default") -> int:
