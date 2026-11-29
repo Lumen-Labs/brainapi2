@@ -18,9 +18,15 @@ from src.core.saving.conflicts import (
     claim_key_for,
     detect_conflicts,
     normalize_predicate,
+    normalize_value,
     snapshot_from_triple,
 )
-from src.lib.neo4j.client import normalized_predicate_cypher
+from src.lib.neo4j.client import (
+    VALUE_WHITESPACE_CHARS,
+    cypher_normalize_value,
+    normalized_predicate_cypher,
+    normalized_value_cypher,
+)
 from test_conflicts import MemoryConflictStore, PREDICATE_NORMALIZER_CASES
 
 BRAIN_ID = "neo4j"
@@ -177,6 +183,34 @@ def test_neo4j_alias_predicates_that_straddle_the_cap_stay_in_one_group(
     assert created["HAS_A"] in pair_ids
     assert created["HAS__A"] in pair_ids
     assert created["HAS_B"] not in pair_ids
+
+
+def test_neo4j_name_normalization_matches_python(neo4j_conflict_client):
+    client, _tracked = neo4j_conflict_client
+    query = "RETURN " + normalized_value_cypher("$raw") + " AS name_key"
+    cases = (
+        None,
+        "",
+        "  ",
+        "Foo",
+        "  Foo  ",
+        "Foo   Bar",
+        "Foo\t\tBar",
+        "  Kestrel   X2\t pump  ",
+        "\u00a0Company  ",
+        "A\u2003B",
+    )
+    for raw in cases:
+        result = client._run_query(
+            query,
+            BRAIN_ID,
+            {"raw": raw, "name_whitespace": VALUE_WHITESPACE_CHARS},
+            ensure=False,
+        )
+        got = result.records[0].get("name_key")
+        expected = normalize_value("" if raw is None else raw)
+        assert got == expected, (raw, got, expected)
+        assert got == cypher_normalize_value(raw), (raw, got)
 
 
 def test_neo4j_pred_key_matches_normalize_predicate(neo4j_conflict_client):

@@ -73,6 +73,12 @@ VALIDITY_INDEX_FAIL_BACKOFF_MAX_SECONDS = 600.0
 
 
 _PRED_KEY_KEEP = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+VALUE_WHITESPACE_CHARS = (
+    "\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f \x85\xa0"
+    "\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
+_VALUE_WHITESPACE_SET = frozenset(VALUE_WHITESPACE_CHARS)
 
 
 def normalized_predicate_cypher(source_expr: str) -> str:
@@ -129,6 +135,46 @@ def cypher_normalize_predicate(name: str | None) -> str:
         else:
             break
     return stripped
+
+
+def normalized_value_cypher(
+    source_expr: str, whitespace_param: str = "$name_whitespace"
+) -> str:
+    """Cypher matching Python ``normalize_value``: lower, trim, collapse whitespace.
+
+    APOC is not required. Whitespace characters are passed as ``$name_whitespace``
+    so names stay parameterized. After mapping every whitespace rune to a space,
+    ``trim`` and collapsing ``'  '`` match ``re.sub(r'\\s+', ' ', text.strip().lower())``.
+    """
+    src = f"toLower(coalesce({source_expr}, ''))"
+    length = f"size({src})"
+    mapped = (
+        f"reduce(s = '', i IN range(0, {length} - 1) | "
+        f"s + CASE WHEN {whitespace_param} CONTAINS substring({src}, i, 1) "
+        f"THEN ' ' ELSE substring({src}, i, 1) END)"
+    )
+    collapsed = (
+        f"reduce(t = {mapped}, i IN range(0, {length}) | replace(t, '  ', ' '))"
+    )
+    return f"trim({collapsed})"
+
+
+def cypher_normalize_value(text: str | None) -> str:
+    """Python counterpart of ``normalized_value_cypher``.
+
+    Same steps as the Cypher reduce: lowercase, map whitespace to space,
+    collapse repeats, trim. Must match ``normalize_value``.
+    """
+    mapped = "".join(
+        " " if ch in _VALUE_WHITESPACE_SET else ch for ch in (text or "").lower()
+    )
+    collapsed = mapped
+    for _ in range(len(collapsed) + 1):
+        nxt = collapsed.replace("  ", " ")
+        if nxt == collapsed:
+            break
+        collapsed = nxt
+    return collapsed.strip()
 
 
 def _validity_index_now() -> float:
@@ -1707,14 +1753,19 @@ class Neo4jClient(GraphClient):
             params["object_uuids"] = list(object_uuids)
             endpoint_clauses.append("m['uuid'] IN $object_uuids")
         if subject_names:
-            names = [
-                str(name).strip().lower()
-                for name in subject_names
-                if str(name).strip()
-            ]
+            from src.core.saving.conflicts import normalize_value
+
+            names: list[str] = []
+            for name in subject_names:
+                normalized = normalize_value(name)
+                if normalized:
+                    names.append(normalized)
             if names:
                 params["subject_names"] = names
-                endpoint_clauses.append("toLower(n['name']) IN $subject_names")
+                params["name_whitespace"] = VALUE_WHITESPACE_CHARS
+                endpoint_clauses.append(
+                    normalized_value_cypher("n['name']") + " IN $subject_names"
+                )
         if endpoint_clauses:
             if len(endpoint_clauses) == 1:
                 filters.append(endpoint_clauses[0])
