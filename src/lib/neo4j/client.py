@@ -3330,8 +3330,14 @@ class Neo4jClient(GraphClient):
         topic_id: Optional[str] = None,
         entity_id: Optional[str] = None,
         source: Optional[str] = None,
+        interview_chunk_ids: Optional[list[str]] = None,
+        topic_chunk_ids: Optional[list[str]] = None,
+        source_chunk_ids: Optional[list[str]] = None,
     ) -> tuple[list[dict], int]:
-        from src.core.verification.facts import normalize_listing_filter
+        from src.core.verification.facts import (
+            normalize_listing_chunk_ids,
+            normalize_listing_filter,
+        )
 
         params = {
             "state": state,
@@ -3342,18 +3348,46 @@ class Neo4jClient(GraphClient):
             "topic_id": normalize_listing_filter(topic_id),
             "entity_id": normalize_listing_filter(entity_id),
             "source": normalize_listing_filter(source),
+            "interview_chunk_ids": normalize_listing_chunk_ids(interview_chunk_ids),
+            "topic_chunk_ids": normalize_listing_chunk_ids(topic_chunk_ids),
+            "source_chunk_ids": normalize_listing_chunk_ids(source_chunk_ids),
         }
+
+        def cites(alias: str, param: str) -> str:
+            return (
+                f"(size(${param}) > 0 AND ("
+                f"any(cid IN coalesce({alias}['source_chunk_ids'], []) "
+                f"WHERE cid IN ${param}) "
+                f"OR toString(coalesce({alias}['source_chunk_id'], '')) IN ${param} "
+                f"OR ({alias}['source_chunk_ids'] IS :: STRING AND "
+                f"any(cid IN ${param} WHERE {alias}['source_chunk_ids'] "
+                f"CONTAINS ('\"' + cid + '\"')))"
+                f"))"
+            )
+
         rel_listing = (
-            "AND ($interview_id IS NULL OR toString(coalesce(r['interview_id'], '')) = $interview_id)\n"
-            "AND ($topic_id IS NULL OR toString(coalesce(r['topic_id'], '')) = $topic_id)\n"
-            "AND ($source IS NULL OR toString(coalesce(r['source_key'], r['source'], '')) = $source)\n"
+            "AND ($interview_id IS NULL OR "
+            "toString(coalesce(r['interview_id'], r['interviewId'], '')) = $interview_id "
+            f"OR {cites('r', 'interview_chunk_ids')})\n"
+            "AND ($topic_id IS NULL OR "
+            "toString(coalesce(r['topic_id'], r['topicId'], '')) = $topic_id "
+            f"OR {cites('r', 'topic_chunk_ids')})\n"
+            "AND ($source IS NULL OR "
+            "toString(coalesce(r['source_key'], r['source'], r['source_chunk_id'], '')) "
+            f"= $source OR {cites('r', 'source_chunk_ids')})\n"
             "AND ($entity_id IS NULL OR a['uuid'] = $entity_id OR b['uuid'] = $entity_id "
             "OR toString(coalesce(r['entity_id'], '')) = $entity_id)\n"
         )
         node_listing = (
-            "AND ($interview_id IS NULL OR toString(coalesce(n['interview_id'], '')) = $interview_id)\n"
-            "AND ($topic_id IS NULL OR toString(coalesce(n['topic_id'], '')) = $topic_id)\n"
-            "AND ($source IS NULL OR toString(coalesce(n['source_key'], n['source'], '')) = $source)\n"
+            "AND ($interview_id IS NULL OR "
+            "toString(coalesce(n['interview_id'], n['interviewId'], '')) = $interview_id "
+            f"OR {cites('n', 'interview_chunk_ids')})\n"
+            "AND ($topic_id IS NULL OR "
+            "toString(coalesce(n['topic_id'], n['topicId'], '')) = $topic_id "
+            f"OR {cites('n', 'topic_chunk_ids')})\n"
+            "AND ($source IS NULL OR "
+            "toString(coalesce(n['source_key'], n['source'], n['source_chunk_id'], '')) "
+            f"= $source OR {cites('n', 'source_chunk_ids')})\n"
             "AND ($entity_id IS NULL OR n['uuid'] = $entity_id "
             "OR toString(coalesce(n['entity_id'], '')) = $entity_id)\n"
         )

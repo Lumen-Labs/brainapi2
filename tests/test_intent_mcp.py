@@ -251,6 +251,9 @@ class FakeGraph:
         topic_id=None,
         entity_id=None,
         source=None,
+        interview_chunk_ids=None,
+        topic_chunk_ids=None,
+        source_chunk_ids=None,
     ):
         rows = []
         for subject_uuid, predicate, object_uuid in self.edges:
@@ -268,6 +271,9 @@ class FakeGraph:
                 topic_id=topic_id,
                 entity_id=entity_id,
                 source=source,
+                interview_chunk_ids=interview_chunk_ids,
+                topic_chunk_ids=topic_chunk_ids,
+                source_chunk_ids=source_chunk_ids,
             ):
                 continue
             rows.append(row)

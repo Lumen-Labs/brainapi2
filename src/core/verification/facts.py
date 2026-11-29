@@ -586,6 +586,14 @@ def extract_fact_listing_fields(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def normalize_listing_chunk_ids(value: Any) -> list[str]:
+    return _chunk_id_list(value)
+
+
+class FactListingStoreError(RuntimeError):
+    """Raised when chunk lookup fails during filtered fact listing."""
+
+
 def fact_row_matches_listing_filters(
     row: dict[str, Any],
     *,
@@ -593,23 +601,35 @@ def fact_row_matches_listing_filters(
     topic_id: str | None = None,
     entity_id: str | None = None,
     source: str | None = None,
+    interview_chunk_ids: list[str] | None = None,
+    topic_chunk_ids: list[str] | None = None,
+    source_chunk_ids: list[str] | None = None,
 ) -> bool:
     interview_id = normalize_listing_filter(interview_id)
     topic_id = normalize_listing_filter(topic_id)
     entity_id = normalize_listing_filter(entity_id)
     source = normalize_listing_filter(source)
     fields = extract_fact_listing_fields(row)
-    if interview_id and fields["interview_id"] != interview_id:
-        return False
-    if topic_id and fields["topic_id"] != topic_id:
-        return False
+    cited = set(fields["source_chunk_ids"])
+    if interview_id:
+        if fields["interview_id"] != interview_id and not (
+            cited and set(normalize_listing_chunk_ids(interview_chunk_ids)) & cited
+        ):
+            return False
+    if topic_id:
+        if fields["topic_id"] != topic_id and not (
+            cited and set(normalize_listing_chunk_ids(topic_chunk_ids)) & cited
+        ):
+            return False
     if source:
         candidates = {
             fields["source_key"],
             fields["source_chunk_id"],
             fields["source"],
         }
-        if source not in {item for item in candidates if item}:
+        if source not in {item for item in candidates if item} and not (
+            cited and set(normalize_listing_chunk_ids(source_chunk_ids)) & cited
+        ):
             return False
     if entity_id:
         props = _flatten_properties(_property_map(row.get("properties")))
@@ -704,12 +724,9 @@ def _chunks_matching_metadata(
     brain_id: str, keys: tuple[str, ...], value: str
 ) -> list[str]:
     ids: list[str] = []
-    try:
-        data_adapter = _listing_data_adapter()
-        getter = getattr(data_adapter, "get_text_chunks", None) if data_adapter else None
-        if not callable(getter):
-            return ids
-    except Exception:
+    data_adapter = _listing_data_adapter()
+    getter = getattr(data_adapter, "get_text_chunks", None) if data_adapter else None
+    if not callable(getter):
         return ids
     for key in keys:
         skip = 0
@@ -721,8 +738,12 @@ def _chunks_matching_metadata(
                     skip=skip,
                     metadata_eq={key: value},
                 )
-            except Exception:
-                break
+            except FactListingStoreError:
+                raise
+            except Exception as exc:
+                raise FactListingStoreError(
+                    "Failed to load chunks for fact listing filters"
+                ) from exc
             for chunk in chunks or []:
                 chunk_id = _optional_str(getattr(chunk, "id", None))
                 if chunk_id and chunk_id not in ids:

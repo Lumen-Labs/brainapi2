@@ -1910,6 +1910,9 @@ class NetworkXGraphClient(GraphClient):
         topic_id: Optional[str] = None,
         entity_id: Optional[str] = None,
         source: Optional[str] = None,
+        interview_chunk_ids: Optional[list[str]] = None,
+        topic_chunk_ids: Optional[list[str]] = None,
+        source_chunk_ids: Optional[list[str]] = None,
     ) -> tuple[list[dict], int]:
         from src.core.verification.facts import (
             fact_row_matches_listing_filters,
@@ -1918,6 +1921,15 @@ class NetworkXGraphClient(GraphClient):
 
         self._store.ensure_database(brain_id)
         brain = self._store.get_brain(brain_id)
+        listing_kwargs = {
+            "interview_id": interview_id,
+            "topic_id": topic_id,
+            "entity_id": entity_id,
+            "source": source,
+            "interview_chunk_ids": interview_chunk_ids,
+            "topic_chunk_ids": topic_chunk_ids,
+            "source_chunk_ids": source_chunk_ids,
+        }
         rows: list[dict] = []
         for subject_uuid, object_uuid, key, edge_data in brain.graph.edges(
             keys=True, data=True
@@ -1932,13 +1944,7 @@ class NetworkXGraphClient(GraphClient):
             row = self._relationship_fact_row(
                 brain, subject_uuid, object_uuid, key, edge_data
             )
-            if not fact_row_matches_listing_filters(
-                row,
-                interview_id=interview_id,
-                topic_id=topic_id,
-                entity_id=entity_id,
-                source=source,
-            ):
+            if not fact_row_matches_listing_filters(row, **listing_kwargs):
                 continue
             rows.append(row)
         for node_uuid, data in brain.graph.nodes(data=True):
@@ -1951,13 +1957,7 @@ class NetworkXGraphClient(GraphClient):
             if not include_rejected and current == "rejected":
                 continue
             row = self._node_fact_row(brain, node_uuid)
-            if not fact_row_matches_listing_filters(
-                row,
-                interview_id=interview_id,
-                topic_id=topic_id,
-                entity_id=entity_id,
-                source=source,
-            ):
+            if not fact_row_matches_listing_filters(row, **listing_kwargs):
                 continue
             rows.append(row)
         rows.sort(key=lambda row: str(row.get("uuid") or ""))

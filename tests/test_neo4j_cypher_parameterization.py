@@ -945,18 +945,29 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
             topic_id=payload,
             entity_id=payload,
             source=payload,
+            interview_chunk_ids=[payload],
+            topic_chunk_ids=[payload],
+            source_chunk_ids=[payload],
         )
         self.assertTrue(client.driver.calls)
         for query, params, _db in client.driver.calls:
             self.assertNotIn(payload, query)
             self.assertTrue(params)
-        list_query = next(
-            query for query, _params, _db in client.driver.calls if "SKIP $skip" in query
+        list_query, list_params, _db = next(
+            (query, params, db)
+            for query, params, db in client.driver.calls
+            if "SKIP $skip" in query
         )
         self.assertIn("$interview_id", list_query)
         self.assertIn("$topic_id", list_query)
         self.assertIn("$entity_id", list_query)
         self.assertIn("$source", list_query)
+        self.assertIn("$interview_chunk_ids", list_query)
+        self.assertIn("$topic_chunk_ids", list_query)
+        self.assertIn("$source_chunk_ids", list_query)
+        self.assertEqual(list_params["interview_chunk_ids"], [payload])
+        self.assertEqual(list_params["topic_chunk_ids"], [payload])
+        self.assertEqual(list_params["source_chunk_ids"], [payload])
         first_query, first_params, _db = client.driver.calls[0]
         self.assertIn("$uuid", first_query)
         self.assertEqual(first_params["uuid"], payload)

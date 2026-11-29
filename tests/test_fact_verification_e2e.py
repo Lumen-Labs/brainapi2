@@ -736,3 +736,253 @@ def test_list_facts_resolves_interview_id_through_ingest_chunks():
 
         other_list = api.get("/model/facts", params={"interview_id": "int-other"})
         assert {item["fact_id"] for item in other_list.json()["facts"]} == {skipped.uuid}
+
+
+def test_list_facts_pages_filtered_set_in_store_query():
+    client = _memory_graph_client()
+    adapter = _adapter_for(client)
+    data = _MemoryChunks()
+    alice = adapter.add_nodes(
+        [Node(uuid="alice-page", name="Alice", labels=["PERSON"], description="person")],
+        BRAIN_ID,
+    )[0]
+    bob = adapter.add_nodes(
+        [Node(uuid="bob-page", name="Bob", labels=["PERSON"], description="person")],
+        BRAIN_ID,
+    )[0]
+    wanted = data.save_text_chunk(
+        TextChunk(
+            id="chunk-page-wanted",
+            text="matching interview",
+            metadata={"interview_id": "int-page"},
+        ),
+        BRAIN_ID,
+    )
+    other = data.save_text_chunk(
+        TextChunk(
+            id="chunk-page-other",
+            text="other interview",
+            metadata={"interview_id": "int-other-page"},
+        ),
+        BRAIN_ID,
+    )
+    matching_ids = []
+    for index in range(25):
+        pred = Predicate(
+            uuid=f"rel-page-{index:02d}",
+            name="MENTIONED",
+            description="mentioned",
+            properties={"source_chunk_ids": [wanted.id]},
+        )
+        adapter.add_relationship(alice, pred, bob, BRAIN_ID)
+        matching_ids.append(pred.uuid)
+    for index in range(20):
+        pred = Predicate(
+            uuid=f"rel-other-{index:02d}",
+            name="MENTIONED",
+            description="mentioned",
+            properties={"source_chunk_ids": [other.id]},
+        )
+        adapter.add_relationship(alice, pred, bob, BRAIN_ID)
+    with _patched_graph_adapter(adapter, data=data):
+        calls = []
+        original = adapter.list_facts_by_verification
+
+        def wrapped(*args, **kwargs):
+            calls.append({"args": args, "kwargs": kwargs})
+            return original(*args, **kwargs)
+
+        adapter.list_facts_by_verification = wrapped
+        api = TestClient(_app())
+        page0 = api.get(
+            "/model/facts",
+            params={"interview_id": "int-page", "limit": 10, "skip": 0},
+        )
+        assert page0.status_code == 200, page0.text
+        body0 = page0.json()
+        assert body0["total"] == 25
+        assert body0["filteredTotal"] == 25
+        ids0 = [item["fact_id"] for item in body0["facts"]]
+        assert len(ids0) == 10
+        assert calls[-1]["kwargs"]["limit"] == 10
+        assert calls[-1]["kwargs"]["skip"] == 0
+        assert calls[-1]["kwargs"]["interview_id"] == "int-page"
+        assert wanted.id in calls[-1]["kwargs"]["interview_chunk_ids"]
+
+        page1 = api.get(
+            "/model/facts",
+            params={"interview_id": "int-page", "limit": 10, "skip": 10},
+        )
+        assert page1.status_code == 200, page1.text
+        body1 = page1.json()
+        ids1 = [item["fact_id"] for item in body1["facts"]]
+        assert len(ids1) == 10
+        assert body1["total"] == 25
+        assert calls[-1]["kwargs"]["skip"] == 10
+        assert calls[-1]["kwargs"]["limit"] == 10
+
+        page2 = api.get(
+            "/model/facts",
+            params={"interview_id": "int-page", "limit": 10, "skip": 20},
+        )
+        assert page2.status_code == 200, page2.text
+        body2 = page2.json()
+        ids2 = [item["fact_id"] for item in body2["facts"]]
+        assert len(ids2) == 5
+        assert body2["total"] == 25
+        assert calls[-1]["kwargs"]["skip"] == 20
+
+        paged_ids = ids0 + ids1 + ids2
+        assert paged_ids == matching_ids
+        assert len(set(paged_ids)) == 25
+        empty = api.get(
+            "/model/facts",
+            params={"interview_id": "int-page", "limit": 10, "skip": 25},
+        )
+        assert empty.status_code == 200
+        assert empty.json()["facts"] == []
+        assert empty.json()["total"] == 25
+
+
+def test_list_facts_combined_interview_topic_source_filters():
+    client = _memory_graph_client()
+    adapter = _adapter_for(client)
+    data = _MemoryChunks()
+    alice = adapter.add_nodes(
+        [Node(uuid="alice-combo", name="Alice", labels=["PERSON"], description="person")],
+        BRAIN_ID,
+    )[0]
+    bob = adapter.add_nodes(
+        [Node(uuid="bob-combo", name="Bob", labels=["PERSON"], description="person")],
+        BRAIN_ID,
+    )[0]
+    all_match = data.save_text_chunk(
+        TextChunk(
+            id="chunk-combo-all",
+            text="all filters",
+            metadata={
+                "interview_id": "int-combo",
+                "topicId": "top-combo",
+                "source": "src-combo",
+            },
+        ),
+        BRAIN_ID,
+    )
+    topic_mismatch = data.save_text_chunk(
+        TextChunk(
+            id="chunk-combo-topic",
+            text="topic mismatch",
+            metadata={
+                "interview_id": "int-combo",
+                "topicId": "top-other",
+                "source": "src-combo",
+            },
+        ),
+        BRAIN_ID,
+    )
+    source_mismatch = data.save_text_chunk(
+        TextChunk(
+            id="chunk-combo-source",
+            text="source mismatch",
+            metadata={
+                "interview_id": "int-combo",
+                "topicId": "top-combo",
+                "source": "src-other",
+            },
+        ),
+        BRAIN_ID,
+    )
+    kept = Predicate(
+        uuid="rel-combo-kept",
+        name="KNOWS",
+        description="knows",
+        properties={"source_chunk_ids": [all_match.id]},
+    )
+    skipped_topic = Predicate(
+        uuid="rel-combo-topic",
+        name="MENTIONED",
+        description="mentioned",
+        properties={"source_chunk_ids": [topic_mismatch.id]},
+    )
+    skipped_source = Predicate(
+        uuid="rel-combo-source",
+        name="MENTIONED",
+        description="mentioned",
+        properties={"source_chunk_ids": [source_mismatch.id]},
+    )
+    adapter.add_relationship(alice, kept, bob, BRAIN_ID)
+    adapter.add_relationship(alice, skipped_topic, bob, BRAIN_ID)
+    adapter.add_relationship(alice, skipped_source, bob, BRAIN_ID)
+    with _patched_graph_adapter(adapter, data=data):
+        api = TestClient(_app())
+        listed = api.get(
+            "/model/facts",
+            params={
+                "interview_id": "int-combo",
+                "topic_id": "top-combo",
+                "source": "src-combo",
+            },
+        )
+        assert listed.status_code == 200, listed.text
+        body = listed.json()
+        assert {item["fact_id"] for item in body["facts"]} == {kept.uuid}
+        assert body["total"] == 1
+        assert body["filteredTotal"] == 1
+        fact = body["facts"][0]
+        assert fact["interview_id"] == "int-combo"
+        assert fact["topic_id"] == "top-combo"
+        assert fact["source"] == "src-combo"
+
+        interview_only = api.get("/model/facts", params={"interview_id": "int-combo"})
+        assert interview_only.status_code == 200
+        assert {item["fact_id"] for item in interview_only.json()["facts"]} == {
+            kept.uuid,
+            skipped_topic.uuid,
+            skipped_source.uuid,
+        }
+        assert interview_only.json()["total"] == 3
+
+
+class _FailingChunks(_MemoryChunks):
+    def get_text_chunks(self, *args, **kwargs):
+        raise RuntimeError("chunk store unavailable")
+
+
+def test_list_facts_store_error_is_not_empty_success():
+    client = _memory_graph_client()
+    adapter = _adapter_for(client)
+    data = _FailingChunks()
+    alice = adapter.add_nodes(
+        [Node(uuid="alice-err", name="Alice", labels=["PERSON"], description="person")],
+        BRAIN_ID,
+    )[0]
+    bob = adapter.add_nodes(
+        [Node(uuid="bob-err", name="Bob", labels=["PERSON"], description="person")],
+        BRAIN_ID,
+    )[0]
+    chunk = data.save_text_chunk(
+        TextChunk(
+            id="chunk-err",
+            text="would match if the store worked",
+            metadata={"interview_id": "int-err"},
+        ),
+        BRAIN_ID,
+    )
+    pred = Predicate(
+        uuid="rel-err",
+        name="KNOWS",
+        description="knows",
+        properties={"source_chunk_ids": [chunk.id]},
+    )
+    adapter.add_relationship(alice, pred, bob, BRAIN_ID)
+    with _patched_graph_adapter(adapter, data=data):
+        api = TestClient(_app())
+        unfiltered = api.get("/model/facts")
+        assert unfiltered.status_code == 200, unfiltered.text
+        assert unfiltered.json()["total"] >= 1
+        assert pred.uuid in {item["fact_id"] for item in unfiltered.json()["facts"]}
+        failed = api.get("/model/facts", params={"interview_id": "int-err"})
+        assert failed.status_code == 503, failed.text
+        body = failed.json()
+        assert "facts" not in body
+        assert "Failed to load chunks" in str(body.get("detail", ""))
