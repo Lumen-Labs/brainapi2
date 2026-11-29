@@ -637,6 +637,27 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
         self.assertEqual(params["limit"], 5)
         self.assertNotIn(payload, query)
 
+    def test_list_validity_relationships_parameterizes_object_and_name_filters(self):
+        client = _client()
+        object_payload = "'; MATCH (n) DETACH DELETE n //"
+        name_payload = "kestrel'; MATCH (n) DETACH DELETE n //"
+        client.list_validity_relationships(
+            "braina",
+            skip=0,
+            limit=5,
+            subject_uuids=["seed"],
+            object_uuids=[object_payload],
+            subject_names=[name_payload],
+        )
+        query, params, _db = client.driver.calls[0]
+        self.assertIn("n['uuid'] IN $subject_uuids", query)
+        self.assertIn("m['uuid'] IN $object_uuids", query)
+        self.assertIn("toLower(n['name']) IN $subject_names", query)
+        self.assertEqual(params["object_uuids"], [object_payload])
+        self.assertEqual(params["subject_names"], [name_payload.lower()])
+        self.assertNotIn(object_payload, query)
+        self.assertNotIn(name_payload, query)
+
     def test_list_validity_relationships_pushes_window_into_cypher(self):
         client = _client()
         client.list_validity_relationships(

@@ -14,6 +14,7 @@ from src.core.saving.conflicts import (
     conflict_detect_max_relationships,
     conflict_detect_on_ingest_enabled,
     conflict_matches_source_filter,
+    derive_claim_snapshots,
     detect_conflicts,
     dismiss_conflict,
     find_conflict_candidates,
@@ -221,8 +222,11 @@ class FakeGraph:
         after_subject_uuid=None,
         after_predicate=None,
         after_relationship_uuid=None,
+        object_uuids=None,
+        subject_names=None,
     ):
         from src.core.saving.conflicts import (
+            _filter_validity_triples,
             _sort_validity_triples,
             _triples_after_cursor,
         )
@@ -236,18 +240,20 @@ class FakeGraph:
                 "relationship_uuids": (
                     list(relationship_uuids) if relationship_uuids else None
                 ),
+                "object_uuids": list(object_uuids) if object_uuids else None,
+                "subject_names": list(subject_names) if subject_names else None,
                 "after_subject_uuid": after_subject_uuid,
                 "after_predicate": after_predicate,
                 "after_relationship_uuid": after_relationship_uuid,
             }
         )
-        items = self.triples
-        if subject_uuids:
-            allowed = set(subject_uuids)
-            items = [item for item in items if item[0].uuid in allowed]
-        if relationship_uuids:
-            allowed_rels = set(relationship_uuids)
-            items = [item for item in items if item[1].uuid in allowed_rels]
+        items = _filter_validity_triples(
+            self.triples,
+            subject_uuids=subject_uuids,
+            relationship_uuids=relationship_uuids,
+            object_uuids=object_uuids,
+            subject_names=subject_names,
+        )
         ordered = _triples_after_cursor(
             _sort_validity_triples(items),
             after_subject_uuid=after_subject_uuid,
@@ -3680,6 +3686,124 @@ class EventHubClaimTests(unittest.TestCase):
                 frozenset({"qan3-has-cert", "qan4-lacks-cert"}),
             },
         )
+
+    def _qan_two_batch_triples(self):
+        first = (
+            self._kestrel_price_triples()[:1]
+            + self._founding_year_triples()[:1]
+            + self._certification_triples()[:2]
+        )
+        second = (
+            self._kestrel_price_triples()[1:]
+            + self._founding_year_triples()[1:]
+            + self._certification_triples()[2:]
+        )
+        return first, second
+
+    def _assert_qan_three_conflicts(self, found, open_rows):
+        self.assertEqual(len(open_rows), 3)
+        self.assertEqual(found.llm_pairs_total, 0)
+        kinds = {item.disagreement_type for item in open_rows}
+        self.assertEqual(kinds, {"numeric_mismatch", "polarity_conflict"})
+        pairs = {frozenset(item.fact_ids()) for item in open_rows}
+        self.assertEqual(
+            pairs,
+            {
+                frozenset({"qan1-price", "qan2-price"}),
+                frozenset({"qan1-founded", "qan2-founded"}),
+                frozenset({"qan3-has-cert", "qan4-lacks-cert"}),
+            },
+        )
+
+    def test_qan_conflicts_when_scan_scoped_to_second_batch_subjects(self):
+        first, second = self._qan_two_batch_triples()
+        second_subjects = list(dict.fromkeys(item[0].uuid for item in second))
+        found, open_rows = self._open_conflicts(
+            first + second, subject_uuids=second_subjects
+        )
+        self._assert_qan_three_conflicts(found, open_rows)
+
+    def test_qan_conflicts_when_scan_scoped_like_ingest_fact_ids(self):
+        first, second = self._qan_two_batch_triples()
+        second_subjects = list(dict.fromkeys(item[0].uuid for item in second))
+        second_facts = [item[1].uuid for item in second]
+        found, open_rows = self._open_conflicts(
+            first + second,
+            fact_ids=second_facts,
+            subject_uuids=second_subjects,
+        )
+        self._assert_qan_three_conflicts(found, open_rows)
+
+    def test_raw_window_edges_are_not_copied_by_prefix_strip(self):
+        policy = _node("policy-1", "RefundPolicy")
+        triples = [
+            _triple(
+                policy,
+                _pred(
+                    "a",
+                    "HAS_WINDOW",
+                    {"source_key": "s1"},
+                    description="14 days",
+                ),
+                _node("x", "14 days"),
+            ),
+            _triple(
+                policy,
+                _pred(
+                    "b",
+                    "HAS_WINDOW",
+                    {"source_key": "s2"},
+                    description="30 days",
+                ),
+                _node("y", "30 days"),
+            ),
+        ]
+        snapshots = [snapshot_from_triple(item) for item in triples]
+        derived = derive_claim_snapshots(snapshots, triples)
+        self.assertEqual(derived, [])
+
+    def test_capped_scan_keeps_actor_and_event_target_together(self):
+        org = _node("aaa-org", "Halvorsen Dynamics", ["ORGANIZATION"])
+        event = _node("zzz-founded", "Founded", ["EVENT"])
+        filler = _node("mmm-filler", "FillerPolicy")
+        triples = [
+            _triple(
+                org,
+                _pred(
+                    "actor",
+                    "EXPERIENCED",
+                    {"source_key": "paste:qan1"},
+                    description="Founded",
+                ),
+                event,
+            ),
+            _triple(
+                event,
+                _pred(
+                    "tgt",
+                    "TARGETED",
+                    {"source_key": "paste:qan1"},
+                    description="2004",
+                    amount=2004,
+                ),
+                org,
+            ),
+            _triple(
+                filler,
+                _pred(
+                    "fill",
+                    "HAS_WINDOW",
+                    {"source_key": "paste:other"},
+                    description="14 days",
+                ),
+                _node("v", "14 days"),
+            ),
+        ]
+        found, open_rows = self._open_conflicts(triples, max_relationships=1)
+        self.assertEqual(open_rows, [])
+        self.assertTrue(found.truncated)
+        self.assertGreaterEqual(found.scanned_relationships, 2)
+        self.assertEqual(found.llm_pairs_total, 0)
 
     def test_same_price_different_formatting_is_not_a_conflict(self):
         kestrel_a = _node("kestrel-n1", "Kestrel X2 pump", ["PRODUCT"])

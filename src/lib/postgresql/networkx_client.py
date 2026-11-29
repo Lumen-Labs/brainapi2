@@ -712,10 +712,13 @@ class NetworkXGraphClient(GraphClient):
         after_subject_uuid: str | None = None,
         after_predicate: str | None = None,
         after_relationship_uuid: str | None = None,
+        object_uuids: list[str] | None = None,
+        subject_names: list[str] | None = None,
     ) -> tuple[list[tuple[Node, Predicate, Node]], int]:
         from src.core.saving.conflicts import (
             _cursor_group,
             _relationship_sort_key,
+            normalize_value,
         )
         from src.core.saving.validity import change_kind, parse_instant
 
@@ -724,11 +727,29 @@ class NetworkXGraphClient(GraphClient):
         since_dt = parse_instant(since) if since else None
         until_dt = parse_instant(until) if until else None
         subject_filter = set(subject_uuids) if subject_uuids else None
+        object_filter = set(object_uuids) if object_uuids else None
+        name_filter = (
+            {normalize_value(name) for name in subject_names if name}
+            if subject_names
+            else None
+        )
         relationship_filter = set(relationship_uuids) if relationship_uuids else None
         matched: list[tuple[str, str, Any, dict]] = []
         for source, target, key, edge_data in brain.graph.edges(keys=True, data=True):
-            if subject_filter is not None and source not in subject_filter:
-                continue
+            if subject_filter is not None or object_filter is not None or name_filter:
+                keep = False
+                if subject_filter is not None and source in subject_filter:
+                    keep = True
+                if object_filter is not None and target in object_filter:
+                    keep = True
+                if name_filter is not None:
+                    source_name = normalize_value(
+                        str(brain.node_data(source).get("name") or "")
+                    )
+                    if source_name in name_filter:
+                        keep = True
+                if not keep:
+                    continue
             if relationship_filter is not None:
                 rel_uuid = str(edge_data.get("uuid") or key or "")
                 if rel_uuid not in relationship_filter:

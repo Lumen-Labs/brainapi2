@@ -1687,6 +1687,8 @@ class Neo4jClient(GraphClient):
         after_subject_uuid: str | None = None,
         after_predicate: str | None = None,
         after_relationship_uuid: str | None = None,
+        object_uuids: list[str] | None = None,
+        subject_names: list[str] | None = None,
     ) -> tuple[list[tuple[Node, Predicate, Node]], int]:
         params: dict[str, Any] = {
             "skip": require_int(skip, name="skip", minimum=0, maximum=10_000_000),
@@ -1697,9 +1699,27 @@ class Neo4jClient(GraphClient):
             filters.append(relationship_changed_in_window_clause("r"))
             params["since"] = since
             params["until"] = until
+        endpoint_clauses: list[str] = []
         if subject_uuids:
             params["subject_uuids"] = list(subject_uuids)
-            filters.append("n['uuid'] IN $subject_uuids")
+            endpoint_clauses.append("n['uuid'] IN $subject_uuids")
+        if object_uuids:
+            params["object_uuids"] = list(object_uuids)
+            endpoint_clauses.append("m['uuid'] IN $object_uuids")
+        if subject_names:
+            names = [
+                str(name).strip().lower()
+                for name in subject_names
+                if str(name).strip()
+            ]
+            if names:
+                params["subject_names"] = names
+                endpoint_clauses.append("toLower(n['name']) IN $subject_names")
+        if endpoint_clauses:
+            if len(endpoint_clauses) == 1:
+                filters.append(endpoint_clauses[0])
+            else:
+                filters.append("(" + " OR ".join(endpoint_clauses) + ")")
         if relationship_uuids:
             params["relationship_uuids"] = list(relationship_uuids)
             filters.append("r['uuid'] IN $relationship_uuids")

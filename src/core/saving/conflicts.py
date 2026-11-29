@@ -379,6 +379,7 @@ _CANON_EVENT_MAP = {
     "certified": "CERTIFICATION",
     "certification": "CERTIFICATION",
 }
+_CANON_CLAIM_PREDICATES = frozenset(_CANON_EVENT_MAP.values())
 _ACTOR_EVENT_PREDICATES = frozenset(
     {"MADE", "EXPERIENCED", "INITIATED", "PERFORMED"}
 )
@@ -984,6 +985,8 @@ def _derive_one_claim(
     canon = canon_event(base_pred)
     if not canon:
         return None
+    if not negated and canon not in _CANON_CLAIM_PREDICATES:
+        return None
     if _is_event_labels(subj_labels):
         return None
     from src.core.saving.numeric_literals import looks_like_standard_identifier
@@ -1118,6 +1121,12 @@ def _triple_subject_uuid(triple: Any) -> str:
     if not triple:
         return ""
     return str(getattr(triple[0], "uuid", "") or "")
+
+
+def _triple_object_uuid(triple: Any) -> str:
+    if not triple or len(triple) < 3:
+        return ""
+    return str(getattr(triple[2], "uuid", "") or "")
 
 
 def _triple_relationship_uuid(triple: Any) -> str:
@@ -1324,11 +1333,33 @@ def _filter_validity_triples(
     triples: Iterable[Any],
     subject_uuids: list[str] | None = None,
     relationship_uuids: list[str] | None = None,
+    object_uuids: list[str] | None = None,
+    subject_names: list[str] | None = None,
 ) -> list[Any]:
     items = list(triples or [])
-    if subject_uuids:
-        allowed = set(subject_uuids)
-        items = [item for item in items if _triple_subject_uuid(item) in allowed]
+    if subject_uuids or object_uuids or subject_names:
+        allowed_subjects = {str(item) for item in (subject_uuids or []) if item}
+        allowed_objects = {str(item) for item in (object_uuids or []) if item}
+        names = {
+            normalize_value(item) for item in (subject_names or []) if item
+        }
+        kept: list[Any] = []
+        for item in items:
+            subject_uuid = _triple_subject_uuid(item)
+            if allowed_subjects and subject_uuid in allowed_subjects:
+                kept.append(item)
+                continue
+            if allowed_objects and _triple_object_uuid(item) in allowed_objects:
+                kept.append(item)
+                continue
+            subject_name = ""
+            if item:
+                subject_name = normalize_value(
+                    getattr(item[0], "name", "") or ""
+                )
+            if names and subject_name in names:
+                kept.append(item)
+        items = kept
     if relationship_uuids:
         allowed_rels = set(relationship_uuids)
         items = [
@@ -1364,6 +1395,8 @@ def _call_list_validity_relationships(
     limit: int,
     subject_uuids: list[str] | None = None,
     relationship_uuids: list[str] | None = None,
+    object_uuids: list[str] | None = None,
+    subject_names: list[str] | None = None,
     after_subject_uuid: str | None = None,
     after_predicate: str | None = None,
     after_relationship_uuid: str | None = None,
@@ -1373,6 +1406,10 @@ def _call_list_validity_relationships(
         requested["subject_uuids"] = subject_uuids
     if relationship_uuids:
         requested["relationship_uuids"] = relationship_uuids
+    if object_uuids:
+        requested["object_uuids"] = object_uuids
+    if subject_names:
+        requested["subject_names"] = subject_names
     if after_subject_uuid:
         requested["after_subject_uuid"] = after_subject_uuid
     if after_predicate:
@@ -1382,7 +1419,12 @@ def _call_list_validity_relationships(
     accepted = _bind_supported_kwargs(method, requested)
     missing_filters = [
         key
-        for key in ("subject_uuids", "relationship_uuids")
+        for key in (
+            "subject_uuids",
+            "relationship_uuids",
+            "object_uuids",
+            "subject_names",
+        )
         if key in requested and key not in accepted
     ]
     cursor_requested = bool(
@@ -1420,6 +1462,8 @@ def _call_list_validity_relationships(
         collected,
         subject_uuids=subject_uuids,
         relationship_uuids=relationship_uuids,
+        object_uuids=object_uuids,
+        subject_names=subject_names,
     )
     ordered = _sort_validity_triples(filtered)
     ordered = _triples_after_cursor(
@@ -1441,6 +1485,9 @@ def _load_triples(
     after_subject_uuid: str | None = None,
     after_predicate: str | None = None,
     rotate: bool = False,
+    object_uuids: list[str] | None = None,
+    subject_names: list[str] | None = None,
+    complete_hubs: bool = True,
 ) -> tuple[list[Any], dict[str, Any]]:
     method = getattr(graph, "list_validity_relationships", None)
     start_cursor = _cursor_group(after_subject_uuid, after_predicate)
@@ -1489,6 +1536,8 @@ def _load_triples(
                 limit=page_limit,
                 subject_uuids=subject_uuids,
                 relationship_uuids=relationship_uuids,
+                object_uuids=object_uuids,
+                subject_names=subject_names,
                 after_subject_uuid=after_s,
                 after_predicate=after_p,
                 after_relationship_uuid=after_r,
@@ -1504,6 +1553,8 @@ def _load_triples(
                 collected,
                 subject_uuids=subject_uuids,
                 relationship_uuids=relationship_uuids,
+                object_uuids=object_uuids,
+                subject_names=subject_names,
             )
             search_ordered = (
                 _sort_validity_triples(filtered),
@@ -1637,6 +1688,9 @@ def _load_triples(
     if reported_total is not None and len(scanned) >= reported_total:
         truncated = False
 
+    if complete_hubs and not relationship_uuids:
+        scanned = _complete_event_hub_triples(graph, brain_id, scanned)
+
     cursor_out = None
     if last_group is not None:
         cursor_out = {
@@ -1651,6 +1705,102 @@ def _load_triples(
         "scan_cursor": cursor_out,
     }
     return scanned, stats
+
+
+def _merge_triples(left: Iterable[Any], right: Iterable[Any]) -> list[Any]:
+    merged: list[Any] = []
+    seen: set[str] = set()
+    for triple in [*(left or []), *(right or [])]:
+        rel = _triple_relationship_uuid(triple)
+        key = rel or str(id(triple))
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(triple)
+    return merged
+
+
+def _event_ids_from_triples(triples: Iterable[Any]) -> list[str]:
+    ids: list[str] = []
+    seen: set[str] = set()
+    for triple in triples or []:
+        if not triple or len(triple) < 3:
+            continue
+        for node in (triple[0], triple[2]):
+            if not _is_event_labels(getattr(node, "labels", None)):
+                continue
+            uid = str(getattr(node, "uuid", "") or "").strip()
+            if uid and uid not in seen:
+                seen.add(uid)
+                ids.append(uid)
+    return ids
+
+
+def _complete_event_hub_triples(
+    graph: Any, brain_id: str, triples: list[Any]
+) -> list[Any]:
+    event_ids = _event_ids_from_triples(triples)
+    if not event_ids:
+        return triples
+    extra, _stats = _load_triples(
+        graph,
+        brain_id,
+        event_ids,
+        object_uuids=event_ids,
+        max_relationships=None,
+        complete_hubs=False,
+    )
+    return _merge_triples(triples, extra)
+
+
+def _scope_claim_anchors(
+    triples: Iterable[Any], seed_ids: Iterable[str]
+) -> tuple[list[str], list[str]]:
+    extra_ids = {str(item) for item in seed_ids if item}
+    names: set[str] = set()
+    for triple in triples or []:
+        if not triple or len(triple) < 3:
+            continue
+        for node in (triple[0], triple[2]):
+            uid = str(getattr(node, "uuid", "") or "").strip()
+            if uid:
+                extra_ids.add(uid)
+            if _is_event_labels(getattr(node, "labels", None)):
+                continue
+            name = normalize_value(getattr(node, "name", "") or "")
+            if name:
+                names.add(name)
+    extra_ids.discard("")
+    return list(extra_ids), sorted(names)
+
+
+def _expand_scoped_claim_triples(
+    graph: Any,
+    brain_id: str,
+    seed_ids: list[str],
+    triples: list[Any],
+    scan_stats: dict[str, Any],
+    max_relationships: int | None,
+) -> tuple[list[Any], dict[str, Any]]:
+    extra_ids, names = _scope_claim_anchors(triples, seed_ids)
+    extra, extra_stats = _load_triples(
+        graph,
+        brain_id,
+        extra_ids or None,
+        max_relationships=max_relationships,
+        object_uuids=extra_ids or None,
+        subject_names=names or None,
+        complete_hubs=True,
+    )
+    merged = _merge_triples(triples, extra)
+    stats = dict(scan_stats)
+    stats["scanned"] = len(merged)
+    if extra_stats.get("total") is not None:
+        stats["total"] = extra_stats.get("total")
+    stats["truncated"] = bool(
+        scan_stats.get("truncated") or extra_stats.get("truncated")
+    )
+    return merged, stats
 
 
 def _load_chunk_map(adapter: Any, brain_id: str, chunk_ids: list[str]) -> dict[str, Any]:
@@ -2042,6 +2192,15 @@ def detect_conflicts(
         after_predicate=(cursor or {}).get("after_predicate"),
         rotate=not scoped,
     )
+    if scoped and subjects:
+        triples, scan_stats = _expand_scoped_claim_triples(
+            graph,
+            brain_id,
+            subjects,
+            triples,
+            scan_stats,
+            max_relationships=_effective_max_relationships(max_relationships),
+        )
     snapshots: list[dict[str, Any]] = []
     chunk_ids: list[str] = []
     for triple in triples:
@@ -2056,10 +2215,34 @@ def detect_conflicts(
             for item in snapshots
             if item.get("fact_id") in wanted
         }
+        keep_objects = {
+            item.get("object_uuid")
+            for item in snapshots
+            if item.get("fact_id") in wanted
+        }
+        keep_names: set[str] = set()
+        for item in snapshots:
+            if item.get("fact_id") not in wanted:
+                continue
+            if not _subject_is_event(item):
+                name = normalize_value(item.get("subject_name") or "")
+                if name:
+                    keep_names.add(name)
+            if not _is_event_labels(item.get("object_labels")):
+                obj_name = normalize_value(item.get("object_name") or "")
+                if obj_name:
+                    keep_names.add(obj_name)
         snapshots = [
             item
             for item in snapshots
-            if item.get("fact_id") in wanted or item.get("subject_uuid") in keep_subjects
+            if item.get("fact_id") in wanted
+            or item.get("subject_uuid") in keep_subjects
+            or item.get("object_uuid") in keep_subjects
+            or item.get("subject_uuid") in keep_objects
+            or (
+                not _subject_is_event(item)
+                and normalize_value(item.get("subject_name") or "") in keep_names
+            )
         ]
     chunks = _load_chunk_map(adapter, brain_id, chunk_ids)
     snapshots = [_enrich_source(item, chunks) for item in snapshots]

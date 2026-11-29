@@ -106,8 +106,11 @@ class FakeGraph:
         after_subject_uuid=None,
         after_predicate=None,
         after_relationship_uuid=None,
+        object_uuids=None,
+        subject_names=None,
     ):
         from src.core.saving.conflicts import (
+            _filter_validity_triples,
             _sort_validity_triples,
             _triples_after_cursor,
         )
@@ -121,18 +124,20 @@ class FakeGraph:
                 "relationship_uuids": (
                     list(relationship_uuids) if relationship_uuids else None
                 ),
+                "object_uuids": list(object_uuids) if object_uuids else None,
+                "subject_names": list(subject_names) if subject_names else None,
                 "after_subject_uuid": after_subject_uuid,
                 "after_predicate": after_predicate,
                 "after_relationship_uuid": after_relationship_uuid,
             }
         )
-        items = self.triples
-        if subject_uuids:
-            allowed = set(subject_uuids)
-            items = [item for item in items if item[0].uuid in allowed]
-        if relationship_uuids:
-            allowed_rels = set(relationship_uuids)
-            items = [item for item in items if item[1].uuid in allowed_rels]
+        items = _filter_validity_triples(
+            self.triples,
+            subject_uuids=subject_uuids,
+            relationship_uuids=relationship_uuids,
+            object_uuids=object_uuids,
+            subject_names=subject_names,
+        )
         ordered = _triples_after_cursor(
             _sort_validity_triples(items),
             after_subject_uuid=after_subject_uuid,
