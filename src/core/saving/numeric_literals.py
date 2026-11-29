@@ -24,8 +24,10 @@ _VERSION_PREFIX_RE = re.compile(
 )
 _MIXED_CASE_RE = re.compile(r"[A-Z].*[a-z]|[a-z].*[A-Z]")
 _UNIT_RE = re.compile(
-    r"^(?:eur|usd|gbp|jpy|cny|chf|sek|nok|dkk|cad|aud|inr|kg|km|lb|oz|"
+    r"^(?:eur|usd|gbp|jpy|cny|chf|sek|nok|dkk|cad|aud|inr|kg|km|lb|lbs|oz|"
     r"m|mm|cm|meters?|metres?|"
+    r"ms|msec|milliseconds?|us|ns|secs?|seconds?|mins?|minutes?|hrs?|hours?|"
+    r"g|mg|"
     r"%|percent|units?|people|employees?)$",
     re.IGNORECASE,
 )
@@ -170,6 +172,44 @@ _LENGTH_HINTS = frozenset(
         "yards",
     }
 )
+_MEASUREMENT_UNITS = frozenset(
+    {
+        "cm",
+        "g",
+        "hour",
+        "hours",
+        "hr",
+        "hrs",
+        "kg",
+        "km",
+        "lb",
+        "lbs",
+        "m",
+        "meter",
+        "meters",
+        "metre",
+        "metres",
+        "mg",
+        "min",
+        "mins",
+        "minute",
+        "minutes",
+        "mm",
+        "ms",
+        "msec",
+        "millisecond",
+        "milliseconds",
+        "ns",
+        "oz",
+        "s",
+        "sec",
+        "secs",
+        "second",
+        "seconds",
+        "us",
+        "µs",
+    }
+)
 _UNAMBIGUOUS_SCALE = {
     "k": 1_000.0,
     "thousand": 1_000.0,
@@ -259,9 +299,12 @@ def _token_in(tokens: list[str], vocabulary: frozenset[str]) -> bool:
     return False
 
 
-def _content_tokens(tokens: list[str], limit: int) -> list[str]:
+def _content_tokens(
+    tokens: list[str], limit: int, *, from_end: bool = False
+) -> list[str]:
     found: list[str] = []
-    for token in tokens:
+    source = reversed(tokens) if from_end else tokens
+    for token in source:
         cleaned = token.lower().strip(".,;:%")
         if not cleaned or cleaned in _SKIP_WORDS:
             continue
@@ -283,7 +326,8 @@ def _has_currency_or_count_context(
     if _token_in(_content_tokens(nxt, 1), _CURRENCY_HINTS | _COUNT_NOUNS):
         return True
     return _token_in(
-        _content_tokens(previous, 3), _CURRENCY_HINTS | _COUNT_NOUNS | _MONEY_VERBS
+        _content_tokens(previous, 3, from_end=True),
+        _CURRENCY_HINTS | _COUNT_NOUNS | _MONEY_VERBS,
     )
 
 
@@ -341,7 +385,9 @@ def _normalize_comma_number(raw: str) -> str:
     return raw.replace(",", ".")
 
 
-def _normalize_dot_number(raw: str, prefer_grouping: bool) -> str:
+def _normalize_dot_number(
+    raw: str, prefer_grouping: bool, *, prefer_decimal: bool = False
+) -> str:
     parts = raw.split(".")
     if len(parts) == 1:
         return raw
@@ -353,12 +399,16 @@ def _normalize_dot_number(raw: str, prefer_grouping: bool) -> str:
         return raw
     if len(right) != 3:
         return raw
+    if prefer_decimal:
+        return raw
     if prefer_grouping or (len(left) >= 2 and not left.startswith("0")):
         return left + right
     return raw
 
 
-def _parse_formatted_number(token: str, *, prefer_grouping: bool) -> float | None:
+def _parse_formatted_number(
+    token: str, *, prefer_grouping: bool, prefer_decimal: bool = False
+) -> float | None:
     raw = (token or "").strip()
     if not raw:
         return None
@@ -375,7 +425,9 @@ def _parse_formatted_number(token: str, *, prefer_grouping: bool) -> float | Non
         elif has_comma:
             normalized = _normalize_comma_number(raw)
         elif has_dot:
-            normalized = _normalize_dot_number(raw, prefer_grouping)
+            normalized = _normalize_dot_number(
+                raw, prefer_grouping, prefer_decimal=prefer_decimal
+            )
         else:
             normalized = raw
         number = float(normalized)
@@ -423,10 +475,15 @@ def _candidate_from_match(
     suffix = match.group("suffix") or ""
     previous, nxt = _hint_tokens(text, match.start(), match.end())
     currency_prefix = _has_currency_prefix(text, match.start())
-    prefer_grouping = not suffix and _has_currency_or_count_context(
-        previous, nxt, currency_prefix
+    prefer_decimal = _token_in(_content_tokens(nxt, 1), _MEASUREMENT_UNITS)
+    prefer_grouping = (
+        not suffix
+        and not prefer_decimal
+        and _has_currency_or_count_context(previous, nxt, currency_prefix)
     )
-    number = _parse_formatted_number(raw_num, prefer_grouping=prefer_grouping)
+    number = _parse_formatted_number(
+        raw_num, prefer_grouping=prefer_grouping, prefer_decimal=prefer_decimal
+    )
     if number is None:
         return None
     if _should_skip_match(text, match, number, raw_num, suffix):

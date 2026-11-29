@@ -159,9 +159,27 @@ class NumericLiteralTests(unittest.TestCase):
         self.assertEqual(parse_stated_number("3m EUR"), 3_000_000.0)
         self.assertEqual(parse_stated_number("3 M USD"), 3_000_000.0)
         self.assertEqual(parse_stated_number("3mn users"), 3_000_000.0)
+        self.assertEqual(parse_stated_number("3m users"), 3_000_000.0)
         self.assertEqual(parse_stated_number("raised 3m"), 3_000_000.0)
         self.assertEqual(parse_stated_number("3 million"), 3_000_000.0)
         self.assertEqual(parse_stated_number("Q3 2024 revenue was 1.2M"), 1_200_000.0)
+
+    def test_million_suffix_uses_nearest_preceding_hint(self):
+        self.assertEqual(parse_stated_number("raised 3m"), 3_000_000.0)
+        self.assertEqual(
+            parse_stated_number("Acme Corp Italy branch raised 3m"), 3_000_000.0
+        )
+        self.assertEqual(
+            parse_stated_number("Acme Holding SpA annual revenue 1.2M"),
+            1_200_000.0,
+        )
+        self.assertEqual(
+            parse_stated_number("our new Milan startup raised 3mn"), 3_000_000.0
+        )
+        self.assertEqual(
+            parse_stated_number("Acme Corp Italy branch raised 3m EUR"),
+            3_000_000.0,
+        )
 
     def test_ambiguous_m_suffix_documented_behaviour(self):
         self.assertEqual(parse_stated_number("3 m"), 3.0)
@@ -197,6 +215,16 @@ class NumericLiteralTests(unittest.TestCase):
         self.assertEqual(parse_stated_number("1.000"), 1.0)
         self.assertEqual(parse_stated_number("1.000 EUR"), 1000.0)
         self.assertEqual(parse_stated_number("1.234 million"), 1_234_000.0)
+        self.assertEqual(parse_stated_number("score 1.234"), 1.234)
+
+    def test_measurement_units_keep_three_decimal_places(self):
+        self.assertEqual(parse_stated_number("latency was 12.345 ms"), 12.345)
+        self.assertEqual(parse_stated_number("the run took 10.125 seconds"), 10.125)
+        self.assertEqual(parse_stated_number("weight 72.500 kg"), 72.5)
+        self.assertEqual(parse_stated_number("score 1.234"), 1.234)
+        self.assertEqual(parse_stated_number("14.900 EUR"), 14900.0)
+        self.assertEqual(parse_stated_number("1.234,56"), 1234.56)
+        self.assertIsNone(parse_stated_number("05.03.2024"))
 
     def test_dotted_european_dates_are_not_amounts(self):
         self.assertIsNone(parse_stated_number("05.03.2024"))
