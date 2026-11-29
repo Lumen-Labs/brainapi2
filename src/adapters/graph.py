@@ -466,6 +466,8 @@ class GraphAdapter:
         after_subject_uuid: str | None = None,
         after_predicate: str | None = None,
         after_relationship_uuid: str | None = None,
+        object_uuids: list[str] | None = None,
+        subject_names: list[str] | None = None,
     ):
         method = getattr(self.graph, "list_validity_relationships", None)
         if method is None:
@@ -490,6 +492,8 @@ class GraphAdapter:
                 collected,
                 subject_uuids=subject_uuids,
                 relationship_uuids=relationship_uuids,
+                object_uuids=object_uuids,
+                subject_names=subject_names,
             )
             ordered = _triples_after_cursor(
                 _sort_validity_triples(filtered),
@@ -498,7 +502,7 @@ class GraphAdapter:
                 after_relationship_uuid=after_relationship_uuid,
             )
             total = reported_total
-            if subject_uuids or relationship_uuids:
+            if subject_uuids or relationship_uuids or object_uuids or subject_names:
                 total = len(filtered)
             elif after_subject_uuid or after_predicate or after_relationship_uuid:
                 total = reported_total
@@ -516,6 +520,8 @@ class GraphAdapter:
             limit=limit,
             subject_uuids=subject_uuids,
             relationship_uuids=relationship_uuids,
+            object_uuids=object_uuids,
+            subject_names=subject_names,
             after_subject_uuid=after_subject_uuid,
             after_predicate=after_predicate,
             after_relationship_uuid=after_relationship_uuid,
