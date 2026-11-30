@@ -4,6 +4,7 @@
 
 ### MCP
 
+- PAT bearer auth maps Postgres `OperationalError` / `InterfaceError` / pool timeout to HTTP 503 with `Retry-After` instead of Starlette's unhandled 500. Invalid tokens stay unauthenticated; a database failure is not treated as a valid token. ([BRA-17](https://linear.app/lumen-labs/issue/BRA-17/brainapi-mcp-production-operationalerror-while-listing-brains-for), [BRA-18](https://linear.app/lumen-labs/issue/BRA-18/brainapi-mcp-production-operationalerror-while-listing-brain-databases))
 - `search_public_brains` lists live public Hub brains via `GET {DASHBOARD_URL}/api/hub/search`. Catalog search only; not billed.
 
 ## 2.22.0 — 2026-11-25
