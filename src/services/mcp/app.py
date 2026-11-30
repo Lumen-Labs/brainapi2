@@ -18,6 +18,7 @@ disable_langchain_tracing()
 
 from src.lib.tracing.middleware import TraceMiddleware
 from src.lib.tracing.runtime import start_runtime_monitoring, stop_runtime_monitoring
+from src.services.mcp.errors import DatabaseOutageMiddleware
 from src.services.mcp.main import (
     auth_principal_var,
     auth_scopes_var,
@@ -212,6 +213,7 @@ app = Starlette(
     routes=_custom_routes + [Mount("/", app=_mcp_app)],
     middleware=[
         Middleware(TraceMiddleware, service_name="brainapi-mcp"),
+        Middleware(DatabaseOutageMiddleware),
         Middleware(AuthContextMiddleware),
     ],
     lifespan=_lifespan,
