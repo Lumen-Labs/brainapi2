@@ -9,7 +9,11 @@ from fastapi import HTTPException
 from starlette.responses import JSONResponse
 
 from src.constants.conflicts import normalize_conflict_detect_mode
-from src.core.saving.conflicts import ingest_conflict_detect_warning
+from src.core.saving.conflicts import (
+    ingest_conflict_detect_warning,
+    invalidate_brain_conflict_detect_cache,
+)
+from src.services.api.dependencies import require_scan_llm_permission
 from src.services.data.main import data_adapter
 
 
@@ -47,7 +51,17 @@ async def get_brain_settings(brain_id: str):
     )
 
 
-async def update_brain_settings(brain_id: str, conflict_detect: str):
+async def update_brain_settings(
+    brain_id: str,
+    conflict_detect: str,
+    *,
+    principal: str | None = None,
+    scopes: list[str] | None = None,
+):
+    mode = normalize_conflict_detect_mode(conflict_detect)
+    if mode == "scan_llm":
+        require_scan_llm_permission(principal, scopes or [])
+
     def _save():
         return data_adapter.update_brain_settings(
             brain_id, conflict_detect=conflict_detect
@@ -62,6 +76,7 @@ async def update_brain_settings(brain_id: str, conflict_detect: str):
     mode = normalize_conflict_detect_mode(
         getattr(brain, "conflict_detect", conflict_detect)
     )
+    invalidate_brain_conflict_detect_cache(brain_id)
 
     def _warn():
         return ingest_conflict_detect_warning(brain_id, mode)

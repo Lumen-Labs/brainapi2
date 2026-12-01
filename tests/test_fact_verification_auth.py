@@ -40,12 +40,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.constants.data import Brain, Observation, TextChunk
 from src.constants.kg import Node, Predicate
 from src.core.auth.scopes import (
+    CONFLICTS_LLM_SCOPE,
     DEFAULT_SCOPE,
     VERIFICATION_SCOPE,
     effective_pat_scopes,
     env_system_pat_scopes,
     extra_pat_scopes,
     grantable_oauth_scopes,
+    has_conflicts_llm_scope,
     has_verification_scope,
 )
 from src.core.verification.facts import (
@@ -110,6 +112,17 @@ class ScopeModelTests(unittest.TestCase):
         self.assertEqual(extra_pat_scopes([]), [])
         with self.assertRaises(ValueError):
             extra_pat_scopes(["admin"])
+
+    def test_extra_pat_scopes_accept_conflicts_llm(self):
+        self.assertEqual(
+            extra_pat_scopes(["brainapi", CONFLICTS_LLM_SCOPE]),
+            [CONFLICTS_LLM_SCOPE],
+        )
+        brain = Brain(name_key="demo", pat_scopes=[CONFLICTS_LLM_SCOPE])
+        scopes = effective_pat_scopes(brain)
+        self.assertIn(DEFAULT_SCOPE, scopes)
+        self.assertTrue(has_conflicts_llm_scope(scopes))
+        self.assertFalse(has_verification_scope(scopes))
 
     def test_env_system_pat_scopes_include_verification_when_set(self):
         with patch.dict(os.environ, {"BRAINPAT_SCOPES": "brainapi verification"}):

@@ -15,6 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from src.core.auth.scopes import has_verification_scope
 from src.services.api.dependencies import (
+    get_auth_principal,
     get_auth_scopes,
     get_brain_id,
     require_verification_permission,
@@ -574,9 +575,16 @@ async def get_brain_settings(brain_id: str = Depends(get_brain_id)):
 async def update_brain_settings(
     request: BrainSettingsUpdateRequest,
     brain_id: str = Depends(get_brain_id),
+    principal: str | None = Depends(get_auth_principal),
+    scopes: list[str] = Depends(get_auth_scopes),
 ):
     """Update this brain's ingest conflict detection. Requires the brain PAT."""
-    return await update_brain_settings_controller(brain_id, request.conflict_detect)
+    return await update_brain_settings_controller(
+        brain_id,
+        request.conflict_detect,
+        principal=principal,
+        scopes=scopes,
+    )
 
 
 @retrieve_router.get(path="/conflicts", response_model=ConflictListResponse)

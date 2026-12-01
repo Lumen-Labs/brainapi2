@@ -16,6 +16,11 @@ Ingest-time detection precedence (first match wins):
    (``off`` / ``scan`` / ``scan_llm``). Missing and invalid values are
    ``off``, so existing brains and new brains stay unchanged after deploy.
 
+Setting ``scan_llm`` requires the ``conflicts-llm`` token scope (system PAT
+is always allowed). ``CONFLICT_DETECT_DISALLOW_SCAN_LLM=true`` refuses
+``scan_llm`` on this host; a stored ``scan_llm`` degrades to ``scan`` at
+ingest. Unset means no extra restriction.
+
 On-demand ``POST /retrieve/conflicts/scan`` is unchanged: the caller passes
 ``use_llm``. Scan caps (``CONFLICT_DETECT_MAX_RELATIONSHIPS``, default
 ``10000``) still apply.
@@ -33,9 +38,8 @@ import logging
 import math
 import os
 import re
+import time
 from typing import Any, Callable, Iterable
-
-logger = logging.getLogger(__name__)
 
 from src.constants.conflicts import (
     ConflictEntity,
@@ -68,6 +72,9 @@ logger = logging.getLogger(__name__)
 _REL_PAGE = 200
 _LLM_BATCH = 10
 _EVENT_HUB_SPINE_PER_EVENT = 2
+CONFLICT_DETECT_CACHE_TTL_SECONDS = 30
+_CONFLICT_DETECT_CACHE_PREFIX = "conflict-detect"
+_local_conflict_detect: dict[str, tuple[float, str]] = {}
 
 
 class VerificationPermissionDenied(PermissionError):
@@ -269,8 +276,90 @@ def conflict_detect_llm_enabled() -> bool:
     )
 
 
+def conflict_detect_scan_llm_disallowed() -> bool:
+    """Host kill switch for ``scan_llm``. Unset means no extra restriction."""
+    return _env_flag_enabled(
+        "CONFLICT_DETECT_DISALLOW_SCAN_LLM",
+        config_attr="conflict_detect_disallow_scan_llm",
+        default=False,
+    )
+
+
+def _conflict_detect_cache_key(brain_id: str) -> str:
+    return f"{_CONFLICT_DETECT_CACHE_PREFIX}:{brain_id}"
+
+
+def reset_brain_conflict_detect_cache() -> None:
+    _local_conflict_detect.clear()
+
+
+def invalidate_brain_conflict_detect_cache(brain_id: str) -> None:
+    key = str(brain_id or "").strip()
+    if not key:
+        return
+    _local_conflict_detect.pop(key, None)
+    try:
+        from src.services.kg_agent.main import cache_adapter
+
+        cache_adapter.delete(key=_conflict_detect_cache_key(key), brain_id="system")
+    except Exception:
+        logger.debug(
+            "conflict_detect cache invalidate failed for brain %s",
+            key,
+            exc_info=True,
+        )
+
+
+def _read_cached_conflict_detect(brain_id: str) -> str | None:
+    now = time.monotonic()
+    local = _local_conflict_detect.get(brain_id)
+    if local and local[0] > now:
+        return local[1]
+    try:
+        from src.services.kg_agent.main import cache_adapter
+
+        raw = cache_adapter.get(
+            key=_conflict_detect_cache_key(brain_id), brain_id="system"
+        )
+    except Exception:
+        raw = None
+    if not raw:
+        return None
+    mode = normalize_conflict_detect_mode(raw)
+    _local_conflict_detect[brain_id] = (
+        now + CONFLICT_DETECT_CACHE_TTL_SECONDS,
+        mode,
+    )
+    return mode
+
+
+def _store_cached_conflict_detect(brain_id: str, mode: str) -> None:
+    _local_conflict_detect[brain_id] = (
+        time.monotonic() + CONFLICT_DETECT_CACHE_TTL_SECONDS,
+        mode,
+    )
+    try:
+        from src.services.kg_agent.main import cache_adapter
+
+        cache_adapter.set(
+            key=_conflict_detect_cache_key(brain_id),
+            value=mode,
+            brain_id="system",
+            expires_in=CONFLICT_DETECT_CACHE_TTL_SECONDS,
+        )
+    except Exception:
+        logger.debug(
+            "conflict_detect cache store failed for brain %s",
+            brain_id,
+            exc_info=True,
+        )
+
+
 def brain_conflict_detect_setting(brain_id: str) -> str:
     """Stored per-brain mode. Missing brains and read errors are ``off``."""
+    cached = _read_cached_conflict_detect(brain_id)
+    if cached is not None:
+        return cached
     try:
         from src.services.data.main import data_adapter
 
@@ -283,8 +372,11 @@ def brain_conflict_detect_setting(brain_id: str) -> str:
         )
         return "off"
     if brain is None:
-        return "off"
-    return normalize_conflict_detect_mode(getattr(brain, "conflict_detect", None))
+        mode = "off"
+    else:
+        mode = normalize_conflict_detect_mode(getattr(brain, "conflict_detect", None))
+    _store_cached_conflict_detect(brain_id, mode)
+    return mode
 
 
 def effective_conflict_detect_mode(brain_id: str | None = None) -> str:
@@ -296,10 +388,14 @@ def effective_conflict_detect_mode(brain_id: str | None = None) -> str:
     if conflict_detect_force_off():
         return "off"
     if conflict_detect_on_ingest_enabled():
-        return "scan_llm" if conflict_detect_llm_enabled() else "scan"
-    if not brain_id:
-        return "off"
-    return brain_conflict_detect_setting(brain_id)
+        mode = "scan_llm" if conflict_detect_llm_enabled() else "scan"
+    elif not brain_id:
+        mode = "off"
+    else:
+        mode = brain_conflict_detect_setting(brain_id)
+    if mode == "scan_llm" and conflict_detect_scan_llm_disallowed():
+        return "scan"
+    return mode
 
 
 def count_brain_relationships(brain_id: str, graph: Any | None = None) -> int | None:

@@ -5,6 +5,9 @@
 ### Conflicts
 
 - Per-brain ingest conflict detection (`conflict_detect`: `off` / `scan` / `scan_llm`). Existing and new brains default to `off`. REST: `GET`/`PUT /retrieve/settings`. MCP: `get_brain_settings`, `update_brain_settings`. Only the brain PAT (or system PAT) can change it.
+- Setting `scan_llm` requires the `conflicts-llm` token scope. The system PAT keeps full access. `off` and `scan` stay available to a normal `brainapi` token. Without the scope, REST `PUT /retrieve/settings` and MCP `update_brain_settings` return 403 / a permission error.
+- Optional host env `CONFLICT_DETECT_DISALLOW_SCAN_LLM` (unset = no extra restriction) refuses `scan_llm` on that host so MaaS can enforce plan/billing later. A brain stored as `scan_llm` degrades to `scan` at ingest. Precedence is unchanged: `FORCE_OFF` > legacy global > per-brain.
+- Ingest looks up the per-brain setting from a short-TTL cache (in-process + Redis, 30s), invalidated on settings update. `CONFLICT_DETECT_FORCE_OFF=true` skips the lookup entirely.
 - Ingest precedence: `CONFLICT_DETECT_FORCE_OFF=true` kills detection for every brain; legacy `CONFLICT_DETECT_ON_INGEST=true` keeps its global-on meaning; otherwise the brain setting is used. Scan caps stay at `CONFLICT_DETECT_MAX_RELATIONSHIPS` (default `10000`).
 - Enabling `scan` or `scan_llm` on a brain with 50,000 or more relationships still succeeds and returns a `warning` that ingest may be slower on large brains (scale tests: ingest p95 ~5s at 50k, ~54s at 200k).
 

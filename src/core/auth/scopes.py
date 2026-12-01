@@ -6,6 +6,9 @@ from typing import Iterable, Sequence
 DEFAULT_SCOPE = "brainapi"
 VERIFICATION_SCOPE = "verification"
 VERIFICATION_PERMISSION_DENIED = "VERIFICATION_PERMISSION_DENIED"
+CONFLICTS_LLM_SCOPE = "conflicts-llm"
+CONFLICTS_LLM_PERMISSION_DENIED = "CONFLICTS_LLM_PERMISSION_DENIED"
+SCAN_LLM_HOST_DENIED = "SCAN_LLM_HOST_DENIED"
 
 
 def default_token_scopes() -> list[str]:
@@ -20,7 +23,17 @@ def env_system_pat_scopes() -> list[str]:
 
 
 def allowed_brain_pat_scopes() -> set[str]:
-    return {DEFAULT_SCOPE, VERIFICATION_SCOPE}
+    return {DEFAULT_SCOPE, VERIFICATION_SCOPE, CONFLICTS_LLM_SCOPE}
+
+
+def _allowed_scope_names() -> str:
+    return ", ".join(
+        (
+            DEFAULT_SCOPE,
+            VERIFICATION_SCOPE,
+            CONFLICTS_LLM_SCOPE,
+        )
+    )
 
 
 def extra_pat_scopes(raw: Sequence[str] | None) -> list[str]:
@@ -32,7 +45,7 @@ def extra_pat_scopes(raw: Sequence[str] | None) -> list[str]:
             continue
         if scope not in allowed:
             raise ValueError(
-                f"Unknown PAT scope: {scope}. Allowed: {DEFAULT_SCOPE}, {VERIFICATION_SCOPE}."
+                f"Unknown PAT scope: {scope}. Allowed: {_allowed_scope_names()}."
             )
         if scope != DEFAULT_SCOPE and scope not in extras:
             extras.append(scope)
@@ -74,6 +87,22 @@ def principal_for_oauth(client_id: str) -> str:
 
 def has_verification_scope(scopes: Iterable[str] | None) -> bool:
     return VERIFICATION_SCOPE in {str(scope).strip() for scope in (scopes or []) if scope}
+
+
+def has_conflicts_llm_scope(scopes: Iterable[str] | None) -> bool:
+    return CONFLICTS_LLM_SCOPE in {
+        str(scope).strip() for scope in (scopes or []) if scope
+    }
+
+
+def can_enable_scan_llm(
+    *,
+    principal: str | None,
+    scopes: Iterable[str] | None,
+) -> bool:
+    if is_system_principal(principal):
+        return True
+    return has_conflicts_llm_scope(scopes)
 
 
 def grantable_oauth_scopes(

@@ -816,7 +816,8 @@ class BrainSettingsUpdateRequest(BaseModel):
     conflict_detect: Literal["off", "scan", "scan_llm"] = Field(
         description=(
             "Ingest-time conflict detection: off (skip), scan (rule-based), "
-            "or scan_llm (scan plus leftover-pair adjudication)."
+            "or scan_llm (scan plus leftover-pair adjudication). scan_llm "
+            "requires the conflicts-llm scope; the system PAT is always allowed."
         )
     )
 

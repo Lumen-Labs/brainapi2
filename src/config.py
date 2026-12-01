@@ -750,6 +750,9 @@ class Config:
             os.getenv("CONFLICT_DETECT_FORCE_OFF", "false") == "true"
         )
         self.conflict_detect_llm = os.getenv("CONFLICT_DETECT_LLM", "false") == "true"
+        self.conflict_detect_disallow_scan_llm = (
+            os.getenv("CONFLICT_DETECT_DISALLOW_SCAN_LLM", "false") == "true"
+        )
         self.conflict_detect_llm_max_pairs = int(
             os.getenv("CONFLICT_DETECT_LLM_MAX_PAIRS", "20")
         )

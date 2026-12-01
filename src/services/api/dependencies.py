@@ -1,8 +1,12 @@
 from fastapi import Request
 
 from src.core.auth.scopes import (
+    CONFLICTS_LLM_PERMISSION_DENIED,
+    CONFLICTS_LLM_SCOPE,
+    SCAN_LLM_HOST_DENIED,
     VERIFICATION_PERMISSION_DENIED,
     VERIFICATION_SCOPE,
+    can_enable_scan_llm,
     has_verification_scope,
     is_system_principal,
     principal_for_user,
@@ -40,6 +44,42 @@ def verification_denied_exception() -> CodedHTTPException:
             "receive this scope by default."
         ),
     )
+
+
+def scan_llm_host_denied_exception() -> CodedHTTPException:
+    return CodedHTTPException(
+        status_code=403,
+        detail="scan_llm is disabled on this host",
+        code=SCAN_LLM_HOST_DENIED,
+        message="This host does not allow scan_llm conflict detection.",
+        resolution=(
+            "Use conflict_detect=scan, or unset CONFLICT_DETECT_DISALLOW_SCAN_LLM "
+            "on this host."
+        ),
+    )
+
+
+def scan_llm_scope_denied_exception() -> CodedHTTPException:
+    return CodedHTTPException(
+        status_code=403,
+        detail="conflicts-llm scope is required",
+        code=CONFLICTS_LLM_PERMISSION_DENIED,
+        message="This token cannot enable scan_llm conflict detection.",
+        resolution=(
+            "Use an OAuth token that includes the conflicts-llm scope, grant "
+            f"{CONFLICTS_LLM_SCOPE} on the brain PAT, or use the system PAT. "
+            "Existing tokens do not receive this scope by default."
+        ),
+    )
+
+
+def require_scan_llm_permission(principal: str | None, scopes: list[str]) -> None:
+    from src.core.saving.conflicts import conflict_detect_scan_llm_disallowed
+
+    if conflict_detect_scan_llm_disallowed():
+        raise scan_llm_host_denied_exception()
+    if not can_enable_scan_llm(principal=principal, scopes=scopes):
+        raise scan_llm_scope_denied_exception()
 
 
 def _usage_context_user_id(request: Request) -> str | None:
