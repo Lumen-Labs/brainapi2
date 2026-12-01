@@ -251,7 +251,6 @@ class _ConflictKeyIndexState:
     logged_failures: set[str] = field(default_factory=set)
     last_refresh: float = 0.0
     stale: bool = True
-    backfill_complete: bool = False
 
 
 _conflict_key_index_lock = threading.Lock()
@@ -259,7 +258,7 @@ _CONFLICT_KEY_INDEX_CACHE: dict[str, _ConflictKeyIndexState] = {}
 
 
 def reset_conflict_key_index_cache() -> None:
-    """Drop process-level conflict-key index/backfill state. Tests only."""
+    """Drop process-level conflict-key index state. Tests only."""
     with _conflict_key_index_lock:
         _CONFLICT_KEY_INDEX_CACHE.clear()
 
@@ -429,9 +428,7 @@ class Neo4jClient(GraphClient):
         with _validity_index_lock:
             _validity_index_state(database).stale = True
         with _conflict_key_index_lock:
-            state = _conflict_key_index_state(database)
-            state.stale = True
-            state.backfill_complete = False
+            _conflict_key_index_state(database).stale = True
 
     def _note_written_relationship_type(self, database: str, rel_type: str) -> None:
         database = require_database_name(database)
@@ -575,7 +572,6 @@ class Neo4jClient(GraphClient):
     def _ensure_graph_indexes(self, database: str) -> None:
         self._ensure_validity_indexes(database)
         self._ensure_conflict_key_indexes(database)
-        self._backfill_conflict_keys_if_needed(database)
 
     def _node_labels(self, database: str) -> list[str] | None:
         try:
@@ -838,15 +834,6 @@ class Neo4jClient(GraphClient):
                 self._record_conflict_key_index_failure(
                     database, "rel", rel_type, failure
                 )
-
-    def _backfill_conflict_keys_if_needed(self, database: str) -> None:
-        with _conflict_key_index_lock:
-            if _conflict_key_index_state(database).backfill_complete:
-                return
-        summary = self.backfill_conflict_keys(database, max_batches=1)
-        if summary.get("nodes", 0) == 0 and summary.get("relationships", 0) == 0:
-            with _conflict_key_index_lock:
-                _conflict_key_index_state(database).backfill_complete = True
 
     def backfill_conflict_keys(
         self,

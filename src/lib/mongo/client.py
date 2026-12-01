@@ -271,6 +271,25 @@ class MongoClient(DataClient):
             raise KeyError(name_key)
         return brain
 
+    def set_conflict_keys_backfill(
+        self, name_key: str, *, status: str
+    ) -> Brain:
+        from pymongo import ReturnDocument
+
+        from src.constants.conflicts import parse_conflict_keys_backfill
+
+        marker = parse_conflict_keys_backfill(status)
+        collection = self.get_collection("brains", config.mongo.system_database)
+        result = collection.find_one_and_update(
+            {"name_key": name_key},
+            {"$set": {"conflict_keys_backfill": marker}},
+            return_document=ReturnDocument.AFTER,
+        )
+        brain = self._brain_from_mongo_doc(result)
+        if brain is None:
+            raise KeyError(name_key)
+        return brain
+
     def clear_brain_data(self, brain_id: str) -> None:
         protected = {
             "admin",

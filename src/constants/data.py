@@ -253,6 +253,14 @@ class Brain(BaseModel):
             "scan_llm: scan plus leftover-pair adjudication."
         ),
     )
+    conflict_keys_backfill: Literal["pending", "running", "done"] = Field(
+        default="pending",
+        description=(
+            "Persisted name_key/pred_key backfill marker for this brain. "
+            "pending: not completed. running: job in progress. "
+            "done: every node and relationship has a stored key."
+        ),
+    )
 
     @field_validator("conflict_detect", mode="before")
     @classmethod
@@ -260,3 +268,10 @@ class Brain(BaseModel):
         from src.constants.conflicts import normalize_conflict_detect_mode
 
         return normalize_conflict_detect_mode(value)
+
+    @field_validator("conflict_keys_backfill", mode="before")
+    @classmethod
+    def _normalize_conflict_keys_backfill(cls, value):
+        from src.constants.conflicts import normalize_conflict_keys_backfill
+
+        return normalize_conflict_keys_backfill(value)

@@ -122,6 +122,7 @@ TASK_ROUTES = {
     },
     "src.workers.tasks.ingestion.ingest_file": {"queue": "ingest_file"},
     "src.workers.tasks.conflicts.scan_conflicts": {"queue": "conflict_scan"},
+    "src.workers.tasks.conflicts.backfill_conflict_keys": {"queue": "conflict_scan"},
     "src.workers.tasks.conflicts.detect_conflicts_incremental": {
         "queue": "conflict_scan"
     },

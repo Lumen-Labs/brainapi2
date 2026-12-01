@@ -418,6 +418,13 @@ class OpenApiContractTests(unittest.TestCase):
         self.assertIn("post", schema["paths"]["/system/brains/{brain_id}/clear"])
         self.assertIn("/system/brains/{brain_id}", schema["paths"])
         self.assertIn("delete", schema["paths"]["/system/brains/{brain_id}"])
+        self.assertIn(
+            "/system/brains/{brain_id}/backfill-conflict-keys", schema["paths"]
+        )
+        self.assertIn(
+            "post",
+            schema["paths"]["/system/brains/{brain_id}/backfill-conflict-keys"],
+        )
         self.assertIn("202", schema["paths"]["/ingest/file"]["post"]["responses"])
         self.assertIn("202", schema["paths"]["/ingest/url"]["post"]["responses"])
         self.assertIn(

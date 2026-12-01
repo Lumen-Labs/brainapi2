@@ -180,7 +180,15 @@ class BrainSettingsResponse(BaseModel):
     message: str
     brain_id: str
     conflict_detect: Literal["off", "scan", "scan_llm"]
+    backfill_status: Literal["pending", "running", "done"] = "pending"
     warning: Optional[str] = None
+
+
+class ConflictKeyBackfillAcceptedResponse(BaseModel):
+    message: str
+    brain_id: str
+    task_id: str
+    backfill_status: Literal["pending", "running", "done"]
 
 
 class ConflictReportResponse(BaseModel):

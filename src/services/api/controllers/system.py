@@ -69,3 +69,39 @@ async def clear_brain(brain_id: str, service: BrainLifecycleService):
 async def delete_brain(brain_id: str, service: BrainLifecycleService):
     result = await asyncio.to_thread(service.delete, brain_id)
     return result.as_dict()
+
+
+async def start_conflict_key_backfill(brain_id: str):
+    from celery.exceptions import OperationalError
+    from fastapi import HTTPException
+    from starlette.responses import JSONResponse
+
+    from src.core.saving.conflict_key_backfill import (
+        backfill_status_for,
+        enqueue_conflict_key_backfill,
+    )
+
+    def _enqueue():
+        brain = data_adapter.get_brain(brain_id)
+        if brain is None:
+            raise KeyError(brain_id)
+        task_id = enqueue_conflict_key_backfill(brain_id)
+        return brain, task_id
+
+    try:
+        brain, task_id = await asyncio.to_thread(_enqueue)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Brain not found") from None
+    except OperationalError as exc:
+        raise HTTPException(
+            status_code=503, detail="Task queue unavailable"
+        ) from exc
+    return JSONResponse(
+        status_code=202,
+        content={
+            "message": "Conflict-key backfill accepted",
+            "brain_id": brain_id,
+            "task_id": task_id,
+            "backfill_status": backfill_status_for(brain),
+        },
+    )

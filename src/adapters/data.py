@@ -189,6 +189,14 @@ class DataAdapter:
             raise NotImplementedError("update_brain_settings method not implemented")
         return updater(name_key, conflict_detect=conflict_detect)
 
+    def set_conflict_keys_backfill(
+        self, name_key: str, *, status: str
+    ) -> Brain:
+        setter = getattr(self.data, "set_conflict_keys_backfill", None)
+        if not callable(setter):
+            raise NotImplementedError("set_conflict_keys_backfill method not implemented")
+        return setter(name_key, status=status)
+
     def ping(self) -> None:
         ping = getattr(self.data, "ping", None)
         if not callable(ping):

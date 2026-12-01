@@ -147,6 +147,14 @@ class DataClient(ABC):
         """
         raise NotImplementedError("update_brain_settings method not implemented")
 
+    def set_conflict_keys_backfill(
+        self, name_key: str, *, status: str
+    ) -> Brain:
+        """
+        Persist the name_key/pred_key backfill marker. Missing brains raise KeyError.
+        """
+        raise NotImplementedError("set_conflict_keys_backfill method not implemented")
+
     def ping(self) -> None:
         """Cheap liveness check against the backing store."""
         raise NotImplementedError("ping method not implemented")
