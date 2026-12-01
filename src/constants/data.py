@@ -15,7 +15,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any, List, Literal, Optional, Union
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 _PYPROJECT_PATH = Path(__file__).resolve().parent.parent.parent / "pyproject.toml"
 with _PYPROJECT_PATH.open("rb") as _f:
@@ -245,3 +245,18 @@ class Brain(BaseModel):
             "brainapi scope only; verification is never implied."
         ),
     )
+    conflict_detect: Literal["off", "scan", "scan_llm"] = Field(
+        default="off",
+        description=(
+            "Ingest-time cross-source conflict detection for this brain. "
+            "off: skip (default). scan: rule-based scan only. "
+            "scan_llm: scan plus leftover-pair adjudication."
+        ),
+    )
+
+    @field_validator("conflict_detect", mode="before")
+    @classmethod
+    def _normalize_conflict_detect(cls, value):
+        from src.constants.conflicts import normalize_conflict_detect_mode
+
+        return normalize_conflict_detect_mode(value)

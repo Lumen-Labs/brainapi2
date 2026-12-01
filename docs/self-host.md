@@ -68,6 +68,8 @@ docker compose --env-file /etc/brainapi/light.env \
 
 When pairing with the MaaS dashboard, set `BRAINPAT_SCOPES="brainapi verification"` (the env templates already do) so the system PAT can verify/reject facts. `POST /system/brains` accepts optional `pat_scopes` (`brainapi` and/or `verification`); the dashboard sends both when creating brains. Existing brains with empty `pat_scopes` stay `brainapi`-only. Set the same `USAGE_CONTEXT_SECRET` on the dashboard, this engine, and any proxy that signs `X-Usage-Context`. If they differ, dashboard Verify calls 403, or writes are attributed to the system principal.
 
+Ingest-time conflict detection is per-brain (`GET`/`PUT /retrieve/settings`, field `conflict_detect`: `off` / `scan` / `scan_llm`) and defaults to `off`. `CONFLICT_DETECT_FORCE_OFF=true` turns it off for every brain. `CONFLICT_DETECT_ON_INGEST=true` keeps the legacy global-on meaning (LLM adjudication then follows `CONFLICT_DETECT_LLM`). Enabling `scan` or `scan_llm` on a brain with 50,000 or more relationships does not block; the response includes `warning` because ingest may be slower (measured p95 about 5s at 50k relationships and 54s at 200k). On-demand `POST /retrieve/conflicts/scan` is unchanged and still honors `CONFLICT_DETECT_MAX_RELATIONSHIPS` (default `10000`). MCP tools: `get_brain_settings`, `update_brain_settings`.
+
 ## Document parsing
 
 Self-host templates default to `OCR_MODE=docling` so PDF and Office uploads stay on this host. They never call Lumen-hosted services unless you opt in. The published image does not include the `docling-ocr` extra; install it with `python scripts/install_extras.py docling-ocr` in a custom image, or those uploads fail locally instead of leaving this host.

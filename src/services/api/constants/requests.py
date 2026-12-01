@@ -812,6 +812,15 @@ class ConflictScanRequest(BaseModel):
     use_llm: bool = False
 
 
+class BrainSettingsUpdateRequest(BaseModel):
+    conflict_detect: Literal["off", "scan", "scan_llm"] = Field(
+        description=(
+            "Ingest-time conflict detection: off (skip), scan (rule-based), "
+            "or scan_llm (scan plus leftover-pair adjudication)."
+        )
+    )
+
+
 class SearchRequestBody(BaseModel):
     query: str
     brain_id: str = "default"

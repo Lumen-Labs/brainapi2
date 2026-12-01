@@ -815,6 +815,34 @@ class PostgreSQLDataClient(DataClient):
 
         return sorted(by_key.values(), key=lambda brain: brain.name_key)
 
+    def update_brain_settings(
+        self, name_key: str, *, conflict_detect: str
+    ) -> Brain:
+        from src.constants.conflicts import parse_conflict_detect_mode
+
+        mode = parse_conflict_detect_mode(conflict_detect)
+        with self._system_connection() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    UPDATE data_brains
+                    SET document = jsonb_set(
+                        COALESCE(document, '{}'::jsonb),
+                        '{conflict_detect}',
+                        to_jsonb(%s::text),
+                        true
+                    )
+                    WHERE name_key = %s
+                    RETURNING document
+                    """,
+                    (mode, name_key),
+                )
+                row = cur.fetchone()
+            conn.commit()
+        if not row:
+            raise KeyError(name_key)
+        return Brain.model_validate(row["document"])
+
     def clear_brain_data(self, brain_id: str) -> None:
         clear_brain_database(brain_id)
 

@@ -18,6 +18,8 @@ class ChatbotMcpPromptTests(unittest.TestCase):
         self.assertIn("list_source_versions", text)
         self.assertIn("list_conflicts", text)
         self.assertIn("conflict_report", text)
+        self.assertIn("get_brain_settings", text)
+        self.assertIn("update_brain_settings", text)
         self.assertIn("invalidated", text)
         self.assertIn("tool_name", text)
 

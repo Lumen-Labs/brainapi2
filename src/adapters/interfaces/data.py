@@ -139,6 +139,14 @@ class DataClient(ABC):
         """
         raise NotImplementedError("get_brains_list method not implemented")
 
+    def update_brain_settings(
+        self, name_key: str, *, conflict_detect: str
+    ) -> Brain:
+        """
+        Persist per-brain settings. Missing brains raise KeyError.
+        """
+        raise NotImplementedError("update_brain_settings method not implemented")
+
     def ping(self) -> None:
         """Cheap liveness check against the backing store."""
         raise NotImplementedError("ping method not implemented")

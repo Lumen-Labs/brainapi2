@@ -54,6 +54,7 @@ async def execute_mcp_tool(
         auth_token_var,
         conflict_report,
         dismiss_conflict,
+        get_brain_settings,
         get_changelog,
         get_conflict,
         get_search_operation_instructions,
@@ -63,6 +64,7 @@ async def execute_mcp_tool(
         list_source_versions,
         reopen_conflict,
         resolve_conflict,
+        update_brain_settings,
         search_memory,
         search_public_brains,
         search_semantically,
@@ -230,6 +232,17 @@ async def execute_mcp_tool(
                 until=str(params.get("until") or ""),
                 format=str(params.get("format") or "json"),
                 limit=int(params.get("limit") or 200),
+            )
+            return result if isinstance(result, str) else json.dumps(result, default=str)
+        if tool_name == "get_brain_settings":
+            result = await get_brain_settings(
+                brain_id=str(params.get("brain_id") or ""),
+            )
+            return result if isinstance(result, str) else json.dumps(result, default=str)
+        if tool_name == "update_brain_settings":
+            result = await update_brain_settings(
+                brain_id=str(params.get("brain_id") or ""),
+                conflict_detect=str(params.get("conflict_detect") or ""),
             )
             return result if isinstance(result, str) else json.dumps(result, default=str)
         return f"Error: tool '{tool_name}' is not implemented"

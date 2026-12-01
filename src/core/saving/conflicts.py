@@ -1,8 +1,28 @@
 """Detect and store cross-source conflicts between graph facts.
 
 Deterministic matching is the default. An optional batched call through the
-configured small LLM judges leftover semantic pairs. Ingest-time detection
-is gated by ``CONFLICT_DETECT_ON_INGEST`` (default off).
+configured small LLM judges leftover semantic pairs.
+
+Ingest-time detection precedence (first match wins):
+
+1. ``CONFLICT_DETECT_FORCE_OFF=true`` — operator kill switch. Effective mode
+   is ``off`` for every brain. Wins over per-brain on and over the legacy
+   global ingest flag.
+2. ``CONFLICT_DETECT_ON_INGEST`` explicitly true — legacy global meaning.
+   Detection runs for every brain. LLM adjudication follows
+   ``CONFLICT_DETECT_LLM`` (``scan_llm`` when that flag is true, else
+   ``scan``). Per-brain ``conflict_detect`` is ignored.
+3. Per-brain ``conflict_detect`` on the brain registry document
+   (``off`` / ``scan`` / ``scan_llm``). Missing and invalid values are
+   ``off``, so existing brains and new brains stay unchanged after deploy.
+
+On-demand ``POST /retrieve/conflicts/scan`` is unchanged: the caller passes
+``use_llm``. Scan caps (``CONFLICT_DETECT_MAX_RELATIONSHIPS``, default
+``10000``) still apply.
+
+Enabling ``scan`` or ``scan_llm`` on a brain with 50,000 or more
+relationships does not block; the settings response includes ``warning``.
+Ingest name matching gets expensive from about 50k relationships.
 """
 
 from __future__ import annotations
@@ -23,8 +43,10 @@ from src.constants.conflicts import (
     ConflictSide,
     ConflictSource,
     FactConflict,
+    conflict_detect_large_brain_warning,
     conflict_from_document,
     conflict_to_document,
+    normalize_conflict_detect_mode,
 )
 from src.core.auth.scopes import VERIFICATION_PERMISSION_DENIED
 from src.core.saving.source_passages import source_key_from_meta
@@ -212,22 +234,115 @@ _NEGATION_RE = re.compile(
 )
 
 
-def conflict_detect_on_ingest_enabled() -> bool:
-    raw = os.getenv("CONFLICT_DETECT_ON_INGEST")
+def _env_flag_enabled(name: str, *, config_attr: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
     if raw is None:
         from src.config import config
 
-        return bool(getattr(config, "conflict_detect_on_ingest", False))
+        return bool(getattr(config, config_attr, default))
     return raw.strip().lower() in {"1", "true", "yes"}
+
+
+def conflict_detect_force_off() -> bool:
+    """Operator kill switch. True only when ``CONFLICT_DETECT_FORCE_OFF`` is on."""
+    return _env_flag_enabled(
+        "CONFLICT_DETECT_FORCE_OFF",
+        config_attr="conflict_detect_force_off",
+        default=False,
+    )
+
+
+def conflict_detect_on_ingest_enabled() -> bool:
+    """Legacy global ingest flag: true only when ``CONFLICT_DETECT_ON_INGEST`` is on."""
+    return _env_flag_enabled(
+        "CONFLICT_DETECT_ON_INGEST",
+        config_attr="conflict_detect_on_ingest",
+        default=False,
+    )
 
 
 def conflict_detect_llm_enabled() -> bool:
-    raw = os.getenv("CONFLICT_DETECT_LLM")
-    if raw is None:
-        from src.config import config
+    return _env_flag_enabled(
+        "CONFLICT_DETECT_LLM",
+        config_attr="conflict_detect_llm",
+        default=False,
+    )
 
-        return bool(getattr(config, "conflict_detect_llm", False))
-    return raw.strip().lower() in {"1", "true", "yes"}
+
+def brain_conflict_detect_setting(brain_id: str) -> str:
+    """Stored per-brain mode. Missing brains and read errors are ``off``."""
+    try:
+        from src.services.data.main import data_adapter
+
+        brain = data_adapter.get_brain(brain_id)
+    except Exception:
+        logger.debug(
+            "conflict_detect setting unavailable for brain %s",
+            brain_id,
+            exc_info=True,
+        )
+        return "off"
+    if brain is None:
+        return "off"
+    return normalize_conflict_detect_mode(getattr(brain, "conflict_detect", None))
+
+
+def effective_conflict_detect_mode(brain_id: str | None = None) -> str:
+    """Resolve ingest-time conflict detection for a brain.
+
+    Precedence is documented on this module. Returns one of
+    ``off``, ``scan``, ``scan_llm``.
+    """
+    if conflict_detect_force_off():
+        return "off"
+    if conflict_detect_on_ingest_enabled():
+        return "scan_llm" if conflict_detect_llm_enabled() else "scan"
+    if not brain_id:
+        return "off"
+    return brain_conflict_detect_setting(brain_id)
+
+
+def count_brain_relationships(brain_id: str, graph: Any | None = None) -> int | None:
+    """Best-effort relationship count. Failures return ``None`` (no warning)."""
+    try:
+        client = graph
+        if client is None:
+            from src.services.kg_agent.main import graph_adapter
+
+            client = graph_adapter
+        counter = getattr(client, "count_relationships", None)
+        if callable(counter):
+            return int(counter(brain_id))
+        search = getattr(client, "search_relationships", None)
+        if not callable(search):
+            return None
+        result = search(brain_id, 1, 0)
+        total = getattr(result, "total", None)
+        if total is None and isinstance(result, dict):
+            total = result.get("total")
+        if total is None:
+            return None
+        return int(total)
+    except Exception:
+        logger.debug(
+            "relationship count unavailable for brain %s",
+            brain_id,
+            exc_info=True,
+        )
+        return None
+
+
+def ingest_conflict_detect_warning(
+    brain_id: str,
+    mode: str,
+    graph: Any | None = None,
+) -> str | None:
+    """Warning when enabling ingest detection on a large brain. Never blocks."""
+    if normalize_conflict_detect_mode(mode) not in {"scan", "scan_llm"}:
+        return None
+    return conflict_detect_large_brain_warning(
+        mode, count_brain_relationships(brain_id, graph)
+    )
 
 
 def conflict_detect_llm_max_pairs() -> int:
@@ -3297,8 +3412,10 @@ def maybe_detect_after_ingest(
     fact_ids: list[str],
     subject_uuids: list[str] | None = None,
 ) -> None:
-    if not conflict_detect_on_ingest_enabled():
+    mode = effective_conflict_detect_mode(brain_id)
+    if mode == "off":
         return
+    use_llm = mode == "scan_llm"
     try:
         from src.core.saving.ingest_write_buffer import writes_are_staged
 
@@ -3319,6 +3436,7 @@ def maybe_detect_after_ingest(
                     "brain_id": brain_id,
                     "fact_ids": ids,
                     "subject_uuids": subjects,
+                    "use_llm": use_llm,
                 }
             ]
         )
@@ -3334,4 +3452,5 @@ def maybe_detect_after_ingest(
         brain_id,
         fact_ids=ids or None,
         subject_uuids=subjects or None,
+        use_llm=use_llm,
     )

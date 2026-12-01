@@ -228,6 +228,7 @@ Once your data is in, BrainAPI exposes purpose-built retrieval endpoints (REST, 
 | `/retrieve/entity/status`    | `GET`  | **Existence check** for a specific entity — returns whether it exists, its node, relationships, and observations |
 | `/retrieve/entity/synergies` | `GET`  | **Sibling entities (Preview)** — shared event hubs + embedding similarity (`top_k`, `labels`, `polarity`); quality thresholds are not yet release-stable |
 | `/retrieve/recommend`        | `GET`/`POST` | **Train-free recommendations (Preview)** — synergies plus asymmetric walks, multi-interest, and optional attribute preferences; endpoint compatibility is retained while the quality gate is defined |
+| `/retrieve/settings`         | `GET`/`PUT` | **Per-brain settings** — ingest conflict detection (`conflict_detect`: `off`, `scan`, `scan_llm`; default `off`). Enabling `scan`/`scan_llm` on a brain with ≥50k relationships returns `warning` and does not block |
 
 **Get context for a question:**
 
@@ -264,6 +265,8 @@ curl "http://localhost:8000/retrieve/recommend?target=u01&top_k=20&labels=PRODUC
 # → ranked recommendations with channel provenance (synergy / asymmetric / multi_interest / …)
 ```
 
+
+**Conflict detection on ingest** is per-brain and off by default. `PUT /retrieve/settings` with `{"conflict_detect":"scan"}` or `"scan_llm"` turns it on for that brain only. Enabling it on a brain with 50,000 or more relationships still succeeds and returns a `warning` field: ingest name matching can be slow from ~50k relationships (measured p95 about 5s at 50k and 54s at 200k). Operators can force every brain off with `CONFLICT_DETECT_FORCE_OFF=true`. The legacy env `CONFLICT_DETECT_ON_INGEST=true` still enables ingest detection globally. On-demand scans stay at `POST /retrieve/conflicts/scan` and still honor `CONFLICT_DETECT_MAX_RELATIONSHIPS` (default `10000`). MCP: `get_brain_settings` / `update_brain_settings`.
 
 These endpoints cover the most common needs, but there are more (`/retrieve/hops`, `/retrieve/entities/neighbors`, `/retrieve/text-chunks`, …). Start with [Context retrieval](https://brainapi.lumen-labs.ai/docs/v2/retrieval/context) and the [docs hub](https://brainapi.lumen-labs.ai/docs/v2).
 
