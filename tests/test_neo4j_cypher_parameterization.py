@@ -46,8 +46,13 @@ from src.lib.neo4j.client import (
     VALUE_WHITESPACE_CHARS,
     _VALIDITY_REL_INDEX_KEYS,
     Neo4jClient,
+    reset_conflict_key_index_cache,
     reset_validity_index_cache,
 )
+
+_CONFLICT_KEY_REL_INDEXES = 2
+_REL_INDEXES_PER_TYPE = len(_VALIDITY_REL_INDEX_KEYS) + _CONFLICT_KEY_REL_INDEXES
+_TYPE_LISTS_PER_REFRESH = 2
 
 INJECTION_VALUES = [
     "O'Brien",
@@ -119,6 +124,7 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
         self.assertIn("n += $props", query)
         self.assertEqual(params["uuid"], "alice-1")
         self.assertEqual(params["props"]["name"], "Alice")
+        self.assertEqual(params["props"]["name_key"], "alice")
         self.assertEqual(params["description"], "v1")
         self.assertNotIn("'alice-1'", query)
         self.assertNotIn("'Alice'", query)
@@ -292,14 +298,20 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
             "braina",
         )
         self.assertEqual([node.uuid for node in added], ["n-city", "n-name", "n-person"])
-        queries = [call[0] for call in client.driver.calls]
+        queries = [call[0] for call in client.driver.calls if "MERGE (n:" in call[0]]
         self.assertEqual(len(queries), 3)
         self.assertIn("MERGE (n:`CITTA` {uuid: $uuid})", queries[0])
         self.assertIn(f"MERGE (n:`{clean_label('名前')}` {{uuid: $uuid}})", queries[1])
         self.assertIn("MERGE (n:`PERSON` {uuid: $uuid})", queries[2])
-        city_params = client.driver.calls[0][1]
+        city_params = next(
+            call[1] for call in client.driver.calls if "MERGE (n:`CITTA`" in call[0]
+        )
         self.assertEqual(city_params["props"]["original_type"], "CITTÀ")
-        name_params = client.driver.calls[1][1]
+        name_params = next(
+            call[1]
+            for call in client.driver.calls
+            if f"MERGE (n:`{clean_label('名前')}`" in call[0]
+        )
         self.assertEqual(name_params["props"]["original_type"], "名前")
         with self.assertRaises(InvalidCypherIdentifier):
             client.add_nodes(
@@ -328,6 +340,8 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
         self.assertEqual(params["subject_uuid"], "a")
         self.assertEqual(params["object_uuid"], "b")
         self.assertEqual(params["predicate_uuid"], "rel-1")
+        self.assertEqual(params["pred_key"], "OWNS")
+        self.assertIn("r['pred_key'] = $pred_key", query)
         extra = params["extra_props"]
         self.assertNotIsInstance(extra.get("properties"), dict)
         self.assertEqual(extra.get("v_id"), "v1")
@@ -551,6 +565,8 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
         self.assertIn("n['name'] = $new_name", query)
         self.assertIn("SET n:`PERSON`", query)
         self.assertEqual(params["new_name"], payload)
+        self.assertEqual(params["name_key"], "o'brien")
+        self.assertIn("n['name_key'] = $name_key", query)
         self.assertNotIn(payload, query)
         self.assertIn('{"k": 1}', list(params.values()))
 
@@ -632,8 +648,10 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
             subject_uuids=[payload],
         )
         query, params, _db = client.driver.calls[0]
+        self.assertIn("MATCH (n) WHERE n['uuid'] IN $subject_uuids", query)
         self.assertIn("n['uuid'] IN $subject_uuids", query)
         self.assertIn("SKIP $skip LIMIT $limit", query)
+        self.assertNotIn("CALL {", query)
         self.assertEqual(params["subject_uuids"], [payload])
         self.assertEqual(params["skip"], 2)
         self.assertEqual(params["limit"], 5)
@@ -654,9 +672,12 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
         query, params, _db = client.driver.calls[0]
         self.assertIn("n['uuid'] IN $subject_uuids", query)
         self.assertIn("m['uuid'] IN $object_uuids", query)
+        self.assertIn("n['name_key'] IN $subject_names", query)
         self.assertIn("IN $subject_names", query)
         self.assertIn("$name_whitespace", query)
         self.assertIn("toLower(coalesce(n['name'], ''))", query)
+        self.assertIn("CALL {", query)
+        self.assertIn("UNION", query)
         self.assertNotIn("toLower(n['name']) IN $subject_names", query)
         self.assertEqual(params["object_uuids"], [object_payload])
         self.assertEqual(params["subject_names"], [normalize_value(name_payload)])
@@ -723,6 +744,7 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
 
     def test_ensure_database_creates_validity_range_indexes(self):
         reset_validity_index_cache()
+        reset_conflict_key_index_cache()
 
         class _TypedDriver(_Driver):
             def execute_query(self, query, parameters_=None, database_=None):
@@ -755,12 +777,44 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
         ):
             self.assertIn(key, joined)
             self.assertIn("rel_REQUIRES_" + key, joined)
+        self.assertIn("rel_REQUIRES_pred_key", joined)
+        self.assertIn("rel_REQUIRES_uuid", joined)
+
+    def test_ensure_database_creates_conflict_key_node_indexes(self):
+        reset_validity_index_cache()
+        reset_conflict_key_index_cache()
+
+        class _LabeledDriver(_Driver):
+            def execute_query(self, query, parameters_=None, database_=None):
+                self.calls.append((query, dict(parameters_ or {}), database_))
+                if "relationshipTypes" in query:
+                    return _Result([_Record({"relationshipType": "HAS_WINDOW"})])
+                if "YIELD label" in query:
+                    return _Result([_Record({"label": "ENTITY"})])
+                return _Result(self._records)
+
+        client = Neo4jClient.__new__(Neo4jClient)
+        client.driver = _LabeledDriver()
+        client._verify_database_accessible = MagicMock(return_value=True)
+        client.ensure_database("braina")
+        index_queries = [
+            query
+            for query, _params, _db in client.driver.calls
+            if "CREATE RANGE INDEX" in query
+        ]
+        joined = "\n".join(index_queries)
+        self.assertIn("FOR (n:`ENTITY`) ON (n.name_key)", joined)
+        self.assertIn("FOR (n:`ENTITY`) ON (n.uuid)", joined)
+        self.assertIn("FOR ()-[r:`HAS_WINDOW`]-() ON (r.pred_key)", joined)
+        self.assertIn("FOR ()-[r:`HAS_WINDOW`]-() ON (r.uuid)", joined)
+        self.assertTrue(all("IF NOT EXISTS" in query for query in index_queries))
 
     def test_list_validity_relationships_orders_by_subject_and_predicate(self):
         client = _client()
         client.list_validity_relationships("braina", skip=0, limit=5)
         query, _params, _db = client.driver.calls[0]
         self.assertIn("ORDER BY n['uuid'], pred_key, r['uuid'], elementId(r)", query)
+        self.assertIn("r['pred_key'] IS NOT NULL", query)
         self.assertIn("=~ '[A-Z0-9]'", query)
         self.assertIn("ELSE '_' END", query)
         self.assertIn("replace(t, '__', '_')", query)
@@ -837,6 +891,74 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
         self.assertIn("r['uuid'] IN $relationship_uuids", query)
         self.assertEqual(params["relationship_uuids"], [payload])
         self.assertNotIn(payload, query)
+
+    def test_list_validity_relationships_name_filter_prefers_stored_name_key(self):
+        client = _client()
+        client.list_validity_relationships(
+            "braina",
+            skip=0,
+            limit=5,
+            subject_names=["  Kestrel   X2\t pump  "],
+        )
+        query, params, _db = client.driver.calls[0]
+        self.assertIn("n['name_key'] IN $subject_names", query)
+        self.assertIn("n['name_key'] IS NULL", query)
+        self.assertEqual(params["subject_names"], ["kestrel x2 pump"])
+        self.assertIn("MATCH (n) WHERE", query)
+
+    def test_backfill_conflict_keys_is_idempotent_and_batched(self):
+        class _BackfillDriver(_Driver):
+            def __init__(self):
+                super().__init__()
+                self._name_batches = 0
+                self._pred_batches = 0
+
+            def execute_query(self, query, parameters_=None, database_=None):
+                self.calls.append((query, dict(parameters_ or {}), database_))
+                if "n['name_key'] IS NULL" in query and "RETURN" in query:
+                    self._name_batches += 1
+                    if self._name_batches == 1:
+                        return _Result(
+                            [_Record({"eid": "n-1", "name": "  Foo  Bar "})]
+                        )
+                    return _Result([])
+                if "r['pred_key'] IS NULL" in query and "RETURN" in query:
+                    self._pred_batches += 1
+                    if self._pred_batches == 1:
+                        return _Result(
+                            [_Record({"eid": "r-1", "rel_type": "HAS-A"})]
+                        )
+                    return _Result([])
+                return _Result([])
+
+        client = Neo4jClient.__new__(Neo4jClient)
+        client.driver = _BackfillDriver()
+        summary = client.backfill_conflict_keys(
+            "braina", batch_size=10, max_batches=5
+        )
+        self.assertEqual(summary["nodes"], 1)
+        self.assertEqual(summary["relationships"], 1)
+        self.assertEqual(summary["batches"], 2)
+        set_calls = [
+            (query, params)
+            for query, params, _db in client.driver.calls
+            if "UNWIND $rows" in query
+        ]
+        self.assertEqual(len(set_calls), 2)
+        node_set = next(
+            params for query, params in set_calls if "MATCH (n)" in query
+        )
+        rel_set = next(
+            params for query, params in set_calls if "MATCH ()-[r]->()" in query
+        )
+        self.assertEqual(node_set["rows"], [{"eid": "n-1", "name_key": "foo bar"}])
+        self.assertEqual(rel_set["rows"], [{"eid": "r-1", "pred_key": "HAS_A"}])
+        self.assertTrue(
+            any("n['name_key'] IS NULL" in query for query, _p, _d in client.driver.calls)
+        )
+        self.assertTrue(
+            any("r['pred_key'] IS NULL" in query for query, _p, _d in client.driver.calls)
+        )
 
     def test_execute_operation_rejects_injected_database_name(self):
         client = _client()
@@ -1169,6 +1291,7 @@ class _TypedDriver(_Driver):
 class Neo4jValidityIndexCacheTests(unittest.TestCase):
     def setUp(self):
         reset_validity_index_cache()
+        reset_conflict_key_index_cache()
         self._clock = 1_000.0
         self._orig_now = neo4j_client._validity_index_now
         neo4j_client._validity_index_now = lambda: self._clock
@@ -1176,6 +1299,7 @@ class Neo4jValidityIndexCacheTests(unittest.TestCase):
     def tearDown(self):
         neo4j_client._validity_index_now = self._orig_now
         reset_validity_index_cache()
+        reset_conflict_key_index_cache()
 
     def _client(self, types=None, records=None, fail_index=False) -> Neo4jClient:
         client = Neo4jClient.__new__(Neo4jClient)
@@ -1190,8 +1314,8 @@ class Neo4jValidityIndexCacheTests(unittest.TestCase):
         client.ensure_database("braina")
         first_lists = _count_calls(client.driver.calls, "relationshipTypes")
         first_indexes = _count_calls(client.driver.calls, "CREATE RANGE INDEX")
-        self.assertEqual(first_lists, 1)
-        self.assertEqual(first_indexes, len(_VALIDITY_REL_INDEX_KEYS))
+        self.assertEqual(first_lists, _TYPE_LISTS_PER_REFRESH)
+        self.assertEqual(first_indexes, _REL_INDEXES_PER_TYPE)
 
         client.ensure_database("braina")
         self.assertEqual(
@@ -1206,10 +1330,13 @@ class Neo4jValidityIndexCacheTests(unittest.TestCase):
         client.ensure_database("braina")
         self._clock += VALIDITY_INDEX_REFRESH_TTL_SECONDS + 1
         client.ensure_database("braina")
-        self.assertEqual(_count_calls(client.driver.calls, "relationshipTypes"), 2)
+        self.assertEqual(
+            _count_calls(client.driver.calls, "relationshipTypes"),
+            2 * _TYPE_LISTS_PER_REFRESH,
+        )
         self.assertEqual(
             _count_calls(client.driver.calls, "CREATE RANGE INDEX"),
-            len(_VALIDITY_REL_INDEX_KEYS),
+            _REL_INDEXES_PER_TYPE,
         )
 
     def test_new_type_write_creates_indexes_without_relisting(self):
@@ -1221,7 +1348,7 @@ class Neo4jValidityIndexCacheTests(unittest.TestCase):
         indexes_after_ensure = _count_calls(
             client.driver.calls, "CREATE RANGE INDEX"
         )
-        self.assertEqual(lists_after_ensure, 1)
+        self.assertEqual(lists_after_ensure, _TYPE_LISTS_PER_REFRESH)
 
         predicate = Predicate(uuid="rel-1", name="KNOWS", description="")
         client.add_relationship(_person("a"), predicate, _person("b", "Bob"), "braina")
@@ -1231,34 +1358,39 @@ class Neo4jValidityIndexCacheTests(unittest.TestCase):
         )
         self.assertEqual(
             _count_calls(client.driver.calls, "CREATE RANGE INDEX"),
-            indexes_after_ensure + len(_VALIDITY_REL_INDEX_KEYS),
+            indexes_after_ensure + _REL_INDEXES_PER_TYPE,
         )
         knows_indexes = [
             query
             for query, _params, _db in client.driver.calls
             if "CREATE RANGE INDEX" in query and "r:`KNOWS`" in query
         ]
-        self.assertEqual(len(knows_indexes), len(_VALIDITY_REL_INDEX_KEYS))
+        self.assertEqual(len(knows_indexes), _REL_INDEXES_PER_TYPE)
+        self.assertTrue(any("pred_key" in query for query in knows_indexes))
+        self.assertTrue(any("r.uuid" in query for query in knows_indexes))
 
     def test_failed_index_create_is_cached_with_backoff_and_logged_once(self):
         client = self._client(types=["REQUIRES"], fail_index=True)
         with patch.object(neo4j_client, "logger") as mock_logger:
             client.ensure_database("braina")
             client.ensure_database("braina")
-            self.assertEqual(_count_calls(client.driver.calls, "relationshipTypes"), 1)
+            self.assertEqual(
+                _count_calls(client.driver.calls, "relationshipTypes"),
+                _TYPE_LISTS_PER_REFRESH,
+            )
             self.assertEqual(
                 _count_calls(client.driver.calls, "CREATE RANGE INDEX"),
-                len(_VALIDITY_REL_INDEX_KEYS),
+                _REL_INDEXES_PER_TYPE,
             )
-            self.assertEqual(mock_logger.warning.call_count, 1)
+            self.assertEqual(mock_logger.warning.call_count, 2)
 
             self._clock += VALIDITY_INDEX_FAIL_BACKOFF_INITIAL_SECONDS + 1
             client.ensure_database("braina")
             self.assertEqual(
                 _count_calls(client.driver.calls, "CREATE RANGE INDEX"),
-                2 * len(_VALIDITY_REL_INDEX_KEYS),
+                2 * _REL_INDEXES_PER_TYPE,
             )
-            self.assertEqual(mock_logger.warning.call_count, 1)
+            self.assertEqual(mock_logger.warning.call_count, 2)
 
     def test_cache_is_process_level_and_per_database(self):
         first = self._client(types=["REQUIRES"])
@@ -1270,17 +1402,20 @@ class Neo4jValidityIndexCacheTests(unittest.TestCase):
 
         other = self._client(types=["KNOWS"])
         other.ensure_database("brainb")
-        self.assertEqual(_count_calls(other.driver.calls, "relationshipTypes"), 1)
+        self.assertEqual(
+            _count_calls(other.driver.calls, "relationshipTypes"),
+            _TYPE_LISTS_PER_REFRESH,
+        )
         self.assertEqual(
             _count_calls(other.driver.calls, "CREATE RANGE INDEX"),
-            len(_VALIDITY_REL_INDEX_KEYS),
+            _REL_INDEXES_PER_TYPE,
         )
         knows_indexes = [
             query
             for query, _params, _db in other.driver.calls
             if "CREATE RANGE INDEX" in query and "r:`KNOWS`" in query
         ]
-        self.assertEqual(len(knows_indexes), len(_VALIDITY_REL_INDEX_KEYS))
+        self.assertEqual(len(knows_indexes), _REL_INDEXES_PER_TYPE)
 
     def test_warm_cache_is_thread_safe_and_does_not_relist(self):
         client = self._client(types=["REQUIRES"])

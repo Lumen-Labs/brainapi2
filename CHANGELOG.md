@@ -7,6 +7,7 @@
 - Per-brain ingest conflict detection (`conflict_detect`: `off` / `scan` / `scan_llm`). Existing and new brains default to `off`. REST: `GET`/`PUT /retrieve/settings`. MCP: `get_brain_settings`, `update_brain_settings`. Only the brain PAT (or system PAT) can change it.
 - Ingest precedence: `CONFLICT_DETECT_FORCE_OFF=true` kills detection for every brain; legacy `CONFLICT_DETECT_ON_INGEST=true` keeps its global-on meaning; otherwise the brain setting is used. Scan caps stay at `CONFLICT_DETECT_MAX_RELATIONSHIPS` (default `10000`).
 - Enabling `scan` or `scan_llm` on a brain with 50,000 or more relationships still succeeds and returns a `warning` that ingest may be slower on large brains (scale tests: ingest p95 ~5s at 50k, ~54s at 200k).
+- Persist write-time `name_key` / `pred_key` (same Python normalization as the scan), RANGE-index them (plus `uuid`), and match stored keys in Neo4j conflict scans instead of Cypher `reduce` over every relationship. Ingest-scoped scans start at the new facts' nodes. Idempotent batched backfill plus a `CASE WHEN` fallback for rows not yet keyed. Defaults unchanged: `CONFLICT_DETECT_ON_INGEST` / `CONFLICT_DETECT_LLM` off, 10k full-scan cap, `scan_cursor` continuation.
 
 ### MCP
 

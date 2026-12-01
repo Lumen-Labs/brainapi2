@@ -3216,6 +3216,12 @@ class ConflictScanCursorTests(unittest.TestCase):
         self.assertEqual(store.rows[by_subject["b"].id].status, "open")
         self.assertEqual(store.rows[by_subject["c"].id].status, "open")
 
+    def test_shared_normalize_is_single_implementation(self):
+        from src.core.saving import normalize as keys
+
+        self.assertIs(normalize_predicate, keys.normalize_predicate)
+        self.assertIs(normalize_value, keys.normalize_value)
+
     def test_cypher_predicate_key_matches_normalize_predicate(self):
         self.assertEqual(cypher_normalize_predicate(None), "")
         self.assertEqual(normalize_predicate(None), "")

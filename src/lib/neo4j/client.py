@@ -53,6 +53,7 @@ from src.lib.cypher_safety import (
     validate_raw_cypher,
 )
 
+from src.core.saving.normalize import normalize_predicate, normalize_value
 from src.utils.logging import log
 from src.utils.serialization.data import always_dict
 
@@ -70,6 +71,12 @@ _VALIDITY_REL_INDEX_KEYS = (
 VALIDITY_INDEX_REFRESH_TTL_SECONDS = 60.0
 VALIDITY_INDEX_FAIL_BACKOFF_INITIAL_SECONDS = 30.0
 VALIDITY_INDEX_FAIL_BACKOFF_MAX_SECONDS = 600.0
+CONFLICT_KEY_INDEX_REFRESH_TTL_SECONDS = 60.0
+CONFLICT_KEY_INDEX_FAIL_BACKOFF_INITIAL_SECONDS = 30.0
+CONFLICT_KEY_INDEX_FAIL_BACKOFF_MAX_SECONDS = 600.0
+CONFLICT_KEY_BACKFILL_BATCH = 500
+_CONFLICT_KEY_NODE_PROPS = ("uuid", "name_key")
+_CONFLICT_KEY_REL_PROPS = ("uuid", "pred_key")
 
 
 _PRED_KEY_KEEP = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
@@ -177,6 +184,35 @@ def cypher_normalize_value(text: str | None) -> str:
     return collapsed.strip()
 
 
+def stored_or_computed_pred_key(rel_alias: str = "r") -> str:
+    """Prefer the write-time ``pred_key``; fall back to the Cypher reduce.
+
+    ``CASE WHEN`` is lazy so a stored key does not still pay the reduce.
+    """
+    return (
+        "CASE WHEN "
+        + rel_alias
+        + "['pred_key'] IS NOT NULL THEN "
+        + rel_alias
+        + "['pred_key'] ELSE "
+        + normalized_rel_type_cypher(rel_alias)
+        + " END"
+    )
+
+
+def name_key_match_clause(node_alias: str = "n") -> str:
+    """Match stored ``name_key``, or the Cypher reduce when the key is missing."""
+    return (
+        "("
+        + node_alias
+        + "['name_key'] IN $subject_names OR ("
+        + node_alias
+        + "['name_key'] IS NULL AND "
+        + normalized_value_cypher(node_alias + "['name']")
+        + " IN $subject_names))"
+    )
+
+
 def _validity_index_now() -> float:
     return time.monotonic()
 
@@ -200,6 +236,40 @@ def reset_validity_index_cache() -> None:
     """Drop process-level validity-index setup state. Tests only."""
     with _validity_index_lock:
         _VALIDITY_INDEX_CACHE.clear()
+
+
+@dataclass
+class _ConflictKeyIndexState:
+    node_indexed: set[str] = field(default_factory=set)
+    rel_indexed: set[str] = field(default_factory=set)
+    node_pending: set[str] = field(default_factory=set)
+    rel_pending: set[str] = field(default_factory=set)
+    node_failed_until: dict[str, float] = field(default_factory=dict)
+    rel_failed_until: dict[str, float] = field(default_factory=dict)
+    node_failed_backoff: dict[str, float] = field(default_factory=dict)
+    rel_failed_backoff: dict[str, float] = field(default_factory=dict)
+    logged_failures: set[str] = field(default_factory=set)
+    last_refresh: float = 0.0
+    stale: bool = True
+    backfill_complete: bool = False
+
+
+_conflict_key_index_lock = threading.Lock()
+_CONFLICT_KEY_INDEX_CACHE: dict[str, _ConflictKeyIndexState] = {}
+
+
+def reset_conflict_key_index_cache() -> None:
+    """Drop process-level conflict-key index/backfill state. Tests only."""
+    with _conflict_key_index_lock:
+        _CONFLICT_KEY_INDEX_CACHE.clear()
+
+
+def _conflict_key_index_state(database: str) -> _ConflictKeyIndexState:
+    state = _CONFLICT_KEY_INDEX_CACHE.get(database)
+    if state is None:
+        state = _ConflictKeyIndexState()
+        _CONFLICT_KEY_INDEX_CACHE[database] = state
+    return state
 
 
 def _validity_index_state(database: str) -> _ValidityIndexState:
@@ -304,7 +374,7 @@ class Neo4jClient(GraphClient):
         """
         database = require_database_name(database)
         if self._verify_database_accessible(database):
-            self._ensure_validity_indexes(database)
+            self._ensure_graph_indexes(database)
             return
 
         try:
@@ -325,7 +395,7 @@ class Neo4jClient(GraphClient):
         max_wait_retries = 30
         while retries < max_wait_retries:
             if self._verify_database_accessible(database):
-                self._ensure_validity_indexes(database)
+                self._ensure_graph_indexes(database)
                 return
             time.sleep(0.2)
             retries += 1
@@ -335,7 +405,7 @@ class Neo4jClient(GraphClient):
                 f"Database '{database}' could not be created or is not accessible. "
                 "If using Neo4j Community Edition, you can only use the default 'neo4j' database."
             )
-        self._ensure_validity_indexes(database)
+        self._ensure_graph_indexes(database)
 
     def _relationship_types(self, database: str) -> list[str] | None:
         try:
@@ -358,6 +428,10 @@ class Neo4jClient(GraphClient):
         database = require_database_name(database)
         with _validity_index_lock:
             _validity_index_state(database).stale = True
+        with _conflict_key_index_lock:
+            state = _conflict_key_index_state(database)
+            state.stale = True
+            state.backfill_complete = False
 
     def _note_written_relationship_type(self, database: str, rel_type: str) -> None:
         database = require_database_name(database)
@@ -497,6 +571,365 @@ class Neo4jClient(GraphClient):
                 continue
             if failure is not None:
                 self._record_validity_index_failure(database, rel_type, failure)
+
+    def _ensure_graph_indexes(self, database: str) -> None:
+        self._ensure_validity_indexes(database)
+        self._ensure_conflict_key_indexes(database)
+        self._backfill_conflict_keys_if_needed(database)
+
+    def _node_labels(self, database: str) -> list[str] | None:
+        try:
+            result = self.driver.execute_query(
+                "CALL db.labels() YIELD label RETURN label",
+                database_=database,
+            )
+        except Exception:
+            return None
+        names: list[str] = []
+        for record in getattr(result, "records", None) or []:
+            getter = getattr(record, "get", None)
+            name = getter("label") if callable(getter) else None
+            if name:
+                names.append(str(name))
+        return names
+
+    def _note_written_node_label(self, database: str, label: str) -> None:
+        database = require_database_name(database)
+        try:
+            name = clean_label(label)
+        except InvalidCypherIdentifier:
+            return
+        now = _validity_index_now()
+        with _conflict_key_index_lock:
+            state = _conflict_key_index_state(database)
+            if name in state.node_indexed:
+                return
+            until = state.node_failed_until.get(name)
+            if until is not None and now < until:
+                return
+            state.node_pending.add(name)
+
+    def _note_written_conflict_rel_type(self, database: str, rel_type: str) -> None:
+        database = require_database_name(database)
+        try:
+            name = clean_label(rel_type)
+        except InvalidCypherIdentifier:
+            return
+        now = _validity_index_now()
+        with _conflict_key_index_lock:
+            state = _conflict_key_index_state(database)
+            if name in state.rel_indexed:
+                return
+            until = state.rel_failed_until.get(name)
+            if until is not None and now < until:
+                return
+            state.rel_pending.add(name)
+
+    def _record_conflict_key_index_failure(
+        self, database: str, kind: str, token: str, error: BaseException
+    ) -> None:
+        now = _validity_index_now()
+        log_key = kind + ":" + token
+        should_log = False
+        with _conflict_key_index_lock:
+            state = _conflict_key_index_state(database)
+            if kind == "node":
+                backoff = state.node_failed_backoff.get(
+                    token, CONFLICT_KEY_INDEX_FAIL_BACKOFF_INITIAL_SECONDS
+                )
+                state.node_failed_until[token] = now + backoff
+                state.node_failed_backoff[token] = min(
+                    backoff * 2, CONFLICT_KEY_INDEX_FAIL_BACKOFF_MAX_SECONDS
+                )
+            else:
+                backoff = state.rel_failed_backoff.get(
+                    token, CONFLICT_KEY_INDEX_FAIL_BACKOFF_INITIAL_SECONDS
+                )
+                state.rel_failed_until[token] = now + backoff
+                state.rel_failed_backoff[token] = min(
+                    backoff * 2, CONFLICT_KEY_INDEX_FAIL_BACKOFF_MAX_SECONDS
+                )
+            if log_key not in state.logged_failures:
+                state.logged_failures.add(log_key)
+                should_log = True
+        if should_log:
+            logger.warning(
+                "conflict-key range index setup failed database=%s kind=%s token=%s error=%s",
+                database,
+                kind,
+                token,
+                error,
+            )
+
+    def _ensure_conflict_key_indexes(
+        self,
+        database: str,
+        *,
+        force: bool = False,
+        pending_only: bool = False,
+    ) -> None:
+        database = require_database_name(database)
+        now = _validity_index_now()
+        with _conflict_key_index_lock:
+            state = _conflict_key_index_state(database)
+            node_pending = set(state.node_pending)
+            rel_pending = set(state.rel_pending)
+            node_retryable = {
+                name
+                for name, until in state.node_failed_until.items()
+                if now >= until
+            }
+            rel_retryable = {
+                name
+                for name, until in state.rel_failed_until.items()
+                if now >= until
+            }
+            refresh_all = (not pending_only) and (
+                force
+                or state.stale
+                or state.last_refresh <= 0.0
+                or (now - state.last_refresh) >= CONFLICT_KEY_INDEX_REFRESH_TTL_SECONDS
+            )
+            if (
+                not refresh_all
+                and not node_pending
+                and not rel_pending
+                and not node_retryable
+                and not rel_retryable
+            ):
+                return
+            if not refresh_all:
+                state.node_pending.clear()
+                state.rel_pending.clear()
+        node_types: set[str] = set(node_pending) | node_retryable
+        rel_types: set[str] = set(rel_pending) | rel_retryable
+        if refresh_all:
+            listed_labels = self._node_labels(database)
+            listed_rels = self._relationship_types(database)
+            with _conflict_key_index_lock:
+                state = _conflict_key_index_state(database)
+                node_pending = set(state.node_pending)
+                rel_pending = set(state.rel_pending)
+                state.node_pending.clear()
+                state.rel_pending.clear()
+                now = _validity_index_now()
+                node_retryable = {
+                    name
+                    for name, until in state.node_failed_until.items()
+                    if now >= until
+                }
+                rel_retryable = {
+                    name
+                    for name, until in state.rel_failed_until.items()
+                    if now >= until
+                }
+                if listed_labels is None or listed_rels is None:
+                    state.stale = True
+                    node_types = node_pending | node_retryable
+                    rel_types = rel_pending | rel_retryable
+                else:
+                    state.last_refresh = now
+                    state.stale = False
+                    node_types = set(listed_labels) | node_pending | node_retryable
+                    rel_types = set(listed_rels) | rel_pending | rel_retryable
+        if node_types:
+            self._create_conflict_key_node_indexes(database, node_types)
+        if rel_types:
+            self._create_conflict_key_rel_indexes(database, rel_types)
+
+    def _create_conflict_key_node_indexes(
+        self, database: str, labels: set[str]
+    ) -> None:
+        now = _validity_index_now()
+        work: list[tuple[str, str]] = []
+        with _conflict_key_index_lock:
+            state = _conflict_key_index_state(database)
+            for label in labels:
+                if not label or label in state.node_indexed:
+                    continue
+                until = state.node_failed_until.get(label)
+                if until is not None and now < until:
+                    continue
+                try:
+                    work.append((label, quote_identifier(clean_label(label), kind="label")))
+                except InvalidCypherIdentifier:
+                    continue
+        for label, quoted in work:
+            stem = clean_label(label)[:80]
+            created = True
+            failure: BaseException | None = None
+            for key in _CONFLICT_KEY_NODE_PROPS:
+                name = quote_identifier("node_" + stem + "_" + key)
+                prop = static_property_key(key)
+                query = (
+                    "CREATE RANGE INDEX "
+                    + name
+                    + " IF NOT EXISTS FOR (n:"
+                    + quoted
+                    + ") ON (n."
+                    + prop
+                    + ")"
+                )
+                try:
+                    self.driver.execute_query(query, database_=database)
+                except Exception as exc:
+                    created = False
+                    failure = exc
+                    continue
+            if created:
+                with _conflict_key_index_lock:
+                    state = _conflict_key_index_state(database)
+                    state.node_indexed.add(label)
+                    state.node_failed_until.pop(label, None)
+                    state.node_failed_backoff.pop(label, None)
+                continue
+            if failure is not None:
+                self._record_conflict_key_index_failure(
+                    database, "node", label, failure
+                )
+
+    def _create_conflict_key_rel_indexes(
+        self, database: str, rel_types: set[str]
+    ) -> None:
+        now = _validity_index_now()
+        work: list[tuple[str, str]] = []
+        with _conflict_key_index_lock:
+            state = _conflict_key_index_state(database)
+            for rel_type in rel_types:
+                if not rel_type or rel_type in state.rel_indexed:
+                    continue
+                until = state.rel_failed_until.get(rel_type)
+                if until is not None and now < until:
+                    continue
+                try:
+                    work.append((rel_type, quote_rel_type(rel_type)))
+                except InvalidCypherIdentifier:
+                    continue
+        for rel_type, quoted_type in work:
+            stem = clean_label(rel_type)[:80]
+            created = True
+            failure: BaseException | None = None
+            for key in _CONFLICT_KEY_REL_PROPS:
+                name = quote_identifier("rel_" + stem + "_" + key)
+                prop = static_property_key(key)
+                query = (
+                    "CREATE RANGE INDEX "
+                    + name
+                    + " IF NOT EXISTS FOR ()-[r:"
+                    + quoted_type
+                    + "]-() ON (r."
+                    + prop
+                    + ")"
+                )
+                try:
+                    self.driver.execute_query(query, database_=database)
+                except Exception as exc:
+                    created = False
+                    failure = exc
+                    continue
+            if created:
+                with _conflict_key_index_lock:
+                    state = _conflict_key_index_state(database)
+                    state.rel_indexed.add(rel_type)
+                    state.rel_failed_until.pop(rel_type, None)
+                    state.rel_failed_backoff.pop(rel_type, None)
+                continue
+            if failure is not None:
+                self._record_conflict_key_index_failure(
+                    database, "rel", rel_type, failure
+                )
+
+    def _backfill_conflict_keys_if_needed(self, database: str) -> None:
+        with _conflict_key_index_lock:
+            if _conflict_key_index_state(database).backfill_complete:
+                return
+        summary = self.backfill_conflict_keys(database, max_batches=1)
+        if summary.get("nodes", 0) == 0 and summary.get("relationships", 0) == 0:
+            with _conflict_key_index_lock:
+                _conflict_key_index_state(database).backfill_complete = True
+
+    def backfill_conflict_keys(
+        self,
+        brain_id: str,
+        *,
+        batch_size: int = CONFLICT_KEY_BACKFILL_BATCH,
+        max_batches: int | None = None,
+    ) -> dict[str, int]:
+        """Fill missing ``name_key`` / ``pred_key``. Idempotent; never overwrites."""
+        database = require_database_name(brain_id)
+        limit = require_int(
+            batch_size, name="batch_size", minimum=1, maximum=10_000
+        )
+        nodes_updated = 0
+        rels_updated = 0
+        batches = 0
+        while max_batches is None or batches < max_batches:
+            node_count = self._backfill_name_key_batch(database, limit)
+            rel_count = self._backfill_pred_key_batch(database, limit)
+            nodes_updated += node_count
+            rels_updated += rel_count
+            batches += 1
+            if node_count == 0 and rel_count == 0:
+                break
+        return {
+            "nodes": nodes_updated,
+            "relationships": rels_updated,
+            "batches": batches,
+        }
+
+    def _backfill_name_key_batch(self, database: str, limit: int) -> int:
+        result = self.driver.execute_query(
+            "MATCH (n) WHERE n['name_key'] IS NULL\n"
+            "RETURN elementId(n) AS eid, n['name'] AS name\n"
+            "LIMIT $limit",
+            parameters_={"limit": limit},
+            database_=database,
+        )
+        rows = []
+        for record in getattr(result, "records", None) or []:
+            getter = getattr(record, "get", None)
+            eid = getter("eid") if callable(getter) else None
+            if not eid:
+                continue
+            name = getter("name") if callable(getter) else None
+            rows.append({"eid": eid, "name_key": normalize_value(name)})
+        if not rows:
+            return 0
+        self.driver.execute_query(
+            "UNWIND $rows AS row\n"
+            "MATCH (n) WHERE elementId(n) = row.eid\n"
+            "SET n['name_key'] = row.name_key",
+            parameters_={"rows": rows},
+            database_=database,
+        )
+        return len(rows)
+
+    def _backfill_pred_key_batch(self, database: str, limit: int) -> int:
+        result = self.driver.execute_query(
+            "MATCH ()-[r]->() WHERE r['pred_key'] IS NULL\n"
+            "RETURN elementId(r) AS eid, type(r) AS rel_type\n"
+            "LIMIT $limit",
+            parameters_={"limit": limit},
+            database_=database,
+        )
+        rows = []
+        for record in getattr(result, "records", None) or []:
+            getter = getattr(record, "get", None)
+            eid = getter("eid") if callable(getter) else None
+            if not eid:
+                continue
+            rel_type = getter("rel_type") if callable(getter) else None
+            rows.append({"eid": eid, "pred_key": normalize_predicate(rel_type)})
+        if not rows:
+            return 0
+        self.driver.execute_query(
+            "UNWIND $rows AS row\n"
+            "MATCH ()-[r]->() WHERE elementId(r) = row.eid\n"
+            "SET r['pred_key'] = row.pred_key",
+            parameters_={"rows": rows},
+            database_=database,
+        )
+        return len(rows)
 
     def clear_brain_data(self, brain_id: str) -> None:
         if not self._verify_database_accessible(brain_id):
@@ -888,15 +1321,17 @@ class Neo4jClient(GraphClient):
                 **original_type_properties(node.labels),
                 "metadata": merged_metadata or None,
                 "name": node.name,
+                "name_key": normalize_value(node.name),
             }
 
             identification_keys: set[str] = set()
             if identification_params:
                 for key, value in identification_params.items():
                     normalized_key = self._clean_property_key(key)
-                    if normalized_key not in {"uuid", "name"}:
+                    if normalized_key not in {"uuid", "name", "name_key"}:
                         all_properties[normalized_key] = value
                         identification_keys.add(normalized_key)
+            all_properties["name_key"] = normalize_value(node.name)
 
             attributes = [
                 "description",
@@ -968,6 +1403,8 @@ class Neo4jClient(GraphClient):
                     cypher_query, brain_id, params, retry=True, ensure=False
                 )
                 results.append(result)
+                for label in clean_label_names:
+                    self._note_written_node_label(brain_id, label)
             except Exception as e:
                 print(f"Error adding node: {e} - {cypher_query}")
                 raise
@@ -986,6 +1423,8 @@ class Neo4jClient(GraphClient):
                 )
             )
 
+        if added_nodes:
+            self._ensure_conflict_key_indexes(brain_id, pending_only=True)
         if not added_nodes and last_invalid is not None:
             raise last_invalid
         return added_nodes
@@ -1038,6 +1477,7 @@ class Neo4jClient(GraphClient):
                 )
         extra_props.update(self._relationship_property_primitives(predicate.properties))
         extra_props.pop("uuid", None)
+        extra_props.pop("pred_key", None)
         from src.core.verification.facts import VERIFICATION_PROPERTY_FIELDS
 
         for key in VERIFICATION_PROPERTY_FIELDS:
@@ -1051,6 +1491,7 @@ class Neo4jClient(GraphClient):
             "description": predicate.description,
             "v_id": (predicate.properties or {}).get("v_id"),
             "flow_key": predicate.flow_key,
+            "pred_key": normalize_predicate(predicate.name),
             "extra_props": extra_props,
         }
         extra_set = "SET r += $extra_props" if extra_props else ""
@@ -1060,7 +1501,8 @@ class Neo4jClient(GraphClient):
             "MERGE (a)-[r:" + rel_type + " {uuid: $predicate_uuid}]->(b)\n"
             "SET r['description'] = $description,\n"
             "    r['v_id'] = $v_id,\n"
-            "    r['flow_key'] = $flow_key\n"
+            "    r['flow_key'] = $flow_key,\n"
+            "    r['pred_key'] = $pred_key\n"
             + extra_set
             + "\nRETURN a, b, r"
         )
@@ -1069,7 +1511,9 @@ class Neo4jClient(GraphClient):
         if not getattr(result, "records", None):
             raise ValueError("Relationship endpoints were not found")
         self._note_written_relationship_type(brain_id, predicate.name)
+        self._note_written_conflict_rel_type(brain_id, predicate.name)
         self._ensure_validity_indexes(brain_id, pending_only=True)
+        self._ensure_conflict_key_indexes(brain_id, pending_only=True)
         return "ok"
 
     def search_graph(self, nodes: list[Node], brain_id: str) -> list[Node]:
@@ -1721,6 +2165,56 @@ class Neo4jClient(GraphClient):
             )
         return SearchRelationshipsResult(results=triples, total=total)
 
+    def _conflict_scan_match_blocks(
+        self,
+        *,
+        node_preds: list[str],
+        object_pred: str,
+        rel_filters: list[str],
+        cursor_uuid_pred: str,
+    ) -> tuple[str, str]:
+        rel_where_parts = list(rel_filters)
+        if cursor_uuid_pred:
+            rel_where_parts.append(cursor_uuid_pred)
+        rel_where = (
+            (" WHERE " + " AND ".join(rel_where_parts)) if rel_where_parts else ""
+        )
+        count_rel_where = (
+            (" WHERE " + " AND ".join(rel_filters)) if rel_filters else ""
+        )
+        if not node_preds and not object_pred:
+            match_block = "MATCH (n)-[r]->(m)" + rel_where + "\n"
+            count_block = "MATCH (n)-[r]->(m)" + count_rel_where + "\n"
+            return match_block, count_block
+
+        def _expand(rel_clause: str, start: str) -> str:
+            return start + "\nMATCH (n)-[r]->(m)" + rel_clause
+
+        list_branches: list[str] = []
+        count_branches: list[str] = []
+        if node_preds:
+            node_where = "MATCH (n) WHERE " + " OR ".join(node_preds)
+            if cursor_uuid_pred:
+                node_where += " AND " + cursor_uuid_pred
+            list_branches.append(_expand(rel_where, node_where))
+            count_branches.append(
+                _expand(count_rel_where, "MATCH (n) WHERE " + " OR ".join(node_preds))
+            )
+        if object_pred:
+            object_where = "MATCH (m) WHERE " + object_pred
+            list_branches.append(_expand(rel_where, object_where))
+            count_branches.append(_expand(count_rel_where, object_where))
+
+        def _join(branches: list[str]) -> str:
+            if len(branches) == 1:
+                return branches[0] + "\n"
+            inner = "\nUNION\n".join(
+                branch + "\nRETURN n, r, m" for branch in branches
+            )
+            return "CALL {\n" + inner + "\n}\n"
+
+        return _join(list_branches), _join(count_branches)
+
     def list_validity_relationships(
         self,
         brain_id: str,
@@ -1740,22 +2234,20 @@ class Neo4jClient(GraphClient):
             "skip": require_int(skip, name="skip", minimum=0, maximum=10_000_000),
             "limit": require_limit(limit),
         }
-        filters: list[str] = []
+        rel_filters: list[str] = []
         if since and until:
-            filters.append(relationship_changed_in_window_clause("r"))
+            rel_filters.append(relationship_changed_in_window_clause("r"))
             params["since"] = since
             params["until"] = until
-        endpoint_clauses: list[str] = []
+        if relationship_uuids:
+            params["relationship_uuids"] = list(relationship_uuids)
+            rel_filters.append("r['uuid'] IN $relationship_uuids")
+        node_preds: list[str] = []
         if subject_uuids:
             params["subject_uuids"] = list(subject_uuids)
-            endpoint_clauses.append("n['uuid'] IN $subject_uuids")
-        if object_uuids:
-            params["object_uuids"] = list(object_uuids)
-            endpoint_clauses.append("m['uuid'] IN $object_uuids")
+            node_preds.append("n['uuid'] IN $subject_uuids")
+        names: list[str] = []
         if subject_names:
-            from src.core.saving.conflicts import normalize_value
-
-            names: list[str] = []
             for name in subject_names:
                 normalized = normalize_value(name)
                 if normalized:
@@ -1763,26 +2255,17 @@ class Neo4jClient(GraphClient):
             if names:
                 params["subject_names"] = names
                 params["name_whitespace"] = VALUE_WHITESPACE_CHARS
-                endpoint_clauses.append(
-                    normalized_value_cypher("n['name']") + " IN $subject_names"
-                )
-        if endpoint_clauses:
-            if len(endpoint_clauses) == 1:
-                filters.append(endpoint_clauses[0])
-            else:
-                filters.append("(" + " OR ".join(endpoint_clauses) + ")")
-        if relationship_uuids:
-            params["relationship_uuids"] = list(relationship_uuids)
-            filters.append("r['uuid'] IN $relationship_uuids")
-        count_filters = list(filters)
-        pred_key = normalized_rel_type_cypher("r")
+                node_preds.append(name_key_match_clause("n"))
+        object_pred = ""
+        if object_uuids:
+            params["object_uuids"] = list(object_uuids)
+            object_pred = "m['uuid'] IN $object_uuids"
         cursor_filters: list[str] = []
+        cursor_uuid_pred = ""
         if after_subject_uuid or after_predicate or after_relationship_uuid:
-            from src.core.saving.conflicts import normalize_predicate
-
             params["after_subject_uuid"] = after_subject_uuid or ""
             params["after_predicate"] = normalize_predicate(after_predicate or "")
-            filters.append("n['uuid'] >= $after_subject_uuid")
+            cursor_uuid_pred = "n['uuid'] >= $after_subject_uuid"
             if after_relationship_uuid:
                 params["after_relationship_uuid"] = after_relationship_uuid
                 cursor_filters.append(
@@ -1796,16 +2279,18 @@ class Neo4jClient(GraphClient):
                     "(n['uuid'] > $after_subject_uuid OR "
                     "(n['uuid'] = $after_subject_uuid AND pred_key > $after_predicate))"
                 )
-        where_str = ("WHERE " + " AND ".join(filters) + "\n") if filters else ""
+        match_block, count_block = self._conflict_scan_match_blocks(
+            node_preds=node_preds,
+            object_pred=object_pred,
+            rel_filters=rel_filters,
+            cursor_uuid_pred=cursor_uuid_pred,
+        )
+        pred_key = stored_or_computed_pred_key("r")
         cursor_where = (
             ("WHERE " + " AND ".join(cursor_filters) + "\n") if cursor_filters else ""
         )
-        count_where = (
-            ("WHERE " + " AND ".join(count_filters) + "\n") if count_filters else ""
-        )
         cypher_query = (
-            "MATCH (n)-[r]->(m)\n"
-            + where_str
+            match_block
             + "WITH n, r, m, "
             + pred_key
             + " AS pred_key\n"
@@ -1819,9 +2304,7 @@ class Neo4jClient(GraphClient):
             "ORDER BY n['uuid'], pred_key, r['uuid'], elementId(r)\n"
             "SKIP $skip LIMIT $limit"
         )
-        count_query = (
-            "MATCH (n)-[r]->(m)\n" + count_where + "RETURN count(r) AS total"
-        )
+        count_query = count_block + "RETURN count(r) AS total"
         count_params = {
             key: value
             for key, value in params.items()
@@ -2040,18 +2523,30 @@ class Neo4jClient(GraphClient):
 
         params: dict[str, Any] = {"uuid": uuid}
         set_parts = []
+        name_value = None
         for idx, (property_name, value) in enumerate(new_properties.items()):
             key_name = "set_key_" + str(idx)
             value_name = "set_val_" + str(idx)
-            params[key_name] = self._clean_property_key(property_name)
+            cleaned_key = self._clean_property_key(property_name)
+            params[key_name] = cleaned_key
             params[value_name] = self._bind_property_value(value)
             set_parts.append("t[$" + key_name + "] = $" + value_name)
+            if updating == "node" and cleaned_key == "name":
+                name_value = value
+        if name_value is not None:
+            params["name_key"] = normalize_value(
+                name_value if isinstance(name_value, str) else str(name_value or "")
+            )
+            set_parts.append("t['name_key'] = $name_key")
 
         remove_parts = []
         for idx, property_name in enumerate(properties_to_remove):
             key_name = "rm_key_" + str(idx)
-            params[key_name] = self._clean_property_key(property_name)
+            cleaned_key = self._clean_property_key(property_name)
+            params[key_name] = cleaned_key
             remove_parts.append("t[$" + key_name + "] = null")
+            if updating == "node" and cleaned_key == "name":
+                remove_parts.append("t['name_key'] = null")
 
         properties_set_op = ("SET " + ", ".join(set_parts)) if set_parts else ""
         properties_remove_op = ("SET " + ", ".join(remove_parts)) if remove_parts else ""
@@ -2192,7 +2687,9 @@ class Neo4jClient(GraphClient):
 
         if new_name:
             params["new_name"] = new_name
+            params["name_key"] = normalize_value(new_name)
             operations.append("n['name'] = $new_name")
+            operations.append("n['name_key'] = $name_key")
 
         if new_description:
             params["new_description"] = new_description
@@ -2214,9 +2711,15 @@ class Neo4jClient(GraphClient):
         for idx, (property_key, new_value) in enumerate(property_items):
             key_name = "prop_key_" + str(idx)
             value_name = "prop_val_" + str(idx)
-            params[key_name] = self._clean_property_key(property_key)
+            cleaned_key = self._clean_property_key(property_key)
+            params[key_name] = cleaned_key
             params[value_name] = self._bind_property_value(new_value)
             operations.append("n[$" + key_name + "] = $" + value_name)
+            if cleaned_key == "name" and "name_key" not in params:
+                params["name_key"] = normalize_value(
+                    new_value if isinstance(new_value, str) else str(new_value or "")
+                )
+                operations.append("n['name_key'] = $name_key")
 
         set_clause = ("SET " + ", ".join(operations)) if operations else ""
 
@@ -3135,7 +3638,8 @@ class Neo4jClient(GraphClient):
                 }]->(b)
                 SET r.shared_entity_name = $shared_entity_name,
                     r.weight = $weight,
-                    r.uuid = $bridge_uuid
+                    r.uuid = $bridge_uuid,
+                    r.pred_key = $pred_key
                 """,
                 parameters_={
                     "event_a": bridge.event_a,
@@ -3147,12 +3651,15 @@ class Neo4jClient(GraphClient):
                         f"hub-bridge:{bridge.event_a}:{bridge.event_b}:"
                         f"{bridge.shared_entity}"
                     ),
+                    "pred_key": normalize_predicate("HUB_BRIDGE"),
                 },
                 database_=brain_id,
             )
         if bridges:
             self._note_written_relationship_type(brain_id, "HUB_BRIDGE")
+            self._note_written_conflict_rel_type(brain_id, "HUB_BRIDGE")
             self._ensure_validity_indexes(brain_id, pending_only=True)
+            self._ensure_conflict_key_indexes(brain_id, pending_only=True)
         return len(bridges)
 
     def refresh_hub_bridges_for_entities(
@@ -3213,7 +3720,8 @@ class Neo4jClient(GraphClient):
                 }]->(b)
                 SET r.shared_entity_name = $shared_entity_name,
                     r.weight = $weight,
-                    r.uuid = $bridge_uuid
+                    r.uuid = $bridge_uuid,
+                    r.pred_key = $pred_key
                 """,
                 parameters_={
                     "event_a": bridge.event_a,
@@ -3225,12 +3733,15 @@ class Neo4jClient(GraphClient):
                         f"hub-bridge:{bridge.event_a}:{bridge.event_b}:"
                         f"{bridge.shared_entity}"
                     ),
+                    "pred_key": normalize_predicate("HUB_BRIDGE"),
                 },
                 database_=brain_id,
             )
         if bridges:
             self._note_written_relationship_type(brain_id, "HUB_BRIDGE")
+            self._note_written_conflict_rel_type(brain_id, "HUB_BRIDGE")
             self._ensure_validity_indexes(brain_id, pending_only=True)
+            self._ensure_conflict_key_indexes(brain_id, pending_only=True)
         return len(bridges)
 
     def get_hub_bridges(
