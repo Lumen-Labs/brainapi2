@@ -17,7 +17,12 @@ Ingest-time detection precedence (first match wins):
    ``off``, so existing brains and new brains stay unchanged after deploy.
 
 On-demand ``POST /retrieve/conflicts/scan`` is unchanged: the caller passes
-``use_llm``. Scan caps (``CONFLICT_DETECT_MAX_RELATIONSHIPS``) still apply.
+``use_llm``. Scan caps (``CONFLICT_DETECT_MAX_RELATIONSHIPS``, default
+``10000``) still apply.
+
+Enabling ``scan`` or ``scan_llm`` on a brain with 50,000 or more
+relationships does not block; the settings response includes ``warning``.
+Ingest name matching gets expensive from about 50k relationships.
 """
 
 from __future__ import annotations
@@ -38,6 +43,7 @@ from src.constants.conflicts import (
     ConflictSide,
     ConflictSource,
     FactConflict,
+    conflict_detect_large_brain_warning,
     conflict_from_document,
     conflict_to_document,
     normalize_conflict_detect_mode,
@@ -294,6 +300,49 @@ def effective_conflict_detect_mode(brain_id: str | None = None) -> str:
     if not brain_id:
         return "off"
     return brain_conflict_detect_setting(brain_id)
+
+
+def count_brain_relationships(brain_id: str, graph: Any | None = None) -> int | None:
+    """Best-effort relationship count. Failures return ``None`` (no warning)."""
+    try:
+        client = graph
+        if client is None:
+            from src.services.kg_agent.main import graph_adapter
+
+            client = graph_adapter
+        counter = getattr(client, "count_relationships", None)
+        if callable(counter):
+            return int(counter(brain_id))
+        search = getattr(client, "search_relationships", None)
+        if not callable(search):
+            return None
+        result = search(brain_id, 1, 0)
+        total = getattr(result, "total", None)
+        if total is None and isinstance(result, dict):
+            total = result.get("total")
+        if total is None:
+            return None
+        return int(total)
+    except Exception:
+        logger.debug(
+            "relationship count unavailable for brain %s",
+            brain_id,
+            exc_info=True,
+        )
+        return None
+
+
+def ingest_conflict_detect_warning(
+    brain_id: str,
+    mode: str,
+    graph: Any | None = None,
+) -> str | None:
+    """Warning when enabling ingest detection on a large brain. Never blocks."""
+    if normalize_conflict_detect_mode(mode) not in {"scan", "scan_llm"}:
+        return None
+    return conflict_detect_large_brain_warning(
+        mode, count_brain_relationships(brain_id, graph)
+    )
 
 
 def conflict_detect_llm_max_pairs() -> int:

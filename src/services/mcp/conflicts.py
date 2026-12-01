@@ -8,6 +8,7 @@ from src.core.saving.conflicts import (
     VerificationPermissionDenied,
     dismiss_conflict,
     get_conflict,
+    ingest_conflict_detect_warning,
     list_conflicts,
     reopen_conflict,
     resolve_conflict_authorized,
@@ -294,9 +295,14 @@ def update_brain_settings_tool(
         return f"Error: {exc}"
     from src.constants.conflicts import normalize_conflict_detect_mode
 
-    return {
+    mode_out = normalize_conflict_detect_mode(
+        getattr(brain, "conflict_detect", mode)
+    )
+    payload: dict[str, Any] = {
         "brain_id": str(brain_id).strip(),
-        "conflict_detect": normalize_conflict_detect_mode(
-            getattr(brain, "conflict_detect", mode)
-        ),
+        "conflict_detect": mode_out,
     }
+    warning = ingest_conflict_detect_warning(str(brain_id).strip(), mode_out)
+    if warning:
+        payload["warning"] = warning
+    return payload

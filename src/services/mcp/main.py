@@ -1211,7 +1211,9 @@ def _update_brain_settings_sync(brain_id: str, conflict_detect: str) -> Any:
 async def update_brain_settings(brain_id: str, conflict_detect: str) -> Any:
     """
     Update this brain's ingest conflict detection. conflict_detect must be
-    off, scan, or scan_llm. Requires the brain's access token.
+    off, scan, or scan_llm. Requires the brain's access token. Enabling
+    scan or scan_llm on a brain with 50,000 or more relationships returns
+    a warning field; it does not block.
     """
     return await asyncio.to_thread(
         _update_brain_settings_sync, brain_id, conflict_detect

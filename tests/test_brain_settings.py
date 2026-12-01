@@ -4,8 +4,13 @@ from unittest.mock import patch
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from src.constants.conflicts import parse_conflict_detect_mode
+from src.constants.conflicts import (
+    CONFLICT_DETECT_LARGE_BRAIN_WARNING,
+    conflict_detect_large_brain_warning,
+    parse_conflict_detect_mode,
+)
 from src.constants.data import Brain
+from src.core.saving.conflicts import ingest_conflict_detect_warning
 from src.services.api.errors import install_error_handlers
 from src.services.api.middlewares.auth import BrainPATMiddleware
 from src.services.api.routes.retrieve import retrieve_router
@@ -27,6 +32,16 @@ class FakeBrainStore:
         updated = brain.model_copy(update={"conflict_detect": mode})
         self.brains[name_key] = updated
         return updated
+
+
+class FakeGraph:
+    def __init__(self, total: int):
+        self.total = total
+        self.calls = 0
+
+    def search_relationships(self, brain_id, limit=10, skip=0):
+        self.calls += 1
+        return type("Result", (), {"total": self.total, "results": []})()
 
 
 def test_brain_conflict_detect_defaults_off():
@@ -53,7 +68,9 @@ def test_get_and_put_settings():
         return await call_next(request)
 
     app.include_router(retrieve_router)
-    with patch("src.services.api.controllers.settings.data_adapter", store):
+    with patch("src.services.api.controllers.settings.data_adapter", store), patch(
+        "src.core.saving.conflicts.count_brain_relationships", return_value=0
+    ):
         client = TestClient(app)
         listed = client.get("/retrieve/settings")
         assert listed.status_code == 200, listed.text
@@ -77,6 +94,7 @@ def test_get_and_put_settings():
         off = client.put("/retrieve/settings", json={"conflict_detect": "off"})
         assert off.status_code == 200
         assert off.json()["conflict_detect"] == "off"
+        assert "warning" not in off.json()
 
 
 def test_put_settings_rejects_invalid_mode():
@@ -122,6 +140,8 @@ def test_settings_require_brain_pat():
         "src.services.api.middlewares.auth.data_adapter", store
     ), patch(
         "src.services.api.controllers.settings.data_adapter", store
+    ), patch(
+        "src.core.saving.conflicts.count_brain_relationships", return_value=0
     ):
         client = TestClient(app)
         missing = client.get("/retrieve/settings")
@@ -167,9 +187,12 @@ def test_mcp_settings_read_and_update():
     store = FakeBrainStore([Brain(name_key="demo", pat="secret")])
     listed = read_brain_settings(store, "demo", authorized=True)
     assert listed == {"brain_id": "demo", "conflict_detect": "off"}
-    updated = update_brain_settings_tool(
-        store, "demo", authorized=True, conflict_detect="scan"
-    )
+    with patch(
+        "src.core.saving.conflicts.count_brain_relationships", return_value=0
+    ):
+        updated = update_brain_settings_tool(
+            store, "demo", authorized=True, conflict_detect="scan"
+        )
     assert updated == {"brain_id": "demo", "conflict_detect": "scan"}
     invalid = update_brain_settings_tool(
         store, "demo", authorized=True, conflict_detect="always"
@@ -180,3 +203,100 @@ def test_mcp_settings_read_and_update():
         store, "missing", authorized=True, conflict_detect="scan"
     )
     assert missing == "Error: brain not found"
+
+
+def test_large_brain_warning_threshold():
+    assert conflict_detect_large_brain_warning("off", 200_000) is None
+    assert conflict_detect_large_brain_warning("scan", 49_999) is None
+    assert conflict_detect_large_brain_warning("scan", 50_000) == (
+        CONFLICT_DETECT_LARGE_BRAIN_WARNING
+    )
+    assert conflict_detect_large_brain_warning("scan_llm", 200_000) == (
+        CONFLICT_DETECT_LARGE_BRAIN_WARNING
+    )
+    assert conflict_detect_large_brain_warning("scan", None) is None
+
+
+def test_ingest_warning_uses_graph_count():
+    graph = FakeGraph(50_000)
+    warning = ingest_conflict_detect_warning("demo", "scan", graph=graph)
+    assert warning == CONFLICT_DETECT_LARGE_BRAIN_WARNING
+    assert graph.calls == 1
+    small = FakeGraph(10_000)
+    assert ingest_conflict_detect_warning("demo", "scan", graph=small) is None
+    assert ingest_conflict_detect_warning("demo", "off", graph=graph) is None
+
+
+def test_ingest_warning_skips_when_count_fails():
+    class Boom:
+        def search_relationships(self, *args, **kwargs):
+            raise RuntimeError("graph down")
+
+    assert ingest_conflict_detect_warning("demo", "scan", graph=Boom()) is None
+
+
+def test_put_settings_warns_when_brain_is_large():
+    store = FakeBrainStore([Brain(name_key="demo", pat="secret")])
+    app = FastAPI()
+    install_error_handlers(app)
+
+    @app.middleware("http")
+    async def inject_brain(request: Request, call_next):
+        request.state.brain_id = "demo"
+        request.state.principal = "brainpat:demo"
+        request.state.scopes = ["brainapi"]
+        return await call_next(request)
+
+    app.include_router(retrieve_router)
+    with patch("src.services.api.controllers.settings.data_adapter", store), patch(
+        "src.core.saving.conflicts.count_brain_relationships", return_value=50_000
+    ):
+        client = TestClient(app)
+        updated = client.put(
+            "/retrieve/settings", json={"conflict_detect": "scan"}
+        )
+        assert updated.status_code == 200, updated.text
+        body = updated.json()
+        assert body["conflict_detect"] == "scan"
+        assert body["warning"] == CONFLICT_DETECT_LARGE_BRAIN_WARNING
+        assert store.get_brain("demo").conflict_detect == "scan"
+
+        off = client.put("/retrieve/settings", json={"conflict_detect": "off"})
+        assert off.status_code == 200
+        assert "warning" not in off.json()
+
+
+def test_put_settings_no_warning_below_threshold():
+    store = FakeBrainStore([Brain(name_key="demo", pat="secret")])
+    app = FastAPI()
+    install_error_handlers(app)
+
+    @app.middleware("http")
+    async def inject_brain(request: Request, call_next):
+        request.state.brain_id = "demo"
+        return await call_next(request)
+
+    app.include_router(retrieve_router)
+    with patch("src.services.api.controllers.settings.data_adapter", store), patch(
+        "src.core.saving.conflicts.count_brain_relationships", return_value=49_999
+    ):
+        client = TestClient(app)
+        updated = client.put(
+            "/retrieve/settings", json={"conflict_detect": "scan_llm"}
+        )
+    assert updated.status_code == 200
+    assert "warning" not in updated.json()
+    assert store.get_brain("demo").conflict_detect == "scan_llm"
+
+
+def test_mcp_update_warns_when_brain_is_large():
+    store = FakeBrainStore([Brain(name_key="demo", pat="secret")])
+    with patch(
+        "src.core.saving.conflicts.count_brain_relationships", return_value=200_000
+    ):
+        updated = update_brain_settings_tool(
+            store, "demo", authorized=True, conflict_detect="scan_llm"
+        )
+    assert updated["conflict_detect"] == "scan_llm"
+    assert updated["warning"] == CONFLICT_DETECT_LARGE_BRAIN_WARNING
+    assert store.get_brain("demo").conflict_detect == "scan_llm"

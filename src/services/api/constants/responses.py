@@ -180,6 +180,7 @@ class BrainSettingsResponse(BaseModel):
     message: str
     brain_id: str
     conflict_detect: Literal["off", "scan", "scan_llm"]
+    warning: Optional[str] = None
 
 
 class ConflictReportResponse(BaseModel):

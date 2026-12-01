@@ -21,6 +21,14 @@ from src.core.saving.validity import format_instant, utc_now
 ConflictStatus = Literal["open", "resolved", "dismissed"]
 ConflictDetectMode = Literal["off", "scan", "scan_llm"]
 CONFLICT_DETECT_MODES: tuple[ConflictDetectMode, ...] = ("off", "scan", "scan_llm")
+CONFLICT_DETECT_LARGE_BRAIN_RELATIONSHIPS = 50_000
+CONFLICT_DETECT_LARGE_BRAIN_WARNING = (
+    "This brain has 50,000 or more relationships. Enabling ingest conflict "
+    "detection may slow ingest on large brains (measured p95 about 5 seconds "
+    "at 50k relationships and about 54 seconds at 200k). The setting was "
+    "saved. On-demand scans still honor CONFLICT_DETECT_MAX_RELATIONSHIPS "
+    "(default 10000)."
+)
 DisagreementType = Literal[
     "value_mismatch",
     "numeric_mismatch",
@@ -125,3 +133,20 @@ def parse_conflict_detect_mode(value: Any) -> ConflictDetectMode:
         if mode in CONFLICT_DETECT_MODES:
             return mode  # type: ignore[return-value]
     raise ValueError("conflict_detect must be off, scan, or scan_llm")
+
+
+def conflict_detect_large_brain_warning(
+    mode: Any, relationship_count: int | None
+) -> str | None:
+    """Warn when turning ingest detection on for a brain at or above 50k rels."""
+    if normalize_conflict_detect_mode(mode) not in {"scan", "scan_llm"}:
+        return None
+    if relationship_count is None:
+        return None
+    try:
+        count = int(relationship_count)
+    except (TypeError, ValueError):
+        return None
+    if count < CONFLICT_DETECT_LARGE_BRAIN_RELATIONSHIPS:
+        return None
+    return CONFLICT_DETECT_LARGE_BRAIN_WARNING
