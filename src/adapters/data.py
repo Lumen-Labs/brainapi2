@@ -181,6 +181,14 @@ class DataAdapter:
         """
         return self.data.get_brains_list()
 
+    def update_brain_settings(
+        self, name_key: str, *, conflict_detect: str
+    ) -> Brain:
+        updater = getattr(self.data, "update_brain_settings", None)
+        if not callable(updater):
+            raise NotImplementedError("update_brain_settings method not implemented")
+        return updater(name_key, conflict_detect=conflict_detect)
+
     def ping(self) -> None:
         ping = getattr(self.data, "ping", None)
         if not callable(ping):

@@ -237,3 +237,66 @@ def conflict_report_tool(
         limit=bounded,
         fmt=fmt,
     )
+
+
+def read_brain_settings(
+    adapter: Any,
+    brain_id: str,
+    *,
+    authorized: bool,
+) -> dict[str, Any] | str:
+    if not authorized:
+        return "Unauthorized"
+    if not str(brain_id or "").strip():
+        return "Error: brain_id is required"
+    try:
+        brain = adapter.get_brain(str(brain_id).strip())
+    except Exception as exc:
+        return f"Error: {exc}"
+    if brain is None:
+        return "Error: brain not found"
+    from src.constants.conflicts import normalize_conflict_detect_mode
+
+    return {
+        "brain_id": str(brain_id).strip(),
+        "conflict_detect": normalize_conflict_detect_mode(
+            getattr(brain, "conflict_detect", "off")
+        ),
+    }
+
+
+def update_brain_settings_tool(
+    adapter: Any,
+    brain_id: str,
+    *,
+    authorized: bool,
+    conflict_detect: str,
+) -> dict[str, Any] | str:
+    if not authorized:
+        return "Unauthorized"
+    if not str(brain_id or "").strip():
+        return "Error: brain_id is required"
+    from src.constants.conflicts import parse_conflict_detect_mode
+
+    try:
+        mode = parse_conflict_detect_mode(conflict_detect)
+    except ValueError as exc:
+        return f"Error: {exc}"
+    try:
+        brain = adapter.update_brain_settings(
+            str(brain_id).strip(), conflict_detect=mode
+        )
+    except KeyError:
+        return "Error: brain not found"
+    except ValueError as exc:
+        return f"Error: {exc}"
+    except Exception as exc:
+        return f"Error: {exc}"
+    from src.constants.conflicts import normalize_conflict_detect_mode
+
+    return {
+        "brain_id": str(brain_id).strip(),
+        "conflict_detect": normalize_conflict_detect_mode(
+            getattr(brain, "conflict_detect", mode)
+        ),
+    }

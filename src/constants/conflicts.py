@@ -19,6 +19,8 @@ from pydantic import BaseModel, Field
 from src.core.saving.validity import format_instant, utc_now
 
 ConflictStatus = Literal["open", "resolved", "dismissed"]
+ConflictDetectMode = Literal["off", "scan", "scan_llm"]
+CONFLICT_DETECT_MODES: tuple[ConflictDetectMode, ...] = ("off", "scan", "scan_llm")
 DisagreementType = Literal[
     "value_mismatch",
     "numeric_mismatch",
@@ -105,3 +107,21 @@ def conflict_from_document(document: dict[str, Any] | None) -> FactConflict | No
     payload = dict(document)
     payload.pop("_id", None)
     return FactConflict.model_validate(payload)
+
+
+def normalize_conflict_detect_mode(value: Any, *, default: str = "off") -> str:
+    """Coerce stored/legacy values. Unknown or missing values become ``default``."""
+    if isinstance(value, str):
+        mode = value.strip().lower()
+        if mode in CONFLICT_DETECT_MODES:
+            return mode
+    return default if default in CONFLICT_DETECT_MODES else "off"
+
+
+def parse_conflict_detect_mode(value: Any) -> ConflictDetectMode:
+    """Strict parse for user input. Raises ValueError when the value is invalid."""
+    if isinstance(value, str):
+        mode = value.strip().lower()
+        if mode in CONFLICT_DETECT_MODES:
+            return mode  # type: ignore[return-value]
+    raise ValueError("conflict_detect must be off, scan, or scan_llm")

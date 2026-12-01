@@ -59,10 +59,12 @@ from src.services.mcp.utils import guard_brainpat
 from src.services.mcp.conflicts import (
     conflict_report_tool,
     dismiss_conflict_tool,
+    read_brain_settings,
     read_conflict,
     read_conflicts,
     reopen_conflict_tool,
     resolve_conflict_tool,
+    update_brain_settings_tool,
 )
 from src.services.mcp.versions import (
     invalidated_hops,
@@ -1170,4 +1172,47 @@ async def conflict_report(
         until,
         format,
         limit,
+    )
+
+
+def _get_brain_settings_sync(brain_id: str) -> Any:
+    result = read_brain_settings(
+        data_adapter,
+        brain_id,
+        authorized=bool(guard_brainpat(auth_token_var.get(), brain_id)),
+    )
+    if isinstance(result, str):
+        return raise_if_tool_error_result(result)
+    return json.dumps(result, default=str)
+
+
+@mcp.tool()
+async def get_brain_settings(brain_id: str) -> Any:
+    """
+    Read this brain's settings, including ingest conflict detection
+    (off, scan, or scan_llm).
+    """
+    return await asyncio.to_thread(_get_brain_settings_sync, brain_id)
+
+
+def _update_brain_settings_sync(brain_id: str, conflict_detect: str) -> Any:
+    result = update_brain_settings_tool(
+        data_adapter,
+        brain_id,
+        authorized=bool(guard_brainpat(auth_token_var.get(), brain_id)),
+        conflict_detect=conflict_detect,
+    )
+    if isinstance(result, str):
+        return raise_if_tool_error_result(result)
+    return json.dumps(result, default=str)
+
+
+@mcp.tool()
+async def update_brain_settings(brain_id: str, conflict_detect: str) -> Any:
+    """
+    Update this brain's ingest conflict detection. conflict_detect must be
+    off, scan, or scan_llm. Requires the brain's access token.
+    """
+    return await asyncio.to_thread(
+        _update_brain_settings_sync, brain_id, conflict_detect
     )

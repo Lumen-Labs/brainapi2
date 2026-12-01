@@ -213,6 +213,15 @@ class MongoClient(DataClient):
         collection.insert_one(structured_data.model_dump(mode="json"))
         return structured_data
 
+    @staticmethod
+    def _brain_from_mongo_doc(result) -> Brain | None:
+        if not result:
+            return None
+        payload = dict(result)
+        payload["id"] = str(result.get("_id") or result.get("id") or "")
+        payload.pop("_id", None)
+        return Brain.model_validate(payload)
+
     def create_brain(self, name_key: str, pat_scopes: list[str] | None = None) -> Brain:
         collection = self.get_collection("brains", config.mongo.system_database)
         brain = Brain(name_key=name_key, pat_scopes=list(pat_scopes or []))
@@ -224,26 +233,12 @@ class MongoClient(DataClient):
     def get_brain(self, name_key: str) -> Brain:
         collection = self.get_collection("brains", config.mongo.system_database)
         result = collection.find_one({"name_key": name_key})
-        if not result:
-            return None
-        return Brain(
-            id=str(result["_id"]),
-            name_key=result["name_key"],
-            pat=result.get("pat"),
-            pat_scopes=list(result.get("pat_scopes") or []),
-        )
+        return self._brain_from_mongo_doc(result)
 
     def get_brain_by_pat(self, pat: str) -> Brain | None:
         collection = self.get_collection("brains", config.mongo.system_database)
         result = collection.find_one({"pat": pat})
-        if not result:
-            return None
-        return Brain(
-            id=str(result["_id"]),
-            name_key=result["name_key"],
-            pat=result.get("pat"),
-            pat_scopes=list(result.get("pat_scopes") or []),
-        )
+        return self._brain_from_mongo_doc(result)
 
     def ping(self) -> None:
         self.client.admin.command("ping")
@@ -252,14 +247,29 @@ class MongoClient(DataClient):
         collection = self.get_collection("brains", config.mongo.system_database)
         result = collection.find()
         return [
-            Brain(
-                id=str(result["_id"]),
-                name_key=result["name_key"],
-                pat=result.get("pat"),
-                pat_scopes=list(result.get("pat_scopes") or []),
-            )
-            for result in result
+            brain
+            for brain in (self._brain_from_mongo_doc(row) for row in result)
+            if brain is not None
         ]
+
+    def update_brain_settings(
+        self, name_key: str, *, conflict_detect: str
+    ) -> Brain:
+        from pymongo import ReturnDocument
+
+        from src.constants.conflicts import parse_conflict_detect_mode
+
+        mode = parse_conflict_detect_mode(conflict_detect)
+        collection = self.get_collection("brains", config.mongo.system_database)
+        result = collection.find_one_and_update(
+            {"name_key": name_key},
+            {"$set": {"conflict_detect": mode}},
+            return_document=ReturnDocument.AFTER,
+        )
+        brain = self._brain_from_mongo_doc(result)
+        if brain is None:
+            raise KeyError(name_key)
+        return brain
 
     def clear_brain_data(self, brain_id: str) -> None:
         protected = {

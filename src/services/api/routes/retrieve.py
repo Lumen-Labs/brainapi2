@@ -21,6 +21,7 @@ from src.services.api.dependencies import (
     resolve_request_actor,
 )
 from src.services.api.constants.requests import (
+    BrainSettingsUpdateRequest,
     ConflictDismissRequest,
     ConflictReopenRequest,
     ConflictResolveRequest,
@@ -41,6 +42,7 @@ from src.services.api.constants.requests import (
     SearchResponse,
 )
 from src.services.api.constants.responses import (
+    BrainSettingsResponse,
     ChangelogItemResponse,
     ChangelogListResponse,
     ConflictItemResponse,
@@ -96,6 +98,10 @@ from src.services.api.controllers.conflicts import (
     reopen_conflict_by_id as reopen_conflict_by_id_controller,
     resolve_conflict_by_id as resolve_conflict_by_id_controller,
     start_conflict_scan as start_conflict_scan_controller,
+)
+from src.services.api.controllers.settings import (
+    get_brain_settings as get_brain_settings_controller,
+    update_brain_settings as update_brain_settings_controller,
 )
 from src.services.api.controllers.entities import (
     get_entity_info as get_entity_info_controller,
@@ -556,6 +562,21 @@ async def get_changelog_types(
         list[str]: List of unique changelog type names.
     """
     return await get_changelog_types_controller(brain_id)
+
+
+@retrieve_router.get(path="/settings", response_model=BrainSettingsResponse)
+async def get_brain_settings(brain_id: str = Depends(get_brain_id)):
+    """Read this brain's settings, including ingest conflict detection."""
+    return await get_brain_settings_controller(brain_id)
+
+
+@retrieve_router.put(path="/settings", response_model=BrainSettingsResponse)
+async def update_brain_settings(
+    request: BrainSettingsUpdateRequest,
+    brain_id: str = Depends(get_brain_id),
+):
+    """Update this brain's ingest conflict detection. Requires the brain PAT."""
+    return await update_brain_settings_controller(brain_id, request.conflict_detect)
 
 
 @retrieve_router.get(path="/conflicts", response_model=ConflictListResponse)

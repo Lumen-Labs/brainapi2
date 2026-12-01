@@ -176,6 +176,12 @@ class ConflictScanAcceptedResponse(BaseModel):
     task_id: str
 
 
+class BrainSettingsResponse(BaseModel):
+    message: str
+    brain_id: str
+    conflict_detect: Literal["off", "scan", "scan_llm"]
+
+
 class ConflictReportResponse(BaseModel):
     message: str
     summary: dict[str, JsonValue]

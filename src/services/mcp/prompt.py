@@ -193,6 +193,21 @@ MCP_TOOL_SPECS: list[dict[str, object]] = [
         },
     },
     {
+        "name": "get_brain_settings",
+        "description": "Reads this brain's settings, including ingest conflict detection (off, scan, or scan_llm).",
+        "parameters": {
+            "brain_id": "str",
+        },
+    },
+    {
+        "name": "update_brain_settings",
+        "description": "Updates this brain's ingest conflict detection. Requires the brain's access token.",
+        "parameters": {
+            "brain_id": "str",
+            "conflict_detect": "off | scan | scan_llm",
+        },
+    },
+    {
         "name": "search_memory",
         "description": "Ad-hoc read-only graph query when traverse_graph is not sufficient.",
         "parameters": {
@@ -208,7 +223,8 @@ HISTORY_NAVIGATION_GUIDE = (
     "include invalid_at or deprecated. "
     "list_changelogs and get_changelog read prior graph changes; pass since and until for the knowledge-state diff. "
     "list_source_versions reads the current copy and previous copies of a source. "
-    "list_conflicts, get_conflict, resolve_conflict, dismiss_conflict, reopen_conflict, and conflict_report cover cross-source contradictions."
+    "list_conflicts, get_conflict, resolve_conflict, dismiss_conflict, reopen_conflict, and conflict_report cover cross-source contradictions. "
+    "get_brain_settings and update_brain_settings read and change per-brain ingest conflict detection (off, scan, scan_llm)."
 )
 
 

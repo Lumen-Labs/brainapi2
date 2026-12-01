@@ -69,6 +69,7 @@ def detect_conflicts_incremental(self, args: dict | None = None):
         brain_id,
         fact_ids=fact_ids or None,
         subject_uuids=subject_uuids or None,
+        use_llm=payload.get("use_llm"),
     )
     payload_out = stored.to_dict() if hasattr(stored, "to_dict") else {
         "count": len(stored),

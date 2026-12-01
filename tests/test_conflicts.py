@@ -13,6 +13,7 @@ from src.core.saving.conflicts import (
     classify_disagreement,
     conflict_detect_max_relationships,
     conflict_detect_on_ingest_enabled,
+    effective_conflict_detect_mode,
     conflict_matches_source_filter,
     derive_claim_snapshots,
     detect_conflicts,
@@ -706,7 +707,16 @@ class DetectionEngineTests(unittest.TestCase):
         self.assertIn("No conflicts matched", text)
 
     def test_ingest_flag_defaults_off(self):
-        with patch.dict("os.environ", {"CONFLICT_DETECT_ON_INGEST": "false"}):
+        with patch.dict(
+            "os.environ",
+            {
+                "CONFLICT_DETECT_ON_INGEST": "false",
+                "CONFLICT_DETECT_FORCE_OFF": "false",
+            },
+        ), patch(
+            "src.core.saving.conflicts.brain_conflict_detect_setting",
+            return_value="off",
+        ):
             self.assertFalse(conflict_detect_on_ingest_enabled())
             fake_tasks = MagicMock()
             with patch.dict("sys.modules", {"src.workers.tasks.conflicts": fake_tasks}):
@@ -715,7 +725,14 @@ class DetectionEngineTests(unittest.TestCase):
 
     def test_maybe_detect_enqueues_when_flag_on(self):
         fake_tasks = MagicMock()
-        with patch.dict("os.environ", {"CONFLICT_DETECT_ON_INGEST": "true"}):
+        with patch.dict(
+            "os.environ",
+            {
+                "CONFLICT_DETECT_ON_INGEST": "true",
+                "CONFLICT_DETECT_FORCE_OFF": "false",
+                "CONFLICT_DETECT_LLM": "false",
+            },
+        ):
             with patch.dict("sys.modules", {"src.workers.tasks.conflicts": fake_tasks}):
                 maybe_detect_after_ingest(
                     "brain", ["fact-1"], subject_uuids=["policy-1"]
@@ -727,6 +744,153 @@ class DetectionEngineTests(unittest.TestCase):
         payload = args[0] if args else {}
         self.assertEqual(payload["fact_ids"], ["fact-1"])
         self.assertEqual(payload["subject_uuids"], ["policy-1"])
+        self.assertFalse(payload["use_llm"])
+
+    def test_effective_mode_defaults_off(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "CONFLICT_DETECT_ON_INGEST": "false",
+                "CONFLICT_DETECT_FORCE_OFF": "false",
+                "CONFLICT_DETECT_LLM": "false",
+            },
+        ), patch(
+            "src.core.saving.conflicts.brain_conflict_detect_setting",
+            return_value="off",
+        ):
+            self.assertEqual(effective_conflict_detect_mode("brain"), "off")
+
+    def test_effective_mode_per_brain_scan(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "CONFLICT_DETECT_ON_INGEST": "false",
+                "CONFLICT_DETECT_FORCE_OFF": "false",
+                "CONFLICT_DETECT_LLM": "false",
+            },
+        ), patch(
+            "src.core.saving.conflicts.brain_conflict_detect_setting",
+            return_value="scan",
+        ):
+            self.assertEqual(effective_conflict_detect_mode("brain"), "scan")
+
+    def test_effective_mode_per_brain_scan_llm(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "CONFLICT_DETECT_ON_INGEST": "false",
+                "CONFLICT_DETECT_FORCE_OFF": "false",
+                "CONFLICT_DETECT_LLM": "false",
+            },
+        ), patch(
+            "src.core.saving.conflicts.brain_conflict_detect_setting",
+            return_value="scan_llm",
+        ):
+            self.assertEqual(effective_conflict_detect_mode("brain"), "scan_llm")
+
+    def test_effective_mode_force_off_wins_over_per_brain(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "CONFLICT_DETECT_ON_INGEST": "false",
+                "CONFLICT_DETECT_FORCE_OFF": "true",
+                "CONFLICT_DETECT_LLM": "true",
+            },
+        ), patch(
+            "src.core.saving.conflicts.brain_conflict_detect_setting",
+            return_value="scan_llm",
+        ) as setting:
+            self.assertEqual(effective_conflict_detect_mode("brain"), "off")
+            setting.assert_not_called()
+
+    def test_effective_mode_force_off_wins_over_legacy_ingest(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "CONFLICT_DETECT_ON_INGEST": "true",
+                "CONFLICT_DETECT_FORCE_OFF": "true",
+                "CONFLICT_DETECT_LLM": "true",
+            },
+        ):
+            self.assertEqual(effective_conflict_detect_mode("brain"), "off")
+
+    def test_effective_mode_legacy_ingest_ignores_per_brain_off(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "CONFLICT_DETECT_ON_INGEST": "true",
+                "CONFLICT_DETECT_FORCE_OFF": "false",
+                "CONFLICT_DETECT_LLM": "false",
+            },
+        ), patch(
+            "src.core.saving.conflicts.brain_conflict_detect_setting",
+            return_value="off",
+        ) as setting:
+            self.assertEqual(effective_conflict_detect_mode("brain"), "scan")
+            setting.assert_not_called()
+
+    def test_effective_mode_legacy_ingest_llm(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "CONFLICT_DETECT_ON_INGEST": "true",
+                "CONFLICT_DETECT_FORCE_OFF": "false",
+                "CONFLICT_DETECT_LLM": "true",
+            },
+        ):
+            self.assertEqual(effective_conflict_detect_mode("brain"), "scan_llm")
+
+    def test_maybe_detect_runs_only_for_opted_in_brain(self):
+        fake_tasks = MagicMock()
+
+        def setting(brain_id):
+            return {"opted": "scan", "quiet": "off"}.get(brain_id, "off")
+
+        with patch.dict(
+            "os.environ",
+            {
+                "CONFLICT_DETECT_ON_INGEST": "false",
+                "CONFLICT_DETECT_FORCE_OFF": "false",
+                "CONFLICT_DETECT_LLM": "false",
+            },
+        ), patch(
+            "src.core.saving.conflicts.brain_conflict_detect_setting",
+            side_effect=setting,
+        ), patch.dict("sys.modules", {"src.workers.tasks.conflicts": fake_tasks}):
+            maybe_detect_after_ingest("quiet", ["fact-quiet"])
+            maybe_detect_after_ingest(
+                "opted", ["fact-opted"], subject_uuids=["subject-1"]
+            )
+        fake_tasks.detect_conflicts_incremental.apply_async.assert_called_once()
+        args = fake_tasks.detect_conflicts_incremental.apply_async.call_args.kwargs.get(
+            "args"
+        ) or fake_tasks.detect_conflicts_incremental.apply_async.call_args[0][0]
+        payload = args[0] if args else {}
+        self.assertEqual(payload["brain_id"], "opted")
+        self.assertEqual(payload["fact_ids"], ["fact-opted"])
+        self.assertEqual(payload["subject_uuids"], ["subject-1"])
+        self.assertFalse(payload["use_llm"])
+
+    def test_maybe_detect_scan_llm_passes_use_llm(self):
+        fake_tasks = MagicMock()
+        with patch.dict(
+            "os.environ",
+            {
+                "CONFLICT_DETECT_ON_INGEST": "false",
+                "CONFLICT_DETECT_FORCE_OFF": "false",
+            },
+        ), patch(
+            "src.core.saving.conflicts.brain_conflict_detect_setting",
+            return_value="scan_llm",
+        ), patch.dict("sys.modules", {"src.workers.tasks.conflicts": fake_tasks}):
+            maybe_detect_after_ingest("brain", ["fact-1"])
+        payload = (
+            fake_tasks.detect_conflicts_incremental.apply_async.call_args.kwargs.get(
+                "args"
+            )
+            or fake_tasks.detect_conflicts_incremental.apply_async.call_args[0][0]
+        )[0]
+        self.assertTrue(payload["use_llm"])
 
     def test_verified_side_asks_verification_adapter(self):
         from src.core.saving.conflict_verification import (
@@ -998,6 +1162,8 @@ class McpConflictToolTests(unittest.TestCase):
             "dismiss_conflict",
             "reopen_conflict",
             "conflict_report",
+            "get_brain_settings",
+            "update_brain_settings",
         ):
             self.assertIn(name, names)
         store = MemoryConflictStore()
@@ -3222,6 +3388,7 @@ class ConfigDefaultTests(unittest.TestCase):
         from src.config import config
 
         self.assertFalse(config.conflict_detect_on_ingest)
+        self.assertFalse(config.conflict_detect_force_off)
         self.assertFalse(config.conflict_detect_llm)
         self.assertEqual(config.conflict_detect_max_relationships, 10000)
 
