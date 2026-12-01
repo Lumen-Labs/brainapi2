@@ -1,0 +1,2954 @@
+{
+  "commit": "1e9679ab33a65307533b26ae80dd3ab21ad9787f",
+  "neo4j": "Neo4j Kernel ['5.26.2']",
+  "self_test": {
+    "relationships": 800,
+    "gold": 36,
+    "detected_open": 36,
+    "gold_hit": 36,
+    "recall": 1.0,
+    "negative_false_positives": 0,
+    "llm_pairs_total": 0,
+    "would_be_llm_calls": 0
+  },
+  "e2e_tests": {
+    "exit_code": 0,
+    "tests": {
+      "test_neo4j_alias_predicates_that_straddle_the_cap_stay_in_one_group": "passed",
+      "test_neo4j_name_normalization_matches_python": "passed",
+      "test_neo4j_pred_key_matches_normalize_predicate": "passed",
+      "test_neo4j_mixed_raw_types_stay_in_one_group_across_rotation": "passed"
+    },
+    "failed": [],
+    "summary": "pytest exit 0; 4 recorded results",
+    "stdout_tail": "============================= test session starts ==============================\nplatform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0 -- /agent/repos/brainapi2/.venv/bin/python\ncachedir: .pytest_cache\nrootdir: /agent/repos/brainapi2\nconfigfile: pyproject.toml\ncollecting ... collected 4 items\n\ntests/test_conflict_scan_neo4j_e2e.py::test_neo4j_alias_predicates_that_straddle_the_cap_stay_in_one_group PASSED [ 25%]\ntests/test_conflict_scan_neo4j_e2e.py::test_neo4j_name_normalization_matches_python PASSED [ 50%]\ntests/test_conflict_scan_neo4j_e2e.py::test_neo4j_pred_key_matches_normalize_predicate PASSED [ 75%]\ntests/test_conflict_scan_neo4j_e2e.py::test_neo4j_mixed_raw_types_stay_in_one_group_across_rotation PASSED [100%]\n\n============================== 4 passed in 1.27s ===============================\n\n"
+  },
+  "tiers": [
+    {
+      "tier": 1000,
+      "generated_relationships": 1000,
+      "gold_conflicts": 36,
+      "negative_pairs": 12,
+      "hubs": 2,
+      "name_variant_nodes": 48,
+      "seed": {
+        "clear_s": 0.33101549699995303,
+        "node_s": 0.18511448399999608,
+        "rel_s": 0.40104640200001995,
+        "indexes": [
+          "CREATE RANGE INDEX bench_entity_uuid IF NOT EXISTS FOR (n:ENTITY) ON (n.uuid)",
+          "CREATE RANGE INDEX bench_entity_name IF NOT EXISTS FOR (n:ENTITY) ON (n.name)"
+        ],
+        "graph_after_bulk": {
+          "nodes": 855,
+          "relationships": 1000
+        },
+        "graph_after_ingest": {
+          "nodes": 1182,
+          "relationships": 1315
+        }
+      },
+      "memory_mb": {
+        "python_maxrss": 77.890625,
+        "neo4j_rss": 1532.328125
+      },
+      "ingest_off": {
+        "n": 24,
+        "p50_ms": 60.955681999985245,
+        "p95_ms": 91.13179884998598,
+        "p99_ms": 122.63261910996617,
+        "mean_ms": 65.43641354165904,
+        "max_ms": 131.5879089999612,
+        "errors": 0
+      },
+      "ingest_on": {
+        "persist": {
+          "n": 12,
+          "p50_ms": 17.56831499997702,
+          "p95_ms": 61.0399350500046,
+          "p99_ms": 63.22750461002613,
+          "mean_ms": 26.347368999992682,
+          "max_ms": 63.77439700003151
+        },
+        "scan": {
+          "n": 12,
+          "p50_ms": 50.31844650002881,
+          "p95_ms": 143.9798017999834,
+          "p99_ms": 160.94393315997252,
+          "mean_ms": 63.78168208333079,
+          "max_ms": 165.1849659999698
+        },
+        "total": {
+          "n": 12,
+          "p50_ms": 68.5396909999838,
+          "p95_ms": 205.0467306499996,
+          "p99_ms": 224.19943653001215,
+          "mean_ms": 90.15266083333984,
+          "max_ms": 228.98761300001524
+        },
+        "persist_errors": 0,
+        "scan_errors": 0,
+        "truncated_batches": 0,
+        "truncated_rate": 0.0,
+        "scanned_relationships": {
+          "p50": 5.0,
+          "p95": 31.45,
+          "max": 32
+        },
+        "overflow_over_cap": {
+          "cap": 10000,
+          "p50": 0.0,
+          "max": 0
+        },
+        "llm_pairs_total": {
+          "p50": 0.0,
+          "mean": 0.0,
+          "max": 0
+        },
+        "would_be_llm_calls": {
+          "p50": 0.0,
+          "mean": 0.0,
+          "max": 0
+        },
+        "stub_generate_json_calls": 0,
+        "ingest_gold_in_batches": 12,
+        "ingest_gold_found": 12,
+        "ingest_recall": 1.0
+      },
+      "full_scan_default_cap": {
+        "cap": 10000,
+        "ms": 1230.2887829999918,
+        "error": null,
+        "truncated": false,
+        "scanned_relationships": 1315,
+        "total_relationships": 1315,
+        "overflow_over_cap": 0,
+        "llm_pairs_total": 0,
+        "would_be_llm_calls": 0,
+        "llm_truncated": false,
+        "stale_resolved": 0,
+        "metrics": {
+          "detected_open": 36,
+          "gold": 36,
+          "true_positives": 36,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "negative_false_positives": 0,
+        "list_validity_calls": 9,
+        "list_validity_ms": {
+          "n": 9,
+          "p50_ms": 59.010344000000714,
+          "p95_ms": 65.82915240002194,
+          "p99_ms": 66.87505288004331,
+          "mean_ms": 43.786534555566604,
+          "max_ms": 67.13652800004866
+        },
+        "name_filter_query_ms": {
+          "n": 0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "mean_ms": null,
+          "max_ms": null
+        },
+        "list_validity_errors": 0
+      },
+      "capped_scan_500": {
+        "ms": 492.0128979999845,
+        "error": null,
+        "truncated": true,
+        "scanned_relationships": 510,
+        "total_relationships": 1315,
+        "overflow_over_cap": 10,
+        "detected_open": 36
+      },
+      "name_match_profile": {
+        "names": [
+          "halvorsen 00000 dynamics",
+          "halvorsen 00001 dynamics",
+          "halvorsen 00002 dynamics",
+          "halvorsen 00003 dynamics",
+          "halvorsen 00004 dynamics",
+          "halvorsen 00005 dynamics",
+          "halvorsen 00006 dynamics",
+          "halvorsen 00007 dynamics"
+        ],
+        "name_count": 20,
+        "query": "MATCH (n)-[r]->(m)\nWHERE trim(reduce(t = reduce(s = '', i IN range(0, size(toLower(coalesce(n['name'], ''))) - 1) | s + CASE WHEN $name_whitespace CONTAINS substring(toLower(coalesce(n['name'], '')), i, 1) THEN ' ' ELSE substring(toLower(coalesce(n['name'], '')), i, 1) END), i IN range(0, size(toLower(coalesce(n['name'], '')))) | replace(t, '  ', ' '))) IN $subject_names\nWITH n, r, m, reduce(s = reduce(t = reduce(s = '', i IN range(0, size(toUpper(coalesce(type(r), ''))) - 1) | s + CASE WHEN substring(toUpper(coalesce(type(r), '')), i, 1) =~ '[A-Z0-9]' THEN substring(toUpper(coalesce(type(r), '')), i, 1) ELSE '_' END), i IN range(0, size(toUpper(coalesce(type(r), '')))) | replace(t, '__', '_')), j IN range(0, size(toUpper(coalesce(type(r), '')))) | CASE WHEN s STARTS WITH '_' THEN substring(s, 1) WHEN s ENDS WITH '_' THEN substring(s, 0, size(s) - 1) ELSE s END) AS pred_key\nRETURN n['uuid'] AS n_uuid, type(r) AS rel_type, pred_key\nORDER BY n['uuid'], pred_key, r['uuid']\nSKIP 0 LIMIT 200",
+        "profile_ms": 61.96321900000612,
+        "returned_rows": 192,
+        "profile": {
+          "operator": "ProduceResults@neo4j",
+          "db_hits": 0,
+          "total_db_hits": 31191,
+          "rows": 192,
+          "details": "n_uuid, rel_type, pred_key",
+          "args": {
+            "DbHits": 0,
+            "Rows": 192,
+            "EstimatedRows": 200.0,
+            "PageCacheHits": 0,
+            "PageCacheMisses": 0,
+            "Details": "n_uuid, rel_type, pred_key",
+            "Id": 0
+          },
+          "children": [
+            {
+              "operator": "Projection@neo4j",
+              "db_hits": 192,
+              "total_db_hits": 31191,
+              "rows": 192,
+              "details": "cache[n.uuid] AS n_uuid, type(r) AS rel_type",
+              "args": {
+                "DbHits": 192,
+                "Rows": 192,
+                "EstimatedRows": 200.0,
+                "PageCacheHits": 0,
+                "PageCacheMisses": 0,
+                "Details": "cache[n.uuid] AS n_uuid, type(r) AS rel_type",
+                "Id": 1
+              },
+              "children": [
+                {
+                  "operator": "Skip@neo4j",
+                  "db_hits": 0,
+                  "total_db_hits": 30999,
+                  "rows": 192,
+                  "details": "0",
+                  "args": {
+                    "DbHits": 0,
+                    "Rows": 192,
+                    "EstimatedRows": 200.0,
+                    "PageCacheHits": 0,
+                    "PageCacheMisses": 0,
+                    "Details": "0",
+                    "Id": 2
+                  },
+                  "children": [
+                    {
+                      "operator": "Top@neo4j",
+                      "db_hits": 0,
+                      "total_db_hits": 30999,
+                      "rows": 192,
+                      "details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC LIMIT 200 + 0",
+                      "args": {
+                        "DbHits": 0,
+                        "Rows": 192,
+                        "EstimatedRows": 200.0,
+                        "PageCacheHits": 0,
+                        "PageCacheMisses": 0,
+                        "Details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC LIMIT 200 + 0",
+                        "Id": 3
+                      },
+                      "children": [
+                        {
+                          "operator": "Projection@neo4j",
+                          "db_hits": 384,
+                          "total_db_hits": 30999,
+                          "rows": 192,
+                          "details": "cache[n.uuid] AS `n.uuid`, r.uuid AS `r.uuid`",
+                          "args": {
+                            "DbHits": 384,
+                            "Rows": 192,
+                            "EstimatedRows": 986.25,
+                            "PageCacheHits": 0,
+                            "PageCacheMisses": 0,
+                            "Details": "cache[n.uuid] AS `n.uuid`, r.uuid AS `r.uuid`",
+                            "Id": 4
+                          },
+                          "children": [
+                            {
+                              "operator": "Projection@neo4j",
+                              "db_hits": 4224,
+                              "total_db_hits": 30615,
+                              "rows": 192,
+                              "details": "reduce(s = reduce(t = reduce(s = $autostring_27, i IN range($autoint_28, size(toUpper(coalesce(type(r), $autostring_29))) - $autoint_30) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_21)), i, $autoint_22) =~ $autostring_23 THEN substring(toUpper(coalesce(type(r), $autostring_24)), i, $autoint_25)\n  ELSE $autostring_26\nEND), i IN range($autoint_31, size(toUpper(coalesce(type(r),",
+                              "args": {
+                                "DbHits": 4224,
+                                "Rows": 192,
+                                "EstimatedRows": 986.25,
+                                "PageCacheHits": 0,
+                                "PageCacheMisses": 0,
+                                "Details": "reduce(s = reduce(t = reduce(s = $autostring_27, i IN range($autoint_28, size(toUpper(coalesce(type(r), $autostring_29))) - $autoint_30) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_21)), i, $autoint_22) =~ $autostring_23 THEN substring(toUpper(coalesce(type(r), $autostring_24)), i, $autoint_25)\n  ELSE $autostring_26\nEND), i IN range($autoint_31, size(toUpper(coalesce(type(r), $autostring_32)))) | replace(t, $autostring_19, $autostring_20)), j IN range($autoint_33, size(toUpper(coalesce(type(r), $autostring_34)))) | CASE\n  WHEN s STARTS WITH $autostring_14 THEN substring(s, $autoint_15)\n  WHEN s ENDS WITH $autostring_16 THEN substring(s, $autoint_17, size(s) - $autoint_18)\n  ELSE s\nEND) AS pred_key",
+                                "Id": 5
+                              },
+                              "children": [
+                                {
+                                  "operator": "Filter@neo4j",
+                                  "db_hits": 25076,
+                                  "total_db_hits": 26391,
+                                  "rows": 192,
+                                  "details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLo",
+                                  "args": {
+                                    "DbHits": 25076,
+                                    "Rows": 192,
+                                    "EstimatedRows": 986.25,
+                                    "PageCacheHits": 0,
+                                    "PageCacheMisses": 0,
+                                    "Details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLower(coalesce(cache[n.name], $autostring_13)))) | replace(t, $autostring_1, $autostring_2))) IN $subject_names",
+                                    "Id": 6
+                                  },
+                                  "children": [
+                                    {
+                                      "operator": "DirectedAllRelationshipsScan@neo4j",
+                                      "db_hits": 1315,
+                                      "total_db_hits": 1315,
+                                      "rows": 1315,
+                                      "details": "(n)-[r]->(m)",
+                                      "args": {
+                                        "DbHits": 1315,
+                                        "Rows": 1315,
+                                        "EstimatedRows": 1315.0,
+                                        "PageCacheHits": 0,
+                                        "PageCacheMisses": 0,
+                                        "Details": "(n)-[r]->(m)",
+                                        "Id": 7
+                                      },
+                                      "children": []
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "total_db_hits": 31191,
+        "worst_operator": {
+          "operator": "Filter@neo4j",
+          "db_hits": 25076,
+          "rows": 192,
+          "args": {
+            "DbHits": 25076,
+            "Rows": 192,
+            "EstimatedRows": 986.25,
+            "PageCacheHits": 0,
+            "PageCacheMisses": 0,
+            "Details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLower(coalesce(cache[n.name], $autostring_13)))) | replace(t, $autostring_1, $autostring_2))) IN $subject_names",
+            "Id": 6
+          }
+        },
+        "explain_ms": 21.46911900001669,
+        "explain": {
+          "operator": "ProduceResults@neo4j",
+          "db_hits": 0,
+          "total_db_hits": 0,
+          "rows": 0,
+          "details": "n_uuid, rel_type, pred_key",
+          "args": {
+            "EstimatedRows": 200.0,
+            "Details": "n_uuid, rel_type, pred_key",
+            "Id": 0
+          },
+          "children": [
+            {
+              "operator": "Projection@neo4j",
+              "db_hits": 0,
+              "total_db_hits": 0,
+              "rows": 0,
+              "details": "cache[n.uuid] AS n_uuid, type(r) AS rel_type",
+              "args": {
+                "EstimatedRows": 200.0,
+                "Details": "cache[n.uuid] AS n_uuid, type(r) AS rel_type",
+                "Id": 1
+              },
+              "children": [
+                {
+                  "operator": "Skip@neo4j",
+                  "db_hits": 0,
+                  "total_db_hits": 0,
+                  "rows": 0,
+                  "details": "0",
+                  "args": {
+                    "EstimatedRows": 200.0,
+                    "Details": "0",
+                    "Id": 2
+                  },
+                  "children": [
+                    {
+                      "operator": "Top@neo4j",
+                      "db_hits": 0,
+                      "total_db_hits": 0,
+                      "rows": 0,
+                      "details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC LIMIT 200 + 0",
+                      "args": {
+                        "EstimatedRows": 200.0,
+                        "Details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC LIMIT 200 + 0",
+                        "Id": 3
+                      },
+                      "children": [
+                        {
+                          "operator": "Projection@neo4j",
+                          "db_hits": 0,
+                          "total_db_hits": 0,
+                          "rows": 0,
+                          "details": "cache[n.uuid] AS `n.uuid`, r.uuid AS `r.uuid`",
+                          "args": {
+                            "EstimatedRows": 986.25,
+                            "Details": "cache[n.uuid] AS `n.uuid`, r.uuid AS `r.uuid`",
+                            "Id": 4
+                          },
+                          "children": [
+                            {
+                              "operator": "Projection@neo4j",
+                              "db_hits": 0,
+                              "total_db_hits": 0,
+                              "rows": 0,
+                              "details": "reduce(s = reduce(t = reduce(s = $autostring_27, i IN range($autoint_28, size(toUpper(coalesce(type(r), $autostring_29))) - $autoint_30) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_21)), i, $autoint_22) =~ $autostring_23 THEN substring(toUpper(coalesce(type(r), $autostring_24)), i, $autoint_25)\n  ELSE $autostring_26\nEND), i IN range($autoint_31, size(toUpper(coalesce(type(r),",
+                              "args": {
+                                "EstimatedRows": 986.25,
+                                "Details": "reduce(s = reduce(t = reduce(s = $autostring_27, i IN range($autoint_28, size(toUpper(coalesce(type(r), $autostring_29))) - $autoint_30) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_21)), i, $autoint_22) =~ $autostring_23 THEN substring(toUpper(coalesce(type(r), $autostring_24)), i, $autoint_25)\n  ELSE $autostring_26\nEND), i IN range($autoint_31, size(toUpper(coalesce(type(r), $autostring_32)))) | replace(t, $autostring_19, $autostring_20)), j IN range($autoint_33, size(toUpper(coalesce(type(r), $autostring_34)))) | CASE\n  WHEN s STARTS WITH $autostring_14 THEN substring(s, $autoint_15)\n  WHEN s ENDS WITH $autostring_16 THEN substring(s, $autoint_17, size(s) - $autoint_18)\n  ELSE s\nEND) AS pred_key",
+                                "Id": 5
+                              },
+                              "children": [
+                                {
+                                  "operator": "Filter@neo4j",
+                                  "db_hits": 0,
+                                  "total_db_hits": 0,
+                                  "rows": 0,
+                                  "details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLo",
+                                  "args": {
+                                    "EstimatedRows": 986.25,
+                                    "Details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLower(coalesce(cache[n.name], $autostring_13)))) | replace(t, $autostring_1, $autostring_2))) IN $subject_names",
+                                    "Id": 6
+                                  },
+                                  "children": [
+                                    {
+                                      "operator": "DirectedAllRelationshipsScan@neo4j",
+                                      "db_hits": 0,
+                                      "total_db_hits": 0,
+                                      "rows": 0,
+                                      "details": "(n)-[r]->(m)",
+                                      "args": {
+                                        "EstimatedRows": 1315.0,
+                                        "Details": "(n)-[r]->(m)",
+                                        "Id": 7
+                                      },
+                                      "children": []
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "full_page_profile": {
+        "query": "MATCH (n)-[r]->(m)\nWITH n, r, m, reduce(s = reduce(t = reduce(s = '', i IN range(0, size(toUpper(coalesce(type(r), ''))) - 1) | s + CASE WHEN substring(toUpper(coalesce(type(r), '')), i, 1) =~ '[A-Z0-9]' THEN substring(toUpper(coalesce(type(r), '')), i, 1) ELSE '_' END), i IN range(0, size(toUpper(coalesce(type(r), '')))) | replace(t, '__', '_')), j IN range(0, size(toUpper(coalesce(type(r), '')))) | CASE WHEN s STARTS WITH '_' THEN substring(s, 1) WHEN s ENDS WITH '_' THEN substring(s, 0, size(s) - 1) ELSE s END) AS pred_key\nRETURN n['uuid'] AS n_uuid, type(r) AS rel_type, pred_key\nORDER BY n['uuid'], pred_key, r['uuid'], elementId(r)\nSKIP 0 LIMIT 200",
+        "profile_ms": 40.265904000023056,
+        "returned_rows": 200,
+        "profile": {
+          "operator": "ProduceResults@neo4j",
+          "db_hits": 0,
+          "total_db_hits": 30774,
+          "rows": 200,
+          "details": "n_uuid, rel_type, pred_key",
+          "args": {
+            "DbHits": 0,
+            "Rows": 200,
+            "EstimatedRows": 200.0,
+            "PageCacheHits": 0,
+            "PageCacheMisses": 0,
+            "Details": "n_uuid, rel_type, pred_key",
+            "Id": 0
+          },
+          "children": [
+            {
+              "operator": "Projection@neo4j",
+              "db_hits": 200,
+              "total_db_hits": 30774,
+              "rows": 200,
+              "details": "type(r) AS rel_type",
+              "args": {
+                "DbHits": 200,
+                "Rows": 200,
+                "EstimatedRows": 200.0,
+                "PageCacheHits": 0,
+                "PageCacheMisses": 0,
+                "Details": "type(r) AS rel_type",
+                "Id": 1
+              },
+              "children": [
+                {
+                  "operator": "Skip@neo4j",
+                  "db_hits": 0,
+                  "total_db_hits": 30574,
+                  "rows": 200,
+                  "details": "0",
+                  "args": {
+                    "DbHits": 0,
+                    "Rows": 200,
+                    "EstimatedRows": 200.0,
+                    "PageCacheHits": 0,
+                    "PageCacheMisses": 0,
+                    "Details": "0",
+                    "Id": 2
+                  },
+                  "children": [
+                    {
+                      "operator": "PartialTop@neo4j",
+                      "db_hits": 0,
+                      "total_db_hits": 30574,
+                      "rows": 200,
+                      "details": "n_uuid ASC, pred_key ASC, `r.uuid` ASC, `elementId(r)` ASC LIMIT 200 + 0",
+                      "args": {
+                        "DbHits": 0,
+                        "Rows": 200,
+                        "EstimatedRows": 200.0,
+                        "PageCacheHits": 0,
+                        "PageCacheMisses": 0,
+                        "Details": "n_uuid ASC, pred_key ASC, `r.uuid` ASC, `elementId(r)` ASC LIMIT 200 + 0",
+                        "Id": 3
+                      },
+                      "children": [
+                        {
+                          "operator": "Projection@neo4j",
+                          "db_hits": 0,
+                          "total_db_hits": 30574,
+                          "rows": 201,
+                          "details": "cache[r.uuid] AS `r.uuid`, elementId(r) AS `elementId(r)`",
+                          "args": {
+                            "DbHits": 0,
+                            "Rows": 201,
+                            "EstimatedRows": 200.0,
+                            "PageCacheHits": 0,
+                            "PageCacheMisses": 0,
+                            "Details": "cache[r.uuid] AS `r.uuid`, elementId(r) AS `elementId(r)`",
+                            "Id": 4
+                          },
+                          "children": [
+                            {
+                              "operator": "Projection@neo4j",
+                              "db_hits": 0,
+                              "total_db_hits": 30574,
+                              "rows": 201,
+                              "details": "cache[n.uuid] AS n_uuid",
+                              "args": {
+                                "DbHits": 0,
+                                "Rows": 201,
+                                "EstimatedRows": 200.0,
+                                "PageCacheHits": 0,
+                                "PageCacheMisses": 0,
+                                "Details": "cache[n.uuid] AS n_uuid",
+                                "Id": 5
+                              },
+                              "children": [
+                                {
+                                  "operator": "Sort@neo4j",
+                                  "db_hits": 0,
+                                  "total_db_hits": 30574,
+                                  "rows": 201,
+                                  "details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC",
+                                  "args": {
+                                    "DbHits": 0,
+                                    "Rows": 201,
+                                    "EstimatedRows": 200.0,
+                                    "PageCacheHits": 0,
+                                    "PageCacheMisses": 0,
+                                    "Details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC",
+                                    "Id": 6
+                                  },
+                                  "children": [
+                                    {
+                                      "operator": "Projection@neo4j",
+                                      "db_hits": 2630,
+                                      "total_db_hits": 30574,
+                                      "rows": 1315,
+                                      "details": "cache[n.uuid] AS `n.uuid`, cache[r.uuid] AS `r.uuid`",
+                                      "args": {
+                                        "DbHits": 2630,
+                                        "Rows": 1315,
+                                        "EstimatedRows": 1315.0,
+                                        "PageCacheHits": 0,
+                                        "PageCacheMisses": 0,
+                                        "Details": "cache[n.uuid] AS `n.uuid`, cache[r.uuid] AS `r.uuid`",
+                                        "Id": 7
+                                      },
+                                      "children": [
+                                        {
+                                          "operator": "Projection@neo4j",
+                                          "db_hits": 26629,
+                                          "total_db_hits": 27944,
+                                          "rows": 1315,
+                                          "details": "reduce(s = reduce(t = reduce(s = $autostring_13, i IN range($autoint_14, size(toUpper(coalesce(type(r), $autostring_15))) - $autoint_16) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_7)), i, $autoint_8) =~ $autostring_9 THEN substring(toUpper(coalesce(type(r), $autostring_10)), i, $autoint_11)\n  ELSE $autostring_12\nEND), i IN range($autoint_17, size(toUpper(coalesce(type(r), $a",
+                                          "args": {
+                                            "DbHits": 26629,
+                                            "Rows": 1315,
+                                            "EstimatedRows": 1315.0,
+                                            "PageCacheHits": 0,
+                                            "PageCacheMisses": 0,
+                                            "Details": "reduce(s = reduce(t = reduce(s = $autostring_13, i IN range($autoint_14, size(toUpper(coalesce(type(r), $autostring_15))) - $autoint_16) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_7)), i, $autoint_8) =~ $autostring_9 THEN substring(toUpper(coalesce(type(r), $autostring_10)), i, $autoint_11)\n  ELSE $autostring_12\nEND), i IN range($autoint_17, size(toUpper(coalesce(type(r), $autostring_18)))) | replace(t, $autostring_5, $autostring_6)), j IN range($autoint_19, size(toUpper(coalesce(type(r), $autostring_20)))) | CASE\n  WHEN s STARTS WITH $autostring_0 THEN substring(s, $autoint_1)\n  WHEN s ENDS WITH $autostring_2 THEN substring(s, $autoint_3, size(s) - $autoint_4)\n  ELSE s\nEND) AS pred_key",
+                                            "Id": 8
+                                          },
+                                          "children": [
+                                            {
+                                              "operator": "DirectedAllRelationshipsScan@neo4j",
+                                              "db_hits": 1315,
+                                              "total_db_hits": 1315,
+                                              "rows": 1315,
+                                              "details": "(n)-[r]->(m)",
+                                              "args": {
+                                                "DbHits": 1315,
+                                                "Rows": 1315,
+                                                "EstimatedRows": 1315.0,
+                                                "PageCacheHits": 0,
+                                                "PageCacheMisses": 0,
+                                                "Details": "(n)-[r]->(m)",
+                                                "Id": 9
+                                              },
+                                              "children": []
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "total_db_hits": 30774,
+        "worst_operator": {
+          "operator": "Projection@neo4j",
+          "db_hits": 26629,
+          "rows": 1315,
+          "args": {
+            "DbHits": 26629,
+            "Rows": 1315,
+            "EstimatedRows": 1315.0,
+            "PageCacheHits": 0,
+            "PageCacheMisses": 0,
+            "Details": "reduce(s = reduce(t = reduce(s = $autostring_13, i IN range($autoint_14, size(toUpper(coalesce(type(r), $autostring_15))) - $autoint_16) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_7)), i, $autoint_8) =~ $autostring_9 THEN substring(toUpper(coalesce(type(r), $autostring_10)), i, $autoint_11)\n  ELSE $autostring_12\nEND), i IN range($autoint_17, size(toUpper(coalesce(type(r), $autostring_18)))) | replace(t, $autostring_5, $autostring_6)), j IN range($autoint_19, size(toUpper(coalesce(type(r), $autostring_20)))) | CASE\n  WHEN s STARTS WITH $autostring_0 THEN substring(s, $autoint_1)\n  WHEN s ENDS WITH $autostring_2 THEN substring(s, $autoint_3, size(s) - $autoint_4)\n  ELSE s\nEND) AS pred_key",
+            "Id": 8
+          }
+        }
+      }
+    },
+    {
+      "tier": 10000,
+      "generated_relationships": 10000,
+      "gold_conflicts": 48,
+      "negative_pairs": 24,
+      "hubs": 2,
+      "name_variant_nodes": 357,
+      "seed": {
+        "clear_s": 0.041218436000008296,
+        "node_s": 0.23898898699997062,
+        "rel_s": 0.7488568989999749,
+        "indexes": [
+          "CREATE RANGE INDEX bench_entity_uuid IF NOT EXISTS FOR (n:ENTITY) ON (n.uuid)",
+          "CREATE RANGE INDEX bench_entity_name IF NOT EXISTS FOR (n:ENTITY) ON (n.name)"
+        ],
+        "graph_after_bulk": {
+          "nodes": 8318,
+          "relationships": 10000
+        },
+        "graph_after_ingest": {
+          "nodes": 8684,
+          "relationships": 10342
+        }
+      },
+      "memory_mb": {
+        "python_maxrss": 160.390625,
+        "neo4j_rss": 1592.50390625
+      },
+      "ingest_off": {
+        "n": 24,
+        "p50_ms": 102.62927150000678,
+        "p95_ms": 117.43066985000324,
+        "p99_ms": 143.73823887001205,
+        "mean_ms": 106.65540708333765,
+        "max_ms": 151.46364700001413,
+        "errors": 0
+      },
+      "ingest_on": {
+        "persist": {
+          "n": 24,
+          "p50_ms": 27.52289800000085,
+          "p95_ms": 74.13837400001165,
+          "p99_ms": 80.8095524700235,
+          "mean_ms": 32.59837333333593,
+          "max_ms": 81.7715300000259
+        },
+        "scan": {
+          "n": 24,
+          "p50_ms": 249.0368539999679,
+          "p95_ms": 549.9172291999514,
+          "p99_ms": 675.5068304999513,
+          "mean_ms": 324.74611441666684,
+          "max_ms": 712.0482069999525
+        },
+        "total": {
+          "n": 24,
+          "p50_ms": 279.7229374999972,
+          "p95_ms": 585.3844984999938,
+          "p99_ms": 711.4976305999976,
+          "mean_ms": 357.3813143333335,
+          "max_ms": 748.9557709999985
+        },
+        "persist_errors": 0,
+        "scan_errors": 0,
+        "truncated_batches": 0,
+        "truncated_rate": 0.0,
+        "scanned_relationships": {
+          "p50": 5.0,
+          "p95": 232.0,
+          "max": 233
+        },
+        "overflow_over_cap": {
+          "cap": 10000,
+          "p50": 0.0,
+          "max": 0
+        },
+        "llm_pairs_total": {
+          "p50": 0.0,
+          "mean": 0.0,
+          "max": 0
+        },
+        "would_be_llm_calls": {
+          "p50": 0.0,
+          "mean": 0.0,
+          "max": 0
+        },
+        "stub_generate_json_calls": 0,
+        "ingest_gold_in_batches": 24,
+        "ingest_gold_found": 24,
+        "ingest_recall": 1.0
+      },
+      "full_scan_default_cap": {
+        "cap": 10000,
+        "ms": 9966.997895999953,
+        "error": null,
+        "truncated": true,
+        "scanned_relationships": 10000,
+        "total_relationships": 10342,
+        "overflow_over_cap": 0,
+        "llm_pairs_total": 0,
+        "would_be_llm_calls": 0,
+        "llm_truncated": false,
+        "stale_resolved": 0,
+        "metrics": {
+          "detected_open": 48,
+          "gold": 48,
+          "true_positives": 48,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "negative_false_positives": 0,
+        "list_validity_calls": 59,
+        "list_validity_ms": {
+          "n": 59,
+          "p50_ms": 58.85630399995989,
+          "p95_ms": 147.8679822000003,
+          "p99_ms": 156.16751951998026,
+          "mean_ms": 67.01454742372688,
+          "max_ms": 157.74393399999553
+        },
+        "name_filter_query_ms": {
+          "n": 0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "mean_ms": null,
+          "max_ms": null
+        },
+        "list_validity_errors": 0
+      },
+      "capped_scan_500": {
+        "ms": 634.048225000015,
+        "error": null,
+        "truncated": true,
+        "scanned_relationships": 272,
+        "total_relationships": 10342,
+        "overflow_over_cap": 0,
+        "detected_open": 48
+      },
+      "name_match_profile": {
+        "names": [
+          "halvorsen 00000 dynamics",
+          "halvorsen 00001 dynamics",
+          "halvorsen 00002 dynamics",
+          "halvorsen 00003 dynamics",
+          "halvorsen 00004 dynamics",
+          "halvorsen 00005 dynamics",
+          "halvorsen 00006 dynamics",
+          "halvorsen 00007 dynamics"
+        ],
+        "name_count": 20,
+        "query": "MATCH (n)-[r]->(m)\nWHERE trim(reduce(t = reduce(s = '', i IN range(0, size(toLower(coalesce(n['name'], ''))) - 1) | s + CASE WHEN $name_whitespace CONTAINS substring(toLower(coalesce(n['name'], '')), i, 1) THEN ' ' ELSE substring(toLower(coalesce(n['name'], '')), i, 1) END), i IN range(0, size(toLower(coalesce(n['name'], '')))) | replace(t, '  ', ' '))) IN $subject_names\nWITH n, r, m, reduce(s = reduce(t = reduce(s = '', i IN range(0, size(toUpper(coalesce(type(r), ''))) - 1) | s + CASE WHEN substring(toUpper(coalesce(type(r), '')), i, 1) =~ '[A-Z0-9]' THEN substring(toUpper(coalesce(type(r), '')), i, 1) ELSE '_' END), i IN range(0, size(toUpper(coalesce(type(r), '')))) | replace(t, '__', '_')), j IN range(0, size(toUpper(coalesce(type(r), '')))) | CASE WHEN s STARTS WITH '_' THEN substring(s, 1) WHEN s ENDS WITH '_' THEN substring(s, 0, size(s) - 1) ELSE s END) AS pred_key\nRETURN n['uuid'] AS n_uuid, type(r) AS rel_type, pred_key\nORDER BY n['uuid'], pred_key, r['uuid']\nSKIP 0 LIMIT 200",
+        "profile_ms": 119.74032000000534,
+        "returned_rows": 192,
+        "profile": {
+          "operator": "ProduceResults@neo4j",
+          "db_hits": 0,
+          "total_db_hits": 124701,
+          "rows": 192,
+          "details": "n_uuid, rel_type, pred_key",
+          "args": {
+            "DbHits": 0,
+            "Rows": 192,
+            "EstimatedRows": 200.0,
+            "PageCacheHits": 0,
+            "PageCacheMisses": 0,
+            "Details": "n_uuid, rel_type, pred_key",
+            "Id": 0
+          },
+          "children": [
+            {
+              "operator": "Projection@neo4j",
+              "db_hits": 192,
+              "total_db_hits": 124701,
+              "rows": 192,
+              "details": "cache[n.uuid] AS n_uuid, type(r) AS rel_type",
+              "args": {
+                "DbHits": 192,
+                "Rows": 192,
+                "EstimatedRows": 200.0,
+                "PageCacheHits": 0,
+                "PageCacheMisses": 0,
+                "Details": "cache[n.uuid] AS n_uuid, type(r) AS rel_type",
+                "Id": 1
+              },
+              "children": [
+                {
+                  "operator": "Skip@neo4j",
+                  "db_hits": 0,
+                  "total_db_hits": 124509,
+                  "rows": 192,
+                  "details": "0",
+                  "args": {
+                    "DbHits": 0,
+                    "Rows": 192,
+                    "EstimatedRows": 200.0,
+                    "PageCacheHits": 0,
+                    "PageCacheMisses": 0,
+                    "Details": "0",
+                    "Id": 2
+                  },
+                  "children": [
+                    {
+                      "operator": "Top@neo4j",
+                      "db_hits": 0,
+                      "total_db_hits": 124509,
+                      "rows": 192,
+                      "details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC LIMIT 200 + 0",
+                      "args": {
+                        "DbHits": 0,
+                        "Rows": 192,
+                        "EstimatedRows": 200.0,
+                        "PageCacheHits": 0,
+                        "PageCacheMisses": 0,
+                        "Details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC LIMIT 200 + 0",
+                        "Id": 3
+                      },
+                      "children": [
+                        {
+                          "operator": "Projection@neo4j",
+                          "db_hits": 192,
+                          "total_db_hits": 124509,
+                          "rows": 192,
+                          "details": "cache[n.uuid] AS `n.uuid`, r.uuid AS `r.uuid`",
+                          "args": {
+                            "DbHits": 192,
+                            "Rows": 192,
+                            "EstimatedRows": 7756.5,
+                            "PageCacheHits": 0,
+                            "PageCacheMisses": 0,
+                            "Details": "cache[n.uuid] AS `n.uuid`, r.uuid AS `r.uuid`",
+                            "Id": 4
+                          },
+                          "children": [
+                            {
+                              "operator": "Projection@neo4j",
+                              "db_hits": 4224,
+                              "total_db_hits": 124317,
+                              "rows": 192,
+                              "details": "reduce(s = reduce(t = reduce(s = $autostring_27, i IN range($autoint_28, size(toUpper(coalesce(type(r), $autostring_29))) - $autoint_30) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_21)), i, $autoint_22) =~ $autostring_23 THEN substring(toUpper(coalesce(type(r), $autostring_24)), i, $autoint_25)\n  ELSE $autostring_26\nEND), i IN range($autoint_31, size(toUpper(coalesce(type(r),",
+                              "args": {
+                                "DbHits": 4224,
+                                "Rows": 192,
+                                "EstimatedRows": 7756.5,
+                                "PageCacheHits": 0,
+                                "PageCacheMisses": 0,
+                                "Details": "reduce(s = reduce(t = reduce(s = $autostring_27, i IN range($autoint_28, size(toUpper(coalesce(type(r), $autostring_29))) - $autoint_30) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_21)), i, $autoint_22) =~ $autostring_23 THEN substring(toUpper(coalesce(type(r), $autostring_24)), i, $autoint_25)\n  ELSE $autostring_26\nEND), i IN range($autoint_31, size(toUpper(coalesce(type(r), $autostring_32)))) | replace(t, $autostring_19, $autostring_20)), j IN range($autoint_33, size(toUpper(coalesce(type(r), $autostring_34)))) | CASE\n  WHEN s STARTS WITH $autostring_14 THEN substring(s, $autoint_15)\n  WHEN s ENDS WITH $autostring_16 THEN substring(s, $autoint_17, size(s) - $autoint_18)\n  ELSE s\nEND) AS pred_key",
+                                "Id": 5
+                              },
+                              "children": [
+                                {
+                                  "operator": "Expand(All)@neo4j",
+                                  "db_hits": 297,
+                                  "total_db_hits": 120093,
+                                  "rows": 192,
+                                  "details": "(n)-[r]->(m)",
+                                  "args": {
+                                    "DbHits": 297,
+                                    "Rows": 192,
+                                    "EstimatedRows": 7756.5,
+                                    "PageCacheHits": 0,
+                                    "PageCacheMisses": 0,
+                                    "Details": "(n)-[r]->(m)",
+                                    "Id": 6
+                                  },
+                                  "children": [
+                                    {
+                                      "operator": "CacheProperties@neo4j",
+                                      "db_hits": 48,
+                                      "total_db_hits": 119796,
+                                      "rows": 48,
+                                      "details": "cache[n.uuid]",
+                                      "args": {
+                                        "DbHits": 48,
+                                        "Rows": 48,
+                                        "EstimatedRows": 6513.0,
+                                        "PageCacheHits": 0,
+                                        "PageCacheMisses": 0,
+                                        "Details": "cache[n.uuid]",
+                                        "Id": 7
+                                      },
+                                      "children": [
+                                        {
+                                          "operator": "Filter@neo4j",
+                                          "db_hits": 111063,
+                                          "total_db_hits": 119748,
+                                          "rows": 48,
+                                          "details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLo",
+                                          "args": {
+                                            "DbHits": 111063,
+                                            "Rows": 48,
+                                            "EstimatedRows": 6513.0,
+                                            "PageCacheHits": 0,
+                                            "PageCacheMisses": 0,
+                                            "Details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLower(coalesce(cache[n.name], $autostring_13)))) | replace(t, $autostring_1, $autostring_2))) IN $subject_names",
+                                            "Id": 8
+                                          },
+                                          "children": [
+                                            {
+                                              "operator": "AllNodesScan@neo4j",
+                                              "db_hits": 8685,
+                                              "total_db_hits": 8685,
+                                              "rows": 8684,
+                                              "details": "n",
+                                              "args": {
+                                                "DbHits": 8685,
+                                                "Rows": 8684,
+                                                "EstimatedRows": 8684.0,
+                                                "PageCacheHits": 0,
+                                                "PageCacheMisses": 0,
+                                                "Details": "n",
+                                                "Id": 9
+                                              },
+                                              "children": []
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "total_db_hits": 124701,
+        "worst_operator": {
+          "operator": "Filter@neo4j",
+          "db_hits": 111063,
+          "rows": 48,
+          "args": {
+            "DbHits": 111063,
+            "Rows": 48,
+            "EstimatedRows": 6513.0,
+            "PageCacheHits": 0,
+            "PageCacheMisses": 0,
+            "Details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLower(coalesce(cache[n.name], $autostring_13)))) | replace(t, $autostring_1, $autostring_2))) IN $subject_names",
+            "Id": 8
+          }
+        },
+        "explain_ms": 9.774539999966692,
+        "explain": {
+          "operator": "ProduceResults@neo4j",
+          "db_hits": 0,
+          "total_db_hits": 0,
+          "rows": 0,
+          "details": "n_uuid, rel_type, pred_key",
+          "args": {
+            "EstimatedRows": 200.0,
+            "Details": "n_uuid, rel_type, pred_key",
+            "Id": 0
+          },
+          "children": [
+            {
+              "operator": "Projection@neo4j",
+              "db_hits": 0,
+              "total_db_hits": 0,
+              "rows": 0,
+              "details": "cache[n.uuid] AS n_uuid, type(r) AS rel_type",
+              "args": {
+                "EstimatedRows": 200.0,
+                "Details": "cache[n.uuid] AS n_uuid, type(r) AS rel_type",
+                "Id": 1
+              },
+              "children": [
+                {
+                  "operator": "Skip@neo4j",
+                  "db_hits": 0,
+                  "total_db_hits": 0,
+                  "rows": 0,
+                  "details": "0",
+                  "args": {
+                    "EstimatedRows": 200.0,
+                    "Details": "0",
+                    "Id": 2
+                  },
+                  "children": [
+                    {
+                      "operator": "Top@neo4j",
+                      "db_hits": 0,
+                      "total_db_hits": 0,
+                      "rows": 0,
+                      "details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC LIMIT 200 + 0",
+                      "args": {
+                        "EstimatedRows": 200.0,
+                        "Details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC LIMIT 200 + 0",
+                        "Id": 3
+                      },
+                      "children": [
+                        {
+                          "operator": "Projection@neo4j",
+                          "db_hits": 0,
+                          "total_db_hits": 0,
+                          "rows": 0,
+                          "details": "cache[n.uuid] AS `n.uuid`, r.uuid AS `r.uuid`",
+                          "args": {
+                            "EstimatedRows": 7756.5,
+                            "Details": "cache[n.uuid] AS `n.uuid`, r.uuid AS `r.uuid`",
+                            "Id": 4
+                          },
+                          "children": [
+                            {
+                              "operator": "Projection@neo4j",
+                              "db_hits": 0,
+                              "total_db_hits": 0,
+                              "rows": 0,
+                              "details": "reduce(s = reduce(t = reduce(s = $autostring_27, i IN range($autoint_28, size(toUpper(coalesce(type(r), $autostring_29))) - $autoint_30) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_21)), i, $autoint_22) =~ $autostring_23 THEN substring(toUpper(coalesce(type(r), $autostring_24)), i, $autoint_25)\n  ELSE $autostring_26\nEND), i IN range($autoint_31, size(toUpper(coalesce(type(r),",
+                              "args": {
+                                "EstimatedRows": 7756.5,
+                                "Details": "reduce(s = reduce(t = reduce(s = $autostring_27, i IN range($autoint_28, size(toUpper(coalesce(type(r), $autostring_29))) - $autoint_30) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_21)), i, $autoint_22) =~ $autostring_23 THEN substring(toUpper(coalesce(type(r), $autostring_24)), i, $autoint_25)\n  ELSE $autostring_26\nEND), i IN range($autoint_31, size(toUpper(coalesce(type(r), $autostring_32)))) | replace(t, $autostring_19, $autostring_20)), j IN range($autoint_33, size(toUpper(coalesce(type(r), $autostring_34)))) | CASE\n  WHEN s STARTS WITH $autostring_14 THEN substring(s, $autoint_15)\n  WHEN s ENDS WITH $autostring_16 THEN substring(s, $autoint_17, size(s) - $autoint_18)\n  ELSE s\nEND) AS pred_key",
+                                "Id": 5
+                              },
+                              "children": [
+                                {
+                                  "operator": "Expand(All)@neo4j",
+                                  "db_hits": 0,
+                                  "total_db_hits": 0,
+                                  "rows": 0,
+                                  "details": "(n)-[r]->(m)",
+                                  "args": {
+                                    "EstimatedRows": 7756.5,
+                                    "Details": "(n)-[r]->(m)",
+                                    "Id": 6
+                                  },
+                                  "children": [
+                                    {
+                                      "operator": "CacheProperties@neo4j",
+                                      "db_hits": 0,
+                                      "total_db_hits": 0,
+                                      "rows": 0,
+                                      "details": "cache[n.uuid]",
+                                      "args": {
+                                        "EstimatedRows": 6513.0,
+                                        "Details": "cache[n.uuid]",
+                                        "Id": 7
+                                      },
+                                      "children": [
+                                        {
+                                          "operator": "Filter@neo4j",
+                                          "db_hits": 0,
+                                          "total_db_hits": 0,
+                                          "rows": 0,
+                                          "details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLo",
+                                          "args": {
+                                            "EstimatedRows": 6513.0,
+                                            "Details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLower(coalesce(cache[n.name], $autostring_13)))) | replace(t, $autostring_1, $autostring_2))) IN $subject_names",
+                                            "Id": 8
+                                          },
+                                          "children": [
+                                            {
+                                              "operator": "AllNodesScan@neo4j",
+                                              "db_hits": 0,
+                                              "total_db_hits": 0,
+                                              "rows": 0,
+                                              "details": "n",
+                                              "args": {
+                                                "EstimatedRows": 8684.0,
+                                                "Details": "n",
+                                                "Id": 9
+                                              },
+                                              "children": []
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "full_page_profile": {
+        "query": "MATCH (n)-[r]->(m)\nWITH n, r, m, reduce(s = reduce(t = reduce(s = '', i IN range(0, size(toUpper(coalesce(type(r), ''))) - 1) | s + CASE WHEN substring(toUpper(coalesce(type(r), '')), i, 1) =~ '[A-Z0-9]' THEN substring(toUpper(coalesce(type(r), '')), i, 1) ELSE '_' END), i IN range(0, size(toUpper(coalesce(type(r), '')))) | replace(t, '__', '_')), j IN range(0, size(toUpper(coalesce(type(r), '')))) | CASE WHEN s STARTS WITH '_' THEN substring(s, 1) WHEN s ENDS WITH '_' THEN substring(s, 0, size(s) - 1) ELSE s END) AS pred_key\nRETURN n['uuid'] AS n_uuid, type(r) AS rel_type, pred_key\nORDER BY n['uuid'], pred_key, r['uuid'], elementId(r)\nSKIP 0 LIMIT 200",
+        "profile_ms": 97.67810799996823,
+        "returned_rows": 200,
+        "profile": {
+          "operator": "ProduceResults@neo4j",
+          "db_hits": 0,
+          "total_db_hits": 245760,
+          "rows": 200,
+          "details": "n_uuid, rel_type, pred_key",
+          "args": {
+            "DbHits": 0,
+            "Rows": 200,
+            "EstimatedRows": 200.0,
+            "PageCacheHits": 0,
+            "PageCacheMisses": 0,
+            "Details": "n_uuid, rel_type, pred_key",
+            "Id": 0
+          },
+          "children": [
+            {
+              "operator": "Projection@neo4j",
+              "db_hits": 200,
+              "total_db_hits": 245760,
+              "rows": 200,
+              "details": "type(r) AS rel_type",
+              "args": {
+                "DbHits": 200,
+                "Rows": 200,
+                "EstimatedRows": 200.0,
+                "PageCacheHits": 0,
+                "PageCacheMisses": 0,
+                "Details": "type(r) AS rel_type",
+                "Id": 1
+              },
+              "children": [
+                {
+                  "operator": "Skip@neo4j",
+                  "db_hits": 0,
+                  "total_db_hits": 245560,
+                  "rows": 200,
+                  "details": "0",
+                  "args": {
+                    "DbHits": 0,
+                    "Rows": 200,
+                    "EstimatedRows": 200.0,
+                    "PageCacheHits": 0,
+                    "PageCacheMisses": 0,
+                    "Details": "0",
+                    "Id": 2
+                  },
+                  "children": [
+                    {
+                      "operator": "PartialTop@neo4j",
+                      "db_hits": 0,
+                      "total_db_hits": 245560,
+                      "rows": 200,
+                      "details": "n_uuid ASC, pred_key ASC, `r.uuid` ASC, `elementId(r)` ASC LIMIT 200 + 0",
+                      "args": {
+                        "DbHits": 0,
+                        "Rows": 200,
+                        "EstimatedRows": 200.0,
+                        "PageCacheHits": 0,
+                        "PageCacheMisses": 0,
+                        "Details": "n_uuid ASC, pred_key ASC, `r.uuid` ASC, `elementId(r)` ASC LIMIT 200 + 0",
+                        "Id": 3
+                      },
+                      "children": [
+                        {
+                          "operator": "Projection@neo4j",
+                          "db_hits": 0,
+                          "total_db_hits": 245560,
+                          "rows": 201,
+                          "details": "cache[r.uuid] AS `r.uuid`, elementId(r) AS `elementId(r)`",
+                          "args": {
+                            "DbHits": 0,
+                            "Rows": 201,
+                            "EstimatedRows": 200.00000000000003,
+                            "PageCacheHits": 0,
+                            "PageCacheMisses": 0,
+                            "Details": "cache[r.uuid] AS `r.uuid`, elementId(r) AS `elementId(r)`",
+                            "Id": 4
+                          },
+                          "children": [
+                            {
+                              "operator": "Projection@neo4j",
+                              "db_hits": 0,
+                              "total_db_hits": 245560,
+                              "rows": 201,
+                              "details": "cache[n.uuid] AS n_uuid",
+                              "args": {
+                                "DbHits": 0,
+                                "Rows": 201,
+                                "EstimatedRows": 200.00000000000003,
+                                "PageCacheHits": 0,
+                                "PageCacheMisses": 0,
+                                "Details": "cache[n.uuid] AS n_uuid",
+                                "Id": 5
+                              },
+                              "children": [
+                                {
+                                  "operator": "Sort@neo4j",
+                                  "db_hits": 0,
+                                  "total_db_hits": 245560,
+                                  "rows": 201,
+                                  "details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC",
+                                  "args": {
+                                    "DbHits": 0,
+                                    "Rows": 201,
+                                    "EstimatedRows": 200.00000000000003,
+                                    "PageCacheHits": 0,
+                                    "PageCacheMisses": 0,
+                                    "Details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC",
+                                    "Id": 6
+                                  },
+                                  "children": [
+                                    {
+                                      "operator": "Projection@neo4j",
+                                      "db_hits": 20684,
+                                      "total_db_hits": 245560,
+                                      "rows": 10342,
+                                      "details": "cache[n.uuid] AS `n.uuid`, cache[r.uuid] AS `r.uuid`",
+                                      "args": {
+                                        "DbHits": 20684,
+                                        "Rows": 10342,
+                                        "EstimatedRows": 10342.0,
+                                        "PageCacheHits": 0,
+                                        "PageCacheMisses": 0,
+                                        "Details": "cache[n.uuid] AS `n.uuid`, cache[r.uuid] AS `r.uuid`",
+                                        "Id": 7
+                                      },
+                                      "children": [
+                                        {
+                                          "operator": "Projection@neo4j",
+                                          "db_hits": 214534,
+                                          "total_db_hits": 224876,
+                                          "rows": 10342,
+                                          "details": "reduce(s = reduce(t = reduce(s = $autostring_13, i IN range($autoint_14, size(toUpper(coalesce(type(r), $autostring_15))) - $autoint_16) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_7)), i, $autoint_8) =~ $autostring_9 THEN substring(toUpper(coalesce(type(r), $autostring_10)), i, $autoint_11)\n  ELSE $autostring_12\nEND), i IN range($autoint_17, size(toUpper(coalesce(type(r), $a",
+                                          "args": {
+                                            "DbHits": 214534,
+                                            "Rows": 10342,
+                                            "EstimatedRows": 10342.0,
+                                            "PageCacheHits": 0,
+                                            "PageCacheMisses": 0,
+                                            "Details": "reduce(s = reduce(t = reduce(s = $autostring_13, i IN range($autoint_14, size(toUpper(coalesce(type(r), $autostring_15))) - $autoint_16) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_7)), i, $autoint_8) =~ $autostring_9 THEN substring(toUpper(coalesce(type(r), $autostring_10)), i, $autoint_11)\n  ELSE $autostring_12\nEND), i IN range($autoint_17, size(toUpper(coalesce(type(r), $autostring_18)))) | replace(t, $autostring_5, $autostring_6)), j IN range($autoint_19, size(toUpper(coalesce(type(r), $autostring_20)))) | CASE\n  WHEN s STARTS WITH $autostring_0 THEN substring(s, $autoint_1)\n  WHEN s ENDS WITH $autostring_2 THEN substring(s, $autoint_3, size(s) - $autoint_4)\n  ELSE s\nEND) AS pred_key",
+                                            "Id": 8
+                                          },
+                                          "children": [
+                                            {
+                                              "operator": "DirectedAllRelationshipsScan@neo4j",
+                                              "db_hits": 10342,
+                                              "total_db_hits": 10342,
+                                              "rows": 10342,
+                                              "details": "(n)-[r]->(m)",
+                                              "args": {
+                                                "DbHits": 10342,
+                                                "Rows": 10342,
+                                                "EstimatedRows": 10342.0,
+                                                "PageCacheHits": 0,
+                                                "PageCacheMisses": 0,
+                                                "Details": "(n)-[r]->(m)",
+                                                "Id": 9
+                                              },
+                                              "children": []
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "total_db_hits": 245760,
+        "worst_operator": {
+          "operator": "Projection@neo4j",
+          "db_hits": 214534,
+          "rows": 10342,
+          "args": {
+            "DbHits": 214534,
+            "Rows": 10342,
+            "EstimatedRows": 10342.0,
+            "PageCacheHits": 0,
+            "PageCacheMisses": 0,
+            "Details": "reduce(s = reduce(t = reduce(s = $autostring_13, i IN range($autoint_14, size(toUpper(coalesce(type(r), $autostring_15))) - $autoint_16) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_7)), i, $autoint_8) =~ $autostring_9 THEN substring(toUpper(coalesce(type(r), $autostring_10)), i, $autoint_11)\n  ELSE $autostring_12\nEND), i IN range($autoint_17, size(toUpper(coalesce(type(r), $autostring_18)))) | replace(t, $autostring_5, $autostring_6)), j IN range($autoint_19, size(toUpper(coalesce(type(r), $autostring_20)))) | CASE\n  WHEN s STARTS WITH $autostring_0 THEN substring(s, $autoint_1)\n  WHEN s ENDS WITH $autostring_2 THEN substring(s, $autoint_3, size(s) - $autoint_4)\n  ELSE s\nEND) AS pred_key",
+            "Id": 8
+          }
+        }
+      }
+    },
+    {
+      "tier": 50000,
+      "generated_relationships": 50000,
+      "gold_conflicts": 84,
+      "negative_pairs": 24,
+      "hubs": 12,
+      "name_variant_nodes": 1200,
+      "seed": {
+        "clear_s": 0.29891909699995267,
+        "node_s": 1.078528399999982,
+        "rel_s": 2.493851489000008,
+        "indexes": [
+          "CREATE RANGE INDEX bench_entity_uuid IF NOT EXISTS FOR (n:ENTITY) ON (n.uuid)",
+          "CREATE RANGE INDEX bench_entity_name IF NOT EXISTS FOR (n:ENTITY) ON (n.name)"
+        ],
+        "graph_after_bulk": {
+          "nodes": 43916,
+          "relationships": 50000
+        },
+        "graph_after_ingest": {
+          "nodes": 44282,
+          "relationships": 50342
+        }
+      },
+      "memory_mb": {
+        "python_maxrss": 176.82421875,
+        "neo4j_rss": 1654.3671875
+      },
+      "ingest_off": {
+        "n": 24,
+        "p50_ms": 284.49924150004335,
+        "p95_ms": 353.5012212500646,
+        "p99_ms": 359.45478278997825,
+        "mean_ms": 295.7382245416653,
+        "max_ms": 360.0506499999483,
+        "errors": 0
+      },
+      "ingest_on": {
+        "persist": {
+          "n": 24,
+          "p50_ms": 59.390355499999714,
+          "p95_ms": 114.01169360001973,
+          "p99_ms": 117.09105372995054,
+          "mean_ms": 68.34749874999109,
+          "max_ms": 117.75615599992761
+        },
+        "scan": {
+          "n": 24,
+          "p50_ms": 1043.1047949999765,
+          "p95_ms": 5043.115450749997,
+          "p99_ms": 5236.884270879997,
+          "mean_ms": 1983.416461666683,
+          "max_ms": 5288.570133999997
+        },
+        "total": {
+          "n": 24,
+          "p50_ms": 1121.7431750000628,
+          "p95_ms": 5093.016539899997,
+          "p99_ms": 5303.664125129977,
+          "mean_ms": 2051.8079788749997,
+          "max_ms": 5360.441457999968
+        },
+        "persist_errors": 0,
+        "scan_errors": 0,
+        "truncated_batches": 0,
+        "truncated_rate": 0.0,
+        "scanned_relationships": {
+          "p50": 5.0,
+          "p95": 1051.85,
+          "max": 1052
+        },
+        "overflow_over_cap": {
+          "cap": 10000,
+          "p50": 0.0,
+          "max": 0
+        },
+        "llm_pairs_total": {
+          "p50": 0.0,
+          "mean": 0.0,
+          "max": 0
+        },
+        "would_be_llm_calls": {
+          "p50": 0.0,
+          "mean": 0.0,
+          "max": 0
+        },
+        "stub_generate_json_calls": 0,
+        "ingest_gold_in_batches": 24,
+        "ingest_gold_found": 24,
+        "ingest_recall": 1.0
+      },
+      "full_scan_default_cap": {
+        "cap": 10000,
+        "ms": 22836.040607999963,
+        "error": null,
+        "truncated": true,
+        "scanned_relationships": 9219,
+        "total_relationships": 50342,
+        "overflow_over_cap": 0,
+        "llm_pairs_total": 0,
+        "would_be_llm_calls": 0,
+        "llm_truncated": false,
+        "stale_resolved": 0,
+        "metrics": {
+          "detected_open": 84,
+          "gold": 84,
+          "true_positives": 84,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "negative_false_positives": 0,
+        "list_validity_calls": 57,
+        "list_validity_ms": {
+          "n": 57,
+          "p50_ms": 282.6541769999267,
+          "p95_ms": 370.99326240004297,
+          "p99_ms": 420.62614252000446,
+          "mean_ms": 277.98414489474084,
+          "max_ms": 454.4718610000018
+        },
+        "name_filter_query_ms": {
+          "n": 0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "mean_ms": null,
+          "max_ms": null
+        },
+        "list_validity_errors": 0
+      },
+      "capped_scan_500": {
+        "ms": 1603.8076490000321,
+        "error": null,
+        "truncated": true,
+        "scanned_relationships": 618,
+        "total_relationships": 50342,
+        "overflow_over_cap": 118,
+        "detected_open": 66
+      },
+      "name_match_profile": {
+        "names": [
+          "halvorsen 00000 dynamics",
+          "halvorsen 00001 dynamics",
+          "halvorsen 00002 dynamics",
+          "halvorsen 00003 dynamics",
+          "halvorsen 00004 dynamics",
+          "halvorsen 00005 dynamics",
+          "halvorsen 00006 dynamics",
+          "halvorsen 00007 dynamics"
+        ],
+        "name_count": 20,
+        "query": "MATCH (n)-[r]->(m)\nWHERE trim(reduce(t = reduce(s = '', i IN range(0, size(toLower(coalesce(n['name'], ''))) - 1) | s + CASE WHEN $name_whitespace CONTAINS substring(toLower(coalesce(n['name'], '')), i, 1) THEN ' ' ELSE substring(toLower(coalesce(n['name'], '')), i, 1) END), i IN range(0, size(toLower(coalesce(n['name'], '')))) | replace(t, '  ', ' '))) IN $subject_names\nWITH n, r, m, reduce(s = reduce(t = reduce(s = '', i IN range(0, size(toUpper(coalesce(type(r), ''))) - 1) | s + CASE WHEN substring(toUpper(coalesce(type(r), '')), i, 1) =~ '[A-Z0-9]' THEN substring(toUpper(coalesce(type(r), '')), i, 1) ELSE '_' END), i IN range(0, size(toUpper(coalesce(type(r), '')))) | replace(t, '__', '_')), j IN range(0, size(toUpper(coalesce(type(r), '')))) | CASE WHEN s STARTS WITH '_' THEN substring(s, 1) WHEN s ENDS WITH '_' THEN substring(s, 0, size(s) - 1) ELSE s END) AS pred_key\nRETURN n['uuid'] AS n_uuid, type(r) AS rel_type, pred_key\nORDER BY n['uuid'], pred_key, r['uuid']\nSKIP 0 LIMIT 200",
+        "profile_ms": 263.7554010000258,
+        "returned_rows": 176,
+        "profile": {
+          "operator": "ProduceResults@neo4j",
+          "db_hits": 0,
+          "total_db_hits": 584215,
+          "rows": 176,
+          "details": "n_uuid, rel_type, pred_key",
+          "args": {
+            "DbHits": 0,
+            "Rows": 176,
+            "EstimatedRows": 200.0,
+            "PageCacheHits": 0,
+            "PageCacheMisses": 0,
+            "Details": "n_uuid, rel_type, pred_key",
+            "Id": 0
+          },
+          "children": [
+            {
+              "operator": "Projection@neo4j",
+              "db_hits": 176,
+              "total_db_hits": 584215,
+              "rows": 176,
+              "details": "cache[n.uuid] AS n_uuid, type(r) AS rel_type",
+              "args": {
+                "DbHits": 176,
+                "Rows": 176,
+                "EstimatedRows": 200.0,
+                "PageCacheHits": 0,
+                "PageCacheMisses": 0,
+                "Details": "cache[n.uuid] AS n_uuid, type(r) AS rel_type",
+                "Id": 1
+              },
+              "children": [
+                {
+                  "operator": "Skip@neo4j",
+                  "db_hits": 0,
+                  "total_db_hits": 584039,
+                  "rows": 176,
+                  "details": "0",
+                  "args": {
+                    "DbHits": 0,
+                    "Rows": 176,
+                    "EstimatedRows": 200.0,
+                    "PageCacheHits": 0,
+                    "PageCacheMisses": 0,
+                    "Details": "0",
+                    "Id": 2
+                  },
+                  "children": [
+                    {
+                      "operator": "Top@neo4j",
+                      "db_hits": 0,
+                      "total_db_hits": 584039,
+                      "rows": 176,
+                      "details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC LIMIT 200 + 0",
+                      "args": {
+                        "DbHits": 0,
+                        "Rows": 176,
+                        "EstimatedRows": 200.0,
+                        "PageCacheHits": 0,
+                        "PageCacheMisses": 0,
+                        "Details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC LIMIT 200 + 0",
+                        "Id": 3
+                      },
+                      "children": [
+                        {
+                          "operator": "Projection@neo4j",
+                          "db_hits": 176,
+                          "total_db_hits": 584039,
+                          "rows": 176,
+                          "details": "cache[n.uuid] AS `n.uuid`, r.uuid AS `r.uuid`",
+                          "args": {
+                            "DbHits": 176,
+                            "Rows": 176,
+                            "EstimatedRows": 37756.5,
+                            "PageCacheHits": 0,
+                            "PageCacheMisses": 0,
+                            "Details": "cache[n.uuid] AS `n.uuid`, r.uuid AS `r.uuid`",
+                            "Id": 4
+                          },
+                          "children": [
+                            {
+                              "operator": "Projection@neo4j",
+                              "db_hits": 3944,
+                              "total_db_hits": 583863,
+                              "rows": 176,
+                              "details": "reduce(s = reduce(t = reduce(s = $autostring_27, i IN range($autoint_28, size(toUpper(coalesce(type(r), $autostring_29))) - $autoint_30) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_21)), i, $autoint_22) =~ $autostring_23 THEN substring(toUpper(coalesce(type(r), $autostring_24)), i, $autoint_25)\n  ELSE $autostring_26\nEND), i IN range($autoint_31, size(toUpper(coalesce(type(r),",
+                              "args": {
+                                "DbHits": 3944,
+                                "Rows": 176,
+                                "EstimatedRows": 37756.5,
+                                "PageCacheHits": 0,
+                                "PageCacheMisses": 0,
+                                "Details": "reduce(s = reduce(t = reduce(s = $autostring_27, i IN range($autoint_28, size(toUpper(coalesce(type(r), $autostring_29))) - $autoint_30) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_21)), i, $autoint_22) =~ $autostring_23 THEN substring(toUpper(coalesce(type(r), $autostring_24)), i, $autoint_25)\n  ELSE $autostring_26\nEND), i IN range($autoint_31, size(toUpper(coalesce(type(r), $autostring_32)))) | replace(t, $autostring_19, $autostring_20)), j IN range($autoint_33, size(toUpper(coalesce(type(r), $autostring_34)))) | CASE\n  WHEN s STARTS WITH $autostring_14 THEN substring(s, $autoint_15)\n  WHEN s ENDS WITH $autostring_16 THEN substring(s, $autoint_17, size(s) - $autoint_18)\n  ELSE s\nEND) AS pred_key",
+                                "Id": 5
+                              },
+                              "children": [
+                                {
+                                  "operator": "Expand(All)@neo4j",
+                                  "db_hits": 264,
+                                  "total_db_hits": 579919,
+                                  "rows": 176,
+                                  "details": "(n)-[r]->(m)",
+                                  "args": {
+                                    "DbHits": 264,
+                                    "Rows": 176,
+                                    "EstimatedRows": 37756.5,
+                                    "PageCacheHits": 0,
+                                    "PageCacheMisses": 0,
+                                    "Details": "(n)-[r]->(m)",
+                                    "Id": 6
+                                  },
+                                  "children": [
+                                    {
+                                      "operator": "CacheProperties@neo4j",
+                                      "db_hits": 48,
+                                      "total_db_hits": 579655,
+                                      "rows": 48,
+                                      "details": "cache[n.uuid]",
+                                      "args": {
+                                        "DbHits": 48,
+                                        "Rows": 48,
+                                        "EstimatedRows": 33211.5,
+                                        "PageCacheHits": 0,
+                                        "PageCacheMisses": 0,
+                                        "Details": "cache[n.uuid]",
+                                        "Id": 7
+                                      },
+                                      "children": [
+                                        {
+                                          "operator": "Filter@neo4j",
+                                          "db_hits": 535324,
+                                          "total_db_hits": 579607,
+                                          "rows": 48,
+                                          "details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLo",
+                                          "args": {
+                                            "DbHits": 535324,
+                                            "Rows": 48,
+                                            "EstimatedRows": 33211.5,
+                                            "PageCacheHits": 0,
+                                            "PageCacheMisses": 0,
+                                            "Details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLower(coalesce(cache[n.name], $autostring_13)))) | replace(t, $autostring_1, $autostring_2))) IN $subject_names",
+                                            "Id": 8
+                                          },
+                                          "children": [
+                                            {
+                                              "operator": "AllNodesScan@neo4j",
+                                              "db_hits": 44283,
+                                              "total_db_hits": 44283,
+                                              "rows": 44282,
+                                              "details": "n",
+                                              "args": {
+                                                "DbHits": 44283,
+                                                "Rows": 44282,
+                                                "EstimatedRows": 44282.0,
+                                                "PageCacheHits": 0,
+                                                "PageCacheMisses": 0,
+                                                "Details": "n",
+                                                "Id": 9
+                                              },
+                                              "children": []
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "total_db_hits": 584215,
+        "worst_operator": {
+          "operator": "Filter@neo4j",
+          "db_hits": 535324,
+          "rows": 48,
+          "args": {
+            "DbHits": 535324,
+            "Rows": 48,
+            "EstimatedRows": 33211.5,
+            "PageCacheHits": 0,
+            "PageCacheMisses": 0,
+            "Details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLower(coalesce(cache[n.name], $autostring_13)))) | replace(t, $autostring_1, $autostring_2))) IN $subject_names",
+            "Id": 8
+          }
+        },
+        "explain_ms": 10.560469000097328,
+        "explain": {
+          "operator": "ProduceResults@neo4j",
+          "db_hits": 0,
+          "total_db_hits": 0,
+          "rows": 0,
+          "details": "n_uuid, rel_type, pred_key",
+          "args": {
+            "EstimatedRows": 200.0,
+            "Details": "n_uuid, rel_type, pred_key",
+            "Id": 0
+          },
+          "children": [
+            {
+              "operator": "Projection@neo4j",
+              "db_hits": 0,
+              "total_db_hits": 0,
+              "rows": 0,
+              "details": "cache[n.uuid] AS n_uuid, type(r) AS rel_type",
+              "args": {
+                "EstimatedRows": 200.0,
+                "Details": "cache[n.uuid] AS n_uuid, type(r) AS rel_type",
+                "Id": 1
+              },
+              "children": [
+                {
+                  "operator": "Skip@neo4j",
+                  "db_hits": 0,
+                  "total_db_hits": 0,
+                  "rows": 0,
+                  "details": "0",
+                  "args": {
+                    "EstimatedRows": 200.0,
+                    "Details": "0",
+                    "Id": 2
+                  },
+                  "children": [
+                    {
+                      "operator": "Top@neo4j",
+                      "db_hits": 0,
+                      "total_db_hits": 0,
+                      "rows": 0,
+                      "details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC LIMIT 200 + 0",
+                      "args": {
+                        "EstimatedRows": 200.0,
+                        "Details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC LIMIT 200 + 0",
+                        "Id": 3
+                      },
+                      "children": [
+                        {
+                          "operator": "Projection@neo4j",
+                          "db_hits": 0,
+                          "total_db_hits": 0,
+                          "rows": 0,
+                          "details": "cache[n.uuid] AS `n.uuid`, r.uuid AS `r.uuid`",
+                          "args": {
+                            "EstimatedRows": 37756.5,
+                            "Details": "cache[n.uuid] AS `n.uuid`, r.uuid AS `r.uuid`",
+                            "Id": 4
+                          },
+                          "children": [
+                            {
+                              "operator": "Projection@neo4j",
+                              "db_hits": 0,
+                              "total_db_hits": 0,
+                              "rows": 0,
+                              "details": "reduce(s = reduce(t = reduce(s = $autostring_27, i IN range($autoint_28, size(toUpper(coalesce(type(r), $autostring_29))) - $autoint_30) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_21)), i, $autoint_22) =~ $autostring_23 THEN substring(toUpper(coalesce(type(r), $autostring_24)), i, $autoint_25)\n  ELSE $autostring_26\nEND), i IN range($autoint_31, size(toUpper(coalesce(type(r),",
+                              "args": {
+                                "EstimatedRows": 37756.5,
+                                "Details": "reduce(s = reduce(t = reduce(s = $autostring_27, i IN range($autoint_28, size(toUpper(coalesce(type(r), $autostring_29))) - $autoint_30) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_21)), i, $autoint_22) =~ $autostring_23 THEN substring(toUpper(coalesce(type(r), $autostring_24)), i, $autoint_25)\n  ELSE $autostring_26\nEND), i IN range($autoint_31, size(toUpper(coalesce(type(r), $autostring_32)))) | replace(t, $autostring_19, $autostring_20)), j IN range($autoint_33, size(toUpper(coalesce(type(r), $autostring_34)))) | CASE\n  WHEN s STARTS WITH $autostring_14 THEN substring(s, $autoint_15)\n  WHEN s ENDS WITH $autostring_16 THEN substring(s, $autoint_17, size(s) - $autoint_18)\n  ELSE s\nEND) AS pred_key",
+                                "Id": 5
+                              },
+                              "children": [
+                                {
+                                  "operator": "Expand(All)@neo4j",
+                                  "db_hits": 0,
+                                  "total_db_hits": 0,
+                                  "rows": 0,
+                                  "details": "(n)-[r]->(m)",
+                                  "args": {
+                                    "EstimatedRows": 37756.5,
+                                    "Details": "(n)-[r]->(m)",
+                                    "Id": 6
+                                  },
+                                  "children": [
+                                    {
+                                      "operator": "CacheProperties@neo4j",
+                                      "db_hits": 0,
+                                      "total_db_hits": 0,
+                                      "rows": 0,
+                                      "details": "cache[n.uuid]",
+                                      "args": {
+                                        "EstimatedRows": 33211.5,
+                                        "Details": "cache[n.uuid]",
+                                        "Id": 7
+                                      },
+                                      "children": [
+                                        {
+                                          "operator": "Filter@neo4j",
+                                          "db_hits": 0,
+                                          "total_db_hits": 0,
+                                          "rows": 0,
+                                          "details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLo",
+                                          "args": {
+                                            "EstimatedRows": 33211.5,
+                                            "Details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLower(coalesce(cache[n.name], $autostring_13)))) | replace(t, $autostring_1, $autostring_2))) IN $subject_names",
+                                            "Id": 8
+                                          },
+                                          "children": [
+                                            {
+                                              "operator": "AllNodesScan@neo4j",
+                                              "db_hits": 0,
+                                              "total_db_hits": 0,
+                                              "rows": 0,
+                                              "details": "n",
+                                              "args": {
+                                                "EstimatedRows": 44282.0,
+                                                "Details": "n",
+                                                "Id": 9
+                                              },
+                                              "children": []
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "full_page_profile": {
+        "query": "MATCH (n)-[r]->(m)\nWITH n, r, m, reduce(s = reduce(t = reduce(s = '', i IN range(0, size(toUpper(coalesce(type(r), ''))) - 1) | s + CASE WHEN substring(toUpper(coalesce(type(r), '')), i, 1) =~ '[A-Z0-9]' THEN substring(toUpper(coalesce(type(r), '')), i, 1) ELSE '_' END), i IN range(0, size(toUpper(coalesce(type(r), '')))) | replace(t, '__', '_')), j IN range(0, size(toUpper(coalesce(type(r), '')))) | CASE WHEN s STARTS WITH '_' THEN substring(s, 1) WHEN s ENDS WITH '_' THEN substring(s, 0, size(s) - 1) ELSE s END) AS pred_key\nRETURN n['uuid'] AS n_uuid, type(r) AS rel_type, pred_key\nORDER BY n['uuid'], pred_key, r['uuid'], elementId(r)\nSKIP 0 LIMIT 200",
+        "profile_ms": 305.3516859999945,
+        "returned_rows": 200,
+        "profile": {
+          "operator": "ProduceResults@neo4j",
+          "db_hits": 0,
+          "total_db_hits": 1179829,
+          "rows": 200,
+          "details": "n_uuid, rel_type, pred_key",
+          "args": {
+            "DbHits": 0,
+            "Rows": 200,
+            "EstimatedRows": 200.0,
+            "PageCacheHits": 0,
+            "PageCacheMisses": 0,
+            "Details": "n_uuid, rel_type, pred_key",
+            "Id": 0
+          },
+          "children": [
+            {
+              "operator": "Projection@neo4j",
+              "db_hits": 200,
+              "total_db_hits": 1179829,
+              "rows": 200,
+              "details": "type(r) AS rel_type",
+              "args": {
+                "DbHits": 200,
+                "Rows": 200,
+                "EstimatedRows": 200.0,
+                "PageCacheHits": 0,
+                "PageCacheMisses": 0,
+                "Details": "type(r) AS rel_type",
+                "Id": 1
+              },
+              "children": [
+                {
+                  "operator": "Skip@neo4j",
+                  "db_hits": 0,
+                  "total_db_hits": 1179629,
+                  "rows": 200,
+                  "details": "0",
+                  "args": {
+                    "DbHits": 0,
+                    "Rows": 200,
+                    "EstimatedRows": 200.0,
+                    "PageCacheHits": 0,
+                    "PageCacheMisses": 0,
+                    "Details": "0",
+                    "Id": 2
+                  },
+                  "children": [
+                    {
+                      "operator": "PartialTop@neo4j",
+                      "db_hits": 0,
+                      "total_db_hits": 1179629,
+                      "rows": 200,
+                      "details": "n_uuid ASC, pred_key ASC, `r.uuid` ASC, `elementId(r)` ASC LIMIT 200 + 0",
+                      "args": {
+                        "DbHits": 0,
+                        "Rows": 200,
+                        "EstimatedRows": 200.0,
+                        "PageCacheHits": 0,
+                        "PageCacheMisses": 0,
+                        "Details": "n_uuid ASC, pred_key ASC, `r.uuid` ASC, `elementId(r)` ASC LIMIT 200 + 0",
+                        "Id": 3
+                      },
+                      "children": [
+                        {
+                          "operator": "Projection@neo4j",
+                          "db_hits": 0,
+                          "total_db_hits": 1179629,
+                          "rows": 201,
+                          "details": "cache[r.uuid] AS `r.uuid`, elementId(r) AS `elementId(r)`",
+                          "args": {
+                            "DbHits": 0,
+                            "Rows": 201,
+                            "EstimatedRows": 200.0,
+                            "PageCacheHits": 0,
+                            "PageCacheMisses": 0,
+                            "Details": "cache[r.uuid] AS `r.uuid`, elementId(r) AS `elementId(r)`",
+                            "Id": 4
+                          },
+                          "children": [
+                            {
+                              "operator": "Projection@neo4j",
+                              "db_hits": 0,
+                              "total_db_hits": 1179629,
+                              "rows": 201,
+                              "details": "cache[n.uuid] AS n_uuid",
+                              "args": {
+                                "DbHits": 0,
+                                "Rows": 201,
+                                "EstimatedRows": 200.0,
+                                "PageCacheHits": 0,
+                                "PageCacheMisses": 0,
+                                "Details": "cache[n.uuid] AS n_uuid",
+                                "Id": 5
+                              },
+                              "children": [
+                                {
+                                  "operator": "Sort@neo4j",
+                                  "db_hits": 0,
+                                  "total_db_hits": 1179629,
+                                  "rows": 201,
+                                  "details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC",
+                                  "args": {
+                                    "DbHits": 0,
+                                    "Rows": 201,
+                                    "EstimatedRows": 200.0,
+                                    "PageCacheHits": 0,
+                                    "PageCacheMisses": 0,
+                                    "Details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC",
+                                    "Id": 6
+                                  },
+                                  "children": [
+                                    {
+                                      "operator": "Projection@neo4j",
+                                      "db_hits": 100684,
+                                      "total_db_hits": 1179629,
+                                      "rows": 50342,
+                                      "details": "cache[n.uuid] AS `n.uuid`, cache[r.uuid] AS `r.uuid`",
+                                      "args": {
+                                        "DbHits": 100684,
+                                        "Rows": 50342,
+                                        "EstimatedRows": 50342.0,
+                                        "PageCacheHits": 0,
+                                        "PageCacheMisses": 0,
+                                        "Details": "cache[n.uuid] AS `n.uuid`, cache[r.uuid] AS `r.uuid`",
+                                        "Id": 7
+                                      },
+                                      "children": [
+                                        {
+                                          "operator": "Projection@neo4j",
+                                          "db_hits": 1028603,
+                                          "total_db_hits": 1078945,
+                                          "rows": 50342,
+                                          "details": "reduce(s = reduce(t = reduce(s = $autostring_13, i IN range($autoint_14, size(toUpper(coalesce(type(r), $autostring_15))) - $autoint_16) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_7)), i, $autoint_8) =~ $autostring_9 THEN substring(toUpper(coalesce(type(r), $autostring_10)), i, $autoint_11)\n  ELSE $autostring_12\nEND), i IN range($autoint_17, size(toUpper(coalesce(type(r), $a",
+                                          "args": {
+                                            "DbHits": 1028603,
+                                            "Rows": 50342,
+                                            "EstimatedRows": 50342.0,
+                                            "PageCacheHits": 0,
+                                            "PageCacheMisses": 0,
+                                            "Details": "reduce(s = reduce(t = reduce(s = $autostring_13, i IN range($autoint_14, size(toUpper(coalesce(type(r), $autostring_15))) - $autoint_16) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_7)), i, $autoint_8) =~ $autostring_9 THEN substring(toUpper(coalesce(type(r), $autostring_10)), i, $autoint_11)\n  ELSE $autostring_12\nEND), i IN range($autoint_17, size(toUpper(coalesce(type(r), $autostring_18)))) | replace(t, $autostring_5, $autostring_6)), j IN range($autoint_19, size(toUpper(coalesce(type(r), $autostring_20)))) | CASE\n  WHEN s STARTS WITH $autostring_0 THEN substring(s, $autoint_1)\n  WHEN s ENDS WITH $autostring_2 THEN substring(s, $autoint_3, size(s) - $autoint_4)\n  ELSE s\nEND) AS pred_key",
+                                            "Id": 8
+                                          },
+                                          "children": [
+                                            {
+                                              "operator": "DirectedAllRelationshipsScan@neo4j",
+                                              "db_hits": 50342,
+                                              "total_db_hits": 50342,
+                                              "rows": 50342,
+                                              "details": "(n)-[r]->(m)",
+                                              "args": {
+                                                "DbHits": 50342,
+                                                "Rows": 50342,
+                                                "EstimatedRows": 50342.0,
+                                                "PageCacheHits": 0,
+                                                "PageCacheMisses": 0,
+                                                "Details": "(n)-[r]->(m)",
+                                                "Id": 9
+                                              },
+                                              "children": []
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "total_db_hits": 1179829,
+        "worst_operator": {
+          "operator": "Projection@neo4j",
+          "db_hits": 1028603,
+          "rows": 50342,
+          "args": {
+            "DbHits": 1028603,
+            "Rows": 50342,
+            "EstimatedRows": 50342.0,
+            "PageCacheHits": 0,
+            "PageCacheMisses": 0,
+            "Details": "reduce(s = reduce(t = reduce(s = $autostring_13, i IN range($autoint_14, size(toUpper(coalesce(type(r), $autostring_15))) - $autoint_16) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_7)), i, $autoint_8) =~ $autostring_9 THEN substring(toUpper(coalesce(type(r), $autostring_10)), i, $autoint_11)\n  ELSE $autostring_12\nEND), i IN range($autoint_17, size(toUpper(coalesce(type(r), $autostring_18)))) | replace(t, $autostring_5, $autostring_6)), j IN range($autoint_19, size(toUpper(coalesce(type(r), $autostring_20)))) | CASE\n  WHEN s STARTS WITH $autostring_0 THEN substring(s, $autoint_1)\n  WHEN s ENDS WITH $autostring_2 THEN substring(s, $autoint_3, size(s) - $autoint_4)\n  ELSE s\nEND) AS pred_key",
+            "Id": 8
+          }
+        }
+      }
+    },
+    {
+      "tier": 200000,
+      "generated_relationships": 200000,
+      "gold_conflicts": 264,
+      "negative_pairs": 24,
+      "hubs": 40,
+      "name_variant_nodes": 1200,
+      "seed": {
+        "clear_s": 1.1921246539999402,
+        "node_s": 13.576870751000001,
+        "rel_s": 9.000639536999984,
+        "indexes": [
+          "CREATE RANGE INDEX bench_entity_uuid IF NOT EXISTS FOR (n:ENTITY) ON (n.uuid)",
+          "CREATE RANGE INDEX bench_entity_name IF NOT EXISTS FOR (n:ENTITY) ON (n.name)"
+        ],
+        "graph_after_bulk": {
+          "nodes": 175622,
+          "relationships": 200000
+        },
+        "graph_after_ingest": {
+          "nodes": 175988,
+          "relationships": 200342
+        }
+      },
+      "memory_mb": {
+        "python_maxrss": 267.89453125,
+        "neo4j_rss": 2008.73828125
+      },
+      "ingest_off": {
+        "n": 24,
+        "p50_ms": 893.5440770000014,
+        "p95_ms": 992.5885339999978,
+        "p99_ms": 1025.478553929994,
+        "mean_ms": 907.1217182083443,
+        "max_ms": 1033.2830309999963,
+        "errors": 0
+      },
+      "ingest_on": {
+        "persist": {
+          "n": 24,
+          "p50_ms": 163.97629450000295,
+          "p95_ms": 234.99785459994197,
+          "p99_ms": 272.97876598996254,
+          "mean_ms": 183.85532770832924,
+          "max_ms": 284.0200509999704
+        },
+        "scan": {
+          "n": 24,
+          "p50_ms": 4149.158576499985,
+          "p95_ms": 54198.235035200065,
+          "p99_ms": 54488.901343150086,
+          "mean_ms": 16433.690564166667,
+          "max_ms": 54572.68887000009
+        },
+        "total": {
+          "n": 24,
+          "p50_ms": 4374.056254000038,
+          "p95_ms": 54356.07458079999,
+          "p99_ms": 54647.70882236996,
+          "mean_ms": 16617.631545999993,
+          "max_ms": 54731.744998999944
+        },
+        "persist_errors": 0,
+        "scan_errors": 0,
+        "truncated_batches": 0,
+        "truncated_rate": 0.0,
+        "scanned_relationships": {
+          "p50": 5.0,
+          "p95": 3730.0,
+          "max": 3731
+        },
+        "overflow_over_cap": {
+          "cap": 10000,
+          "p50": 0.0,
+          "max": 0
+        },
+        "llm_pairs_total": {
+          "p50": 0.0,
+          "mean": 0.0,
+          "max": 0
+        },
+        "would_be_llm_calls": {
+          "p50": 0.0,
+          "mean": 0.0,
+          "max": 0
+        },
+        "stub_generate_json_calls": 0,
+        "ingest_gold_in_batches": 24,
+        "ingest_gold_found": 24,
+        "ingest_recall": 1.0
+      },
+      "full_scan_default_cap": {
+        "cap": 10000,
+        "ms": 76933.27509200003,
+        "error": null,
+        "truncated": true,
+        "scanned_relationships": 9676,
+        "total_relationships": 200342,
+        "overflow_over_cap": 0,
+        "llm_pairs_total": 0,
+        "would_be_llm_calls": 0,
+        "llm_truncated": false,
+        "stale_resolved": 0,
+        "metrics": {
+          "detected_open": 264,
+          "gold": 264,
+          "true_positives": 264,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "negative_false_positives": 0,
+        "list_validity_calls": 55,
+        "list_validity_ms": {
+          "n": 55,
+          "p50_ms": 1255.4580999999416,
+          "p95_ms": 1381.890997599976,
+          "p99_ms": 1469.6429201399724,
+          "mean_ms": 1246.4924000727272,
+          "max_ms": 1488.3598919998349
+        },
+        "name_filter_query_ms": {
+          "n": 0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "mean_ms": null,
+          "max_ms": null
+        },
+        "list_validity_errors": 0
+      },
+      "capped_scan_500": {
+        "ms": 6279.689984000015,
+        "error": null,
+        "truncated": true,
+        "scanned_relationships": 840,
+        "total_relationships": 200342,
+        "overflow_over_cap": 340,
+        "detected_open": 240
+      },
+      "name_match_profile": {
+        "names": [
+          "halvorsen 00000 dynamics",
+          "halvorsen 00001 dynamics",
+          "halvorsen 00002 dynamics",
+          "halvorsen 00003 dynamics",
+          "halvorsen 00004 dynamics",
+          "halvorsen 00005 dynamics",
+          "halvorsen 00006 dynamics",
+          "halvorsen 00007 dynamics"
+        ],
+        "name_count": 20,
+        "query": "MATCH (n)-[r]->(m)\nWHERE trim(reduce(t = reduce(s = '', i IN range(0, size(toLower(coalesce(n['name'], ''))) - 1) | s + CASE WHEN $name_whitespace CONTAINS substring(toLower(coalesce(n['name'], '')), i, 1) THEN ' ' ELSE substring(toLower(coalesce(n['name'], '')), i, 1) END), i IN range(0, size(toLower(coalesce(n['name'], '')))) | replace(t, '  ', ' '))) IN $subject_names\nWITH n, r, m, reduce(s = reduce(t = reduce(s = '', i IN range(0, size(toUpper(coalesce(type(r), ''))) - 1) | s + CASE WHEN substring(toUpper(coalesce(type(r), '')), i, 1) =~ '[A-Z0-9]' THEN substring(toUpper(coalesce(type(r), '')), i, 1) ELSE '_' END), i IN range(0, size(toUpper(coalesce(type(r), '')))) | replace(t, '__', '_')), j IN range(0, size(toUpper(coalesce(type(r), '')))) | CASE WHEN s STARTS WITH '_' THEN substring(s, 1) WHEN s ENDS WITH '_' THEN substring(s, 0, size(s) - 1) ELSE s END) AS pred_key\nRETURN n['uuid'] AS n_uuid, type(r) AS rel_type, pred_key\nORDER BY n['uuid'], pred_key, r['uuid']\nSKIP 0 LIMIT 200",
+        "profile_ms": 1014.9596350001957,
+        "returned_rows": 192,
+        "profile": {
+          "operator": "ProduceResults@neo4j",
+          "db_hits": 0,
+          "total_db_hits": 2333655,
+          "rows": 192,
+          "details": "n_uuid, rel_type, pred_key",
+          "args": {
+            "DbHits": 0,
+            "Rows": 192,
+            "EstimatedRows": 200.0,
+            "PageCacheHits": 0,
+            "PageCacheMisses": 0,
+            "Details": "n_uuid, rel_type, pred_key",
+            "Id": 0
+          },
+          "children": [
+            {
+              "operator": "Projection@neo4j",
+              "db_hits": 192,
+              "total_db_hits": 2333655,
+              "rows": 192,
+              "details": "cache[n.uuid] AS n_uuid, type(r) AS rel_type",
+              "args": {
+                "DbHits": 192,
+                "Rows": 192,
+                "EstimatedRows": 200.0,
+                "PageCacheHits": 0,
+                "PageCacheMisses": 0,
+                "Details": "cache[n.uuid] AS n_uuid, type(r) AS rel_type",
+                "Id": 1
+              },
+              "children": [
+                {
+                  "operator": "Skip@neo4j",
+                  "db_hits": 0,
+                  "total_db_hits": 2333463,
+                  "rows": 192,
+                  "details": "0",
+                  "args": {
+                    "DbHits": 0,
+                    "Rows": 192,
+                    "EstimatedRows": 200.0,
+                    "PageCacheHits": 0,
+                    "PageCacheMisses": 0,
+                    "Details": "0",
+                    "Id": 2
+                  },
+                  "children": [
+                    {
+                      "operator": "Top@neo4j",
+                      "db_hits": 0,
+                      "total_db_hits": 2333463,
+                      "rows": 192,
+                      "details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC LIMIT 200 + 0",
+                      "args": {
+                        "DbHits": 0,
+                        "Rows": 192,
+                        "EstimatedRows": 200.0,
+                        "PageCacheHits": 0,
+                        "PageCacheMisses": 0,
+                        "Details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC LIMIT 200 + 0",
+                        "Id": 3
+                      },
+                      "children": [
+                        {
+                          "operator": "Projection@neo4j",
+                          "db_hits": 192,
+                          "total_db_hits": 2333463,
+                          "rows": 192,
+                          "details": "cache[n.uuid] AS `n.uuid`, r.uuid AS `r.uuid`",
+                          "args": {
+                            "DbHits": 192,
+                            "Rows": 192,
+                            "EstimatedRows": 150256.5,
+                            "PageCacheHits": 0,
+                            "PageCacheMisses": 0,
+                            "Details": "cache[n.uuid] AS `n.uuid`, r.uuid AS `r.uuid`",
+                            "Id": 4
+                          },
+                          "children": [
+                            {
+                              "operator": "Projection@neo4j",
+                              "db_hits": 4224,
+                              "total_db_hits": 2333271,
+                              "rows": 192,
+                              "details": "reduce(s = reduce(t = reduce(s = $autostring_27, i IN range($autoint_28, size(toUpper(coalesce(type(r), $autostring_29))) - $autoint_30) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_21)), i, $autoint_22) =~ $autostring_23 THEN substring(toUpper(coalesce(type(r), $autostring_24)), i, $autoint_25)\n  ELSE $autostring_26\nEND), i IN range($autoint_31, size(toUpper(coalesce(type(r),",
+                              "args": {
+                                "DbHits": 4224,
+                                "Rows": 192,
+                                "EstimatedRows": 150256.5,
+                                "PageCacheHits": 0,
+                                "PageCacheMisses": 0,
+                                "Details": "reduce(s = reduce(t = reduce(s = $autostring_27, i IN range($autoint_28, size(toUpper(coalesce(type(r), $autostring_29))) - $autoint_30) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_21)), i, $autoint_22) =~ $autostring_23 THEN substring(toUpper(coalesce(type(r), $autostring_24)), i, $autoint_25)\n  ELSE $autostring_26\nEND), i IN range($autoint_31, size(toUpper(coalesce(type(r), $autostring_32)))) | replace(t, $autostring_19, $autostring_20)), j IN range($autoint_33, size(toUpper(coalesce(type(r), $autostring_34)))) | CASE\n  WHEN s STARTS WITH $autostring_14 THEN substring(s, $autoint_15)\n  WHEN s ENDS WITH $autostring_16 THEN substring(s, $autoint_17, size(s) - $autoint_18)\n  ELSE s\nEND) AS pred_key",
+                                "Id": 5
+                              },
+                              "children": [
+                                {
+                                  "operator": "Expand(All)@neo4j",
+                                  "db_hits": 285,
+                                  "total_db_hits": 2329047,
+                                  "rows": 192,
+                                  "details": "(n)-[r]->(m)",
+                                  "args": {
+                                    "DbHits": 285,
+                                    "Rows": 192,
+                                    "EstimatedRows": 150256.5,
+                                    "PageCacheHits": 0,
+                                    "PageCacheMisses": 0,
+                                    "Details": "(n)-[r]->(m)",
+                                    "Id": 6
+                                  },
+                                  "children": [
+                                    {
+                                      "operator": "CacheProperties@neo4j",
+                                      "db_hits": 48,
+                                      "total_db_hits": 2328762,
+                                      "rows": 48,
+                                      "details": "cache[n.uuid]",
+                                      "args": {
+                                        "DbHits": 48,
+                                        "Rows": 48,
+                                        "EstimatedRows": 131991.0,
+                                        "PageCacheHits": 0,
+                                        "PageCacheMisses": 0,
+                                        "Details": "cache[n.uuid]",
+                                        "Id": 7
+                                      },
+                                      "children": [
+                                        {
+                                          "operator": "Filter@neo4j",
+                                          "db_hits": 2152725,
+                                          "total_db_hits": 2328714,
+                                          "rows": 48,
+                                          "details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLo",
+                                          "args": {
+                                            "DbHits": 2152725,
+                                            "Rows": 48,
+                                            "EstimatedRows": 131991.0,
+                                            "PageCacheHits": 0,
+                                            "PageCacheMisses": 0,
+                                            "Details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLower(coalesce(cache[n.name], $autostring_13)))) | replace(t, $autostring_1, $autostring_2))) IN $subject_names",
+                                            "Id": 8
+                                          },
+                                          "children": [
+                                            {
+                                              "operator": "AllNodesScan@neo4j",
+                                              "db_hits": 175989,
+                                              "total_db_hits": 175989,
+                                              "rows": 175988,
+                                              "details": "n",
+                                              "args": {
+                                                "DbHits": 175989,
+                                                "Rows": 175988,
+                                                "EstimatedRows": 175988.0,
+                                                "PageCacheHits": 0,
+                                                "PageCacheMisses": 0,
+                                                "Details": "n",
+                                                "Id": 9
+                                              },
+                                              "children": []
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "total_db_hits": 2333655,
+        "worst_operator": {
+          "operator": "Filter@neo4j",
+          "db_hits": 2152725,
+          "rows": 48,
+          "args": {
+            "DbHits": 2152725,
+            "Rows": 48,
+            "EstimatedRows": 131991.0,
+            "PageCacheHits": 0,
+            "PageCacheMisses": 0,
+            "Details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLower(coalesce(cache[n.name], $autostring_13)))) | replace(t, $autostring_1, $autostring_2))) IN $subject_names",
+            "Id": 8
+          }
+        },
+        "explain_ms": 16.559572000005573,
+        "explain": {
+          "operator": "ProduceResults@neo4j",
+          "db_hits": 0,
+          "total_db_hits": 0,
+          "rows": 0,
+          "details": "n_uuid, rel_type, pred_key",
+          "args": {
+            "EstimatedRows": 200.0,
+            "Details": "n_uuid, rel_type, pred_key",
+            "Id": 0
+          },
+          "children": [
+            {
+              "operator": "Projection@neo4j",
+              "db_hits": 0,
+              "total_db_hits": 0,
+              "rows": 0,
+              "details": "cache[n.uuid] AS n_uuid, type(r) AS rel_type",
+              "args": {
+                "EstimatedRows": 200.0,
+                "Details": "cache[n.uuid] AS n_uuid, type(r) AS rel_type",
+                "Id": 1
+              },
+              "children": [
+                {
+                  "operator": "Skip@neo4j",
+                  "db_hits": 0,
+                  "total_db_hits": 0,
+                  "rows": 0,
+                  "details": "0",
+                  "args": {
+                    "EstimatedRows": 200.0,
+                    "Details": "0",
+                    "Id": 2
+                  },
+                  "children": [
+                    {
+                      "operator": "Top@neo4j",
+                      "db_hits": 0,
+                      "total_db_hits": 0,
+                      "rows": 0,
+                      "details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC LIMIT 200 + 0",
+                      "args": {
+                        "EstimatedRows": 200.0,
+                        "Details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC LIMIT 200 + 0",
+                        "Id": 3
+                      },
+                      "children": [
+                        {
+                          "operator": "Projection@neo4j",
+                          "db_hits": 0,
+                          "total_db_hits": 0,
+                          "rows": 0,
+                          "details": "cache[n.uuid] AS `n.uuid`, r.uuid AS `r.uuid`",
+                          "args": {
+                            "EstimatedRows": 150256.5,
+                            "Details": "cache[n.uuid] AS `n.uuid`, r.uuid AS `r.uuid`",
+                            "Id": 4
+                          },
+                          "children": [
+                            {
+                              "operator": "Projection@neo4j",
+                              "db_hits": 0,
+                              "total_db_hits": 0,
+                              "rows": 0,
+                              "details": "reduce(s = reduce(t = reduce(s = $autostring_27, i IN range($autoint_28, size(toUpper(coalesce(type(r), $autostring_29))) - $autoint_30) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_21)), i, $autoint_22) =~ $autostring_23 THEN substring(toUpper(coalesce(type(r), $autostring_24)), i, $autoint_25)\n  ELSE $autostring_26\nEND), i IN range($autoint_31, size(toUpper(coalesce(type(r),",
+                              "args": {
+                                "EstimatedRows": 150256.5,
+                                "Details": "reduce(s = reduce(t = reduce(s = $autostring_27, i IN range($autoint_28, size(toUpper(coalesce(type(r), $autostring_29))) - $autoint_30) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_21)), i, $autoint_22) =~ $autostring_23 THEN substring(toUpper(coalesce(type(r), $autostring_24)), i, $autoint_25)\n  ELSE $autostring_26\nEND), i IN range($autoint_31, size(toUpper(coalesce(type(r), $autostring_32)))) | replace(t, $autostring_19, $autostring_20)), j IN range($autoint_33, size(toUpper(coalesce(type(r), $autostring_34)))) | CASE\n  WHEN s STARTS WITH $autostring_14 THEN substring(s, $autoint_15)\n  WHEN s ENDS WITH $autostring_16 THEN substring(s, $autoint_17, size(s) - $autoint_18)\n  ELSE s\nEND) AS pred_key",
+                                "Id": 5
+                              },
+                              "children": [
+                                {
+                                  "operator": "Expand(All)@neo4j",
+                                  "db_hits": 0,
+                                  "total_db_hits": 0,
+                                  "rows": 0,
+                                  "details": "(n)-[r]->(m)",
+                                  "args": {
+                                    "EstimatedRows": 150256.5,
+                                    "Details": "(n)-[r]->(m)",
+                                    "Id": 6
+                                  },
+                                  "children": [
+                                    {
+                                      "operator": "CacheProperties@neo4j",
+                                      "db_hits": 0,
+                                      "total_db_hits": 0,
+                                      "rows": 0,
+                                      "details": "cache[n.uuid]",
+                                      "args": {
+                                        "EstimatedRows": 131991.0,
+                                        "Details": "cache[n.uuid]",
+                                        "Id": 7
+                                      },
+                                      "children": [
+                                        {
+                                          "operator": "Filter@neo4j",
+                                          "db_hits": 0,
+                                          "total_db_hits": 0,
+                                          "rows": 0,
+                                          "details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLo",
+                                          "args": {
+                                            "EstimatedRows": 131991.0,
+                                            "Details": "trim($autostring_0, reduce(t = reduce(s = $autostring_8, i IN range($autoint_9, size(toLower(coalesce(cache[n.name], $autostring_10))) - $autoint_11) | s + CASE\n  WHEN $name_whitespace CONTAINS substring(toLower(coalesce(cache[n.name], $autostring_3)), i, $autoint_4) THEN $autostring_5\n  ELSE substring(toLower(coalesce(n.name, $autostring_6)), i, $autoint_7)\nEND), i IN range($autoint_12, size(toLower(coalesce(cache[n.name], $autostring_13)))) | replace(t, $autostring_1, $autostring_2))) IN $subject_names",
+                                            "Id": 8
+                                          },
+                                          "children": [
+                                            {
+                                              "operator": "AllNodesScan@neo4j",
+                                              "db_hits": 0,
+                                              "total_db_hits": 0,
+                                              "rows": 0,
+                                              "details": "n",
+                                              "args": {
+                                                "EstimatedRows": 175988.0,
+                                                "Details": "n",
+                                                "Id": 9
+                                              },
+                                              "children": []
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "full_page_profile": {
+        "query": "MATCH (n)-[r]->(m)\nWITH n, r, m, reduce(s = reduce(t = reduce(s = '', i IN range(0, size(toUpper(coalesce(type(r), ''))) - 1) | s + CASE WHEN substring(toUpper(coalesce(type(r), '')), i, 1) =~ '[A-Z0-9]' THEN substring(toUpper(coalesce(type(r), '')), i, 1) ELSE '_' END), i IN range(0, size(toUpper(coalesce(type(r), '')))) | replace(t, '__', '_')), j IN range(0, size(toUpper(coalesce(type(r), '')))) | CASE WHEN s STARTS WITH '_' THEN substring(s, 1) WHEN s ENDS WITH '_' THEN substring(s, 0, size(s) - 1) ELSE s END) AS pred_key\nRETURN n['uuid'] AS n_uuid, type(r) AS rel_type, pred_key\nORDER BY n['uuid'], pred_key, r['uuid'], elementId(r)\nSKIP 0 LIMIT 200",
+        "profile_ms": 1223.323640999979,
+        "returned_rows": 200,
+        "profile": {
+          "operator": "ProduceResults@neo4j",
+          "db_hits": 0,
+          "total_db_hits": 4667793,
+          "rows": 200,
+          "details": "n_uuid, rel_type, pred_key",
+          "args": {
+            "DbHits": 0,
+            "Rows": 200,
+            "EstimatedRows": 200.0,
+            "PageCacheHits": 0,
+            "PageCacheMisses": 0,
+            "Details": "n_uuid, rel_type, pred_key",
+            "Id": 0
+          },
+          "children": [
+            {
+              "operator": "Projection@neo4j",
+              "db_hits": 200,
+              "total_db_hits": 4667793,
+              "rows": 200,
+              "details": "type(r) AS rel_type",
+              "args": {
+                "DbHits": 200,
+                "Rows": 200,
+                "EstimatedRows": 200.0,
+                "PageCacheHits": 0,
+                "PageCacheMisses": 0,
+                "Details": "type(r) AS rel_type",
+                "Id": 1
+              },
+              "children": [
+                {
+                  "operator": "Skip@neo4j",
+                  "db_hits": 0,
+                  "total_db_hits": 4667593,
+                  "rows": 200,
+                  "details": "0",
+                  "args": {
+                    "DbHits": 0,
+                    "Rows": 200,
+                    "EstimatedRows": 200.0,
+                    "PageCacheHits": 0,
+                    "PageCacheMisses": 0,
+                    "Details": "0",
+                    "Id": 2
+                  },
+                  "children": [
+                    {
+                      "operator": "PartialTop@neo4j",
+                      "db_hits": 0,
+                      "total_db_hits": 4667593,
+                      "rows": 200,
+                      "details": "n_uuid ASC, pred_key ASC, `r.uuid` ASC, `elementId(r)` ASC LIMIT 200 + 0",
+                      "args": {
+                        "DbHits": 0,
+                        "Rows": 200,
+                        "EstimatedRows": 200.0,
+                        "PageCacheHits": 0,
+                        "PageCacheMisses": 0,
+                        "Details": "n_uuid ASC, pred_key ASC, `r.uuid` ASC, `elementId(r)` ASC LIMIT 200 + 0",
+                        "Id": 3
+                      },
+                      "children": [
+                        {
+                          "operator": "Projection@neo4j",
+                          "db_hits": 0,
+                          "total_db_hits": 4667593,
+                          "rows": 201,
+                          "details": "cache[r.uuid] AS `r.uuid`, elementId(r) AS `elementId(r)`",
+                          "args": {
+                            "DbHits": 0,
+                            "Rows": 201,
+                            "EstimatedRows": 200.00000000000003,
+                            "PageCacheHits": 0,
+                            "PageCacheMisses": 0,
+                            "Details": "cache[r.uuid] AS `r.uuid`, elementId(r) AS `elementId(r)`",
+                            "Id": 4
+                          },
+                          "children": [
+                            {
+                              "operator": "Projection@neo4j",
+                              "db_hits": 0,
+                              "total_db_hits": 4667593,
+                              "rows": 201,
+                              "details": "cache[n.uuid] AS n_uuid",
+                              "args": {
+                                "DbHits": 0,
+                                "Rows": 201,
+                                "EstimatedRows": 200.00000000000003,
+                                "PageCacheHits": 0,
+                                "PageCacheMisses": 0,
+                                "Details": "cache[n.uuid] AS n_uuid",
+                                "Id": 5
+                              },
+                              "children": [
+                                {
+                                  "operator": "Sort@neo4j",
+                                  "db_hits": 0,
+                                  "total_db_hits": 4667593,
+                                  "rows": 201,
+                                  "details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC",
+                                  "args": {
+                                    "DbHits": 0,
+                                    "Rows": 201,
+                                    "EstimatedRows": 200.00000000000003,
+                                    "PageCacheHits": 0,
+                                    "PageCacheMisses": 0,
+                                    "Details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC",
+                                    "Id": 6
+                                  },
+                                  "children": [
+                                    {
+                                      "operator": "Projection@neo4j",
+                                      "db_hits": 400684,
+                                      "total_db_hits": 4667593,
+                                      "rows": 200342,
+                                      "details": "cache[n.uuid] AS `n.uuid`, cache[r.uuid] AS `r.uuid`",
+                                      "args": {
+                                        "DbHits": 400684,
+                                        "Rows": 200342,
+                                        "EstimatedRows": 200342.0,
+                                        "PageCacheHits": 0,
+                                        "PageCacheMisses": 0,
+                                        "Details": "cache[n.uuid] AS `n.uuid`, cache[r.uuid] AS `r.uuid`",
+                                        "Id": 7
+                                      },
+                                      "children": [
+                                        {
+                                          "operator": "Projection@neo4j",
+                                          "db_hits": 4066567,
+                                          "total_db_hits": 4266909,
+                                          "rows": 200342,
+                                          "details": "reduce(s = reduce(t = reduce(s = $autostring_13, i IN range($autoint_14, size(toUpper(coalesce(type(r), $autostring_15))) - $autoint_16) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_7)), i, $autoint_8) =~ $autostring_9 THEN substring(toUpper(coalesce(type(r), $autostring_10)), i, $autoint_11)\n  ELSE $autostring_12\nEND), i IN range($autoint_17, size(toUpper(coalesce(type(r), $a",
+                                          "args": {
+                                            "DbHits": 4066567,
+                                            "Rows": 200342,
+                                            "EstimatedRows": 200342.0,
+                                            "PageCacheHits": 0,
+                                            "PageCacheMisses": 0,
+                                            "Details": "reduce(s = reduce(t = reduce(s = $autostring_13, i IN range($autoint_14, size(toUpper(coalesce(type(r), $autostring_15))) - $autoint_16) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_7)), i, $autoint_8) =~ $autostring_9 THEN substring(toUpper(coalesce(type(r), $autostring_10)), i, $autoint_11)\n  ELSE $autostring_12\nEND), i IN range($autoint_17, size(toUpper(coalesce(type(r), $autostring_18)))) | replace(t, $autostring_5, $autostring_6)), j IN range($autoint_19, size(toUpper(coalesce(type(r), $autostring_20)))) | CASE\n  WHEN s STARTS WITH $autostring_0 THEN substring(s, $autoint_1)\n  WHEN s ENDS WITH $autostring_2 THEN substring(s, $autoint_3, size(s) - $autoint_4)\n  ELSE s\nEND) AS pred_key",
+                                            "Id": 8
+                                          },
+                                          "children": [
+                                            {
+                                              "operator": "DirectedAllRelationshipsScan@neo4j",
+                                              "db_hits": 200342,
+                                              "total_db_hits": 200342,
+                                              "rows": 200342,
+                                              "details": "(n)-[r]->(m)",
+                                              "args": {
+                                                "DbHits": 200342,
+                                                "Rows": 200342,
+                                                "EstimatedRows": 200342.0,
+                                                "PageCacheHits": 0,
+                                                "PageCacheMisses": 0,
+                                                "Details": "(n)-[r]->(m)",
+                                                "Id": 9
+                                              },
+                                              "children": []
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "total_db_hits": 4667793,
+        "worst_operator": {
+          "operator": "Projection@neo4j",
+          "db_hits": 4066567,
+          "rows": 200342,
+          "args": {
+            "DbHits": 4066567,
+            "Rows": 200342,
+            "EstimatedRows": 200342.0,
+            "PageCacheHits": 0,
+            "PageCacheMisses": 0,
+            "Details": "reduce(s = reduce(t = reduce(s = $autostring_13, i IN range($autoint_14, size(toUpper(coalesce(type(r), $autostring_15))) - $autoint_16) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_7)), i, $autoint_8) =~ $autostring_9 THEN substring(toUpper(coalesce(type(r), $autostring_10)), i, $autoint_11)\n  ELSE $autostring_12\nEND), i IN range($autoint_17, size(toUpper(coalesce(type(r), $autostring_18)))) | replace(t, $autostring_5, $autostring_6)), j IN range($autoint_19, size(toUpper(coalesce(type(r), $autostring_20)))) | CASE\n  WHEN s STARTS WITH $autostring_0 THEN substring(s, $autoint_1)\n  WHEN s ENDS WITH $autostring_2 THEN substring(s, $autoint_3, size(s) - $autoint_4)\n  ELSE s\nEND) AS pred_key",
+            "Id": 8
+          }
+        }
+      }
+    }
+  ],
+  "worst_query": {
+    "tier": 200000,
+    "kind": "full_page_profile",
+    "profile_ms": 1223.323640999979,
+    "total_db_hits": 4667793,
+    "query": "MATCH (n)-[r]->(m)\nWITH n, r, m, reduce(s = reduce(t = reduce(s = '', i IN range(0, size(toUpper(coalesce(type(r), ''))) - 1) | s + CASE WHEN substring(toUpper(coalesce(type(r), '')), i, 1) =~ '[A-Z0-9]' THEN substring(toUpper(coalesce(type(r), '')), i, 1) ELSE '_' END), i IN range(0, size(toUpper(coalesce(type(r), '')))) | replace(t, '__', '_')), j IN range(0, size(toUpper(coalesce(type(r), '')))) | CASE WHEN s STARTS WITH '_' THEN substring(s, 1) WHEN s ENDS WITH '_' THEN substring(s, 0, size(s) - 1) ELSE s END) AS pred_key\nRETURN n['uuid'] AS n_uuid, type(r) AS rel_type, pred_key\nORDER BY n['uuid'], pred_key, r['uuid'], elementId(r)\nSKIP 0 LIMIT 200",
+    "operator": "Projection@neo4j",
+    "db_hits": 4066567,
+    "plan": {
+      "operator": "ProduceResults@neo4j",
+      "db_hits": 0,
+      "total_db_hits": 4667793,
+      "rows": 200,
+      "details": "n_uuid, rel_type, pred_key",
+      "args": {
+        "DbHits": 0,
+        "Rows": 200,
+        "EstimatedRows": 200.0,
+        "PageCacheHits": 0,
+        "PageCacheMisses": 0,
+        "Details": "n_uuid, rel_type, pred_key",
+        "Id": 0
+      },
+      "children": [
+        {
+          "operator": "Projection@neo4j",
+          "db_hits": 200,
+          "total_db_hits": 4667793,
+          "rows": 200,
+          "details": "type(r) AS rel_type",
+          "args": {
+            "DbHits": 200,
+            "Rows": 200,
+            "EstimatedRows": 200.0,
+            "PageCacheHits": 0,
+            "PageCacheMisses": 0,
+            "Details": "type(r) AS rel_type",
+            "Id": 1
+          },
+          "children": [
+            {
+              "operator": "Skip@neo4j",
+              "db_hits": 0,
+              "total_db_hits": 4667593,
+              "rows": 200,
+              "details": "0",
+              "args": {
+                "DbHits": 0,
+                "Rows": 200,
+                "EstimatedRows": 200.0,
+                "PageCacheHits": 0,
+                "PageCacheMisses": 0,
+                "Details": "0",
+                "Id": 2
+              },
+              "children": [
+                {
+                  "operator": "PartialTop@neo4j",
+                  "db_hits": 0,
+                  "total_db_hits": 4667593,
+                  "rows": 200,
+                  "details": "n_uuid ASC, pred_key ASC, `r.uuid` ASC, `elementId(r)` ASC LIMIT 200 + 0",
+                  "args": {
+                    "DbHits": 0,
+                    "Rows": 200,
+                    "EstimatedRows": 200.0,
+                    "PageCacheHits": 0,
+                    "PageCacheMisses": 0,
+                    "Details": "n_uuid ASC, pred_key ASC, `r.uuid` ASC, `elementId(r)` ASC LIMIT 200 + 0",
+                    "Id": 3
+                  },
+                  "children": [
+                    {
+                      "operator": "Projection@neo4j",
+                      "db_hits": 0,
+                      "total_db_hits": 4667593,
+                      "rows": 201,
+                      "details": "cache[r.uuid] AS `r.uuid`, elementId(r) AS `elementId(r)`",
+                      "args": {
+                        "DbHits": 0,
+                        "Rows": 201,
+                        "EstimatedRows": 200.00000000000003,
+                        "PageCacheHits": 0,
+                        "PageCacheMisses": 0,
+                        "Details": "cache[r.uuid] AS `r.uuid`, elementId(r) AS `elementId(r)`",
+                        "Id": 4
+                      },
+                      "children": [
+                        {
+                          "operator": "Projection@neo4j",
+                          "db_hits": 0,
+                          "total_db_hits": 4667593,
+                          "rows": 201,
+                          "details": "cache[n.uuid] AS n_uuid",
+                          "args": {
+                            "DbHits": 0,
+                            "Rows": 201,
+                            "EstimatedRows": 200.00000000000003,
+                            "PageCacheHits": 0,
+                            "PageCacheMisses": 0,
+                            "Details": "cache[n.uuid] AS n_uuid",
+                            "Id": 5
+                          },
+                          "children": [
+                            {
+                              "operator": "Sort@neo4j",
+                              "db_hits": 0,
+                              "total_db_hits": 4667593,
+                              "rows": 201,
+                              "details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC",
+                              "args": {
+                                "DbHits": 0,
+                                "Rows": 201,
+                                "EstimatedRows": 200.00000000000003,
+                                "PageCacheHits": 0,
+                                "PageCacheMisses": 0,
+                                "Details": "`n.uuid` ASC, pred_key ASC, `r.uuid` ASC",
+                                "Id": 6
+                              },
+                              "children": [
+                                {
+                                  "operator": "Projection@neo4j",
+                                  "db_hits": 400684,
+                                  "total_db_hits": 4667593,
+                                  "rows": 200342,
+                                  "details": "cache[n.uuid] AS `n.uuid`, cache[r.uuid] AS `r.uuid`",
+                                  "args": {
+                                    "DbHits": 400684,
+                                    "Rows": 200342,
+                                    "EstimatedRows": 200342.0,
+                                    "PageCacheHits": 0,
+                                    "PageCacheMisses": 0,
+                                    "Details": "cache[n.uuid] AS `n.uuid`, cache[r.uuid] AS `r.uuid`",
+                                    "Id": 7
+                                  },
+                                  "children": [
+                                    {
+                                      "operator": "Projection@neo4j",
+                                      "db_hits": 4066567,
+                                      "total_db_hits": 4266909,
+                                      "rows": 200342,
+                                      "details": "reduce(s = reduce(t = reduce(s = $autostring_13, i IN range($autoint_14, size(toUpper(coalesce(type(r), $autostring_15))) - $autoint_16) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_7)), i, $autoint_8) =~ $autostring_9 THEN substring(toUpper(coalesce(type(r), $autostring_10)), i, $autoint_11)\n  ELSE $autostring_12\nEND), i IN range($autoint_17, size(toUpper(coalesce(type(r), $a",
+                                      "args": {
+                                        "DbHits": 4066567,
+                                        "Rows": 200342,
+                                        "EstimatedRows": 200342.0,
+                                        "PageCacheHits": 0,
+                                        "PageCacheMisses": 0,
+                                        "Details": "reduce(s = reduce(t = reduce(s = $autostring_13, i IN range($autoint_14, size(toUpper(coalesce(type(r), $autostring_15))) - $autoint_16) | s + CASE\n  WHEN substring(toUpper(coalesce(type(r), $autostring_7)), i, $autoint_8) =~ $autostring_9 THEN substring(toUpper(coalesce(type(r), $autostring_10)), i, $autoint_11)\n  ELSE $autostring_12\nEND), i IN range($autoint_17, size(toUpper(coalesce(type(r), $autostring_18)))) | replace(t, $autostring_5, $autostring_6)), j IN range($autoint_19, size(toUpper(coalesce(type(r), $autostring_20)))) | CASE\n  WHEN s STARTS WITH $autostring_0 THEN substring(s, $autoint_1)\n  WHEN s ENDS WITH $autostring_2 THEN substring(s, $autoint_3, size(s) - $autoint_4)\n  ELSE s\nEND) AS pred_key",
+                                        "Id": 8
+                                      },
+                                      "children": [
+                                        {
+                                          "operator": "DirectedAllRelationshipsScan@neo4j",
+                                          "db_hits": 200342,
+                                          "total_db_hits": 200342,
+                                          "rows": 200342,
+                                          "details": "(n)-[r]->(m)",
+                                          "args": {
+                                            "DbHits": 200342,
+                                            "Rows": 200342,
+                                            "EstimatedRows": 200342.0,
+                                            "PageCacheHits": 0,
+                                            "PageCacheMisses": 0,
+                                            "Details": "(n)-[r]->(m)",
+                                            "Id": 9
+                                          },
+                                          "children": []
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "normalization_notes": "At 1000 relationships, a 200-row full scan page took 40.265904000023056 ms with 30774 db hits; the name-match page took 61.96321900000612 ms with 31191 db hits. At 10000 relationships, a 200-row full scan page took 97.67810799996823 ms with 245760 db hits; the name-match page took 119.74032000000534 ms with 124701 db hits. At 50000 relationships, a 200-row full scan page took 305.3516859999945 ms with 1179829 db hits; the name-match page took 263.7554010000258 ms with 584215 db hits. At 200000 relationships, a 200-row full scan page took 1223.323640999979 ms with 4667793 db hits; the name-match page took 1014.9596350001957 ms with 2333655 db hits. Both queries compute `pred_key` with nested Cypher `reduce` over each relationship type (uppercase, map non-[A-Z0-9] to `_`, collapse, strip) and then `ORDER BY` that expression. Name matching adds a second per-row `reduce` over `n.name` (lowercase, map whitespace, collapse, trim). Those expressions are not index-backed, so cost grows with relationship count times name/type length rather than with the SKIP/LIMIT page size.",
+  "recommendations": [
+    "Keep the default `CONFLICT_DETECT_MAX_RELATIONSHIPS=10000` for on-demand full scans. A single pass only sees the first ~10k groups in `(subject_uuid, pred_key)` order; conflicts on later subjects are missed until a cursor continuation or a scoped ingest scan.",
+    "Create a RANGE index on `n.uuid` (all labels that participate in conflict scans). Product persist already `MATCH`es by uuid; without an index, ingest and scoped scans degrade.",
+    "Do not rely on a RANGE index on `n.name` for conflict name matching: the Cypher `reduce` rewrites the value before comparison, so the planner cannot use the index.",
+    "Store a `name_key` / `pred_key` property at write time (Python `normalize_value` / `normalize_predicate`) and index those, instead of normalizing in Cypher on every scan.",
+    "Ingest-time detection (`CONFLICT_DETECT_ON_INGEST`) should stay scoped to the batch's fact/subject uuids. Passing near-duplicate `subject_names` into the Cypher `reduce` matcher is a full relationship scan; at 200k relationships that path was p95 ~54s per ingest.",
+    "Event-hub filler (`HAS_TAG` on a popular EVENT) can push a capped scan past the requested limit via the spine-keep path; treat `truncated=true` plus `scanned_relationships > cap` as expected, not a hard bound.",
+    "Leave leftover-pair judging off unless a batch actually produces leftover pairs; would-be calls are `ceil(min(pairs, 20) / 10)` per scan.",
+    "At the largest tier (200000), default-cap scan loaded 9676 of 200342 relationships in 76933.27509200003 ms (truncated=True). Do not run uncapped scans on graphs that size.",
+    "Safe ingest-on name-match ceiling is below 50k relationships unless `name_key` is stored: scan p50 was 1043.1047949999765 ms at 50k and p95 54198.235035200065 ms at the largest tier."
+  ],
+  "bugs": [],
+  "late_uuid_probe": {
+    "capped_full": {
+      "ms": 74732.8,
+      "error": null,
+      "truncated": true,
+      "scanned_relationships": 9676,
+      "total_relationships": 200344,
+      "late_hit": false,
+      "open": 264
+    },
+    "scoped": {
+      "ms": 4033.1,
+      "error": null,
+      "truncated": false,
+      "scanned_relationships": 2,
+      "total_relationships": 2,
+      "late_hit": true,
+      "open": 1,
+      "llm_pairs_total": 0
+    }
+  }
+}
