@@ -45,6 +45,7 @@ logger = logging.getLogger(__name__)
 
 _REL_PAGE = 200
 _LLM_BATCH = 10
+_EVENT_HUB_SPINE_PER_EVENT = 2
 
 
 class VerificationPermissionDenied(PermissionError):
@@ -1689,7 +1690,19 @@ def _load_triples(
         truncated = False
 
     if complete_hubs and not relationship_uuids:
-        scanned = _complete_event_hub_triples(graph, brain_id, scanned)
+        scanned, hub_stats = _complete_event_hub_triples(
+            graph,
+            brain_id,
+            scanned,
+            max_relationships=max_relationships,
+        )
+        if hub_stats.get("truncated"):
+            truncated = True
+        if (
+            max_relationships is not None
+            and len(scanned) > max_relationships
+        ):
+            truncated = True
 
     cursor_out = None
     if last_group is not None:
@@ -1736,21 +1749,122 @@ def _event_ids_from_triples(triples: Iterable[Any]) -> list[str]:
     return ids
 
 
-def _complete_event_hub_triples(
-    graph: Any, brain_id: str, triples: list[Any]
+def _relationship_budget_remaining(
+    max_relationships: int | None, scanned: int
+) -> int | None:
+    if max_relationships is None:
+        return None
+    return max(0, int(max_relationships) - int(scanned))
+
+
+def _event_hub_keep_cap(
+    max_relationships: int | None, scanned: int, event_count: int
+) -> int | None:
+    remaining = _relationship_budget_remaining(max_relationships, scanned)
+    if remaining is None:
+        return None
+    if remaining > 0:
+        return remaining
+    return _EVENT_HUB_SPINE_PER_EVENT * max(int(event_count), 0)
+
+
+def _is_event_hub_spine(triple: Any, event_ids: set[str]) -> bool:
+    if not triple or len(triple) < 3:
+        return False
+    pred = normalize_predicate(getattr(triple[1], "name", "") or "")
+    subject = str(getattr(triple[0], "uuid", "") or "").strip()
+    obj = str(getattr(triple[2], "uuid", "") or "").strip()
+    if pred in _EVENT_TARGET_PREDICATES and subject in event_ids:
+        return True
+    if obj in event_ids and (
+        pred in _ACTOR_EVENT_PREDICATES or pred.startswith("HAS_")
+    ):
+        return True
+    return False
+
+
+def _prefer_event_hub_triples(
+    extra: Iterable[Any],
+    existing: Iterable[Any],
+    event_ids: set[str],
+    keep_cap: int | None,
 ) -> list[Any]:
+    seen: set[str] = set()
+    for triple in existing or []:
+        rel = _triple_relationship_uuid(triple)
+        if rel:
+            seen.add(rel)
+    spine: list[Any] = []
+    rest: list[Any] = []
+    for triple in extra or []:
+        rel = _triple_relationship_uuid(triple)
+        key = rel or str(id(triple))
+        if key in seen:
+            continue
+        seen.add(key)
+        if _is_event_hub_spine(triple, event_ids):
+            spine.append(triple)
+        else:
+            rest.append(triple)
+    ordered = [*spine, *rest]
+    if keep_cap is None:
+        return ordered
+    return ordered[: max(int(keep_cap), 0)]
+
+
+def _complete_event_hub_triples(
+    graph: Any,
+    brain_id: str,
+    triples: list[Any],
+    max_relationships: int | None = None,
+) -> tuple[list[Any], dict[str, Any]]:
+    empty_stats = {"scanned": 0, "total": 0, "truncated": False}
     event_ids = _event_ids_from_triples(triples)
     if not event_ids:
-        return triples
-    extra, _stats = _load_triples(
+        return triples, empty_stats
+    remaining = _relationship_budget_remaining(max_relationships, len(triples))
+    keep_cap = _event_hub_keep_cap(
+        max_relationships, len(triples), len(event_ids)
+    )
+    if keep_cap == 0:
+        return triples, {
+            "scanned": 0,
+            "total": 0,
+            "truncated": remaining == 0,
+        }
+    fetch_cap = None if keep_cap is None else max(keep_cap, _REL_PAGE)
+    extra, stats = _load_triples(
         graph,
         brain_id,
         event_ids,
         object_uuids=event_ids,
-        max_relationships=None,
+        max_relationships=fetch_cap,
         complete_hubs=False,
     )
-    return _merge_triples(triples, extra)
+    event_id_set = set(event_ids)
+    chosen = _prefer_event_hub_triples(
+        extra, triples, event_id_set, keep_cap
+    )
+    merged = _merge_triples(triples, chosen)
+    hub_truncated = bool(stats.get("truncated"))
+    extra_total = stats.get("total")
+    if keep_cap is not None and extra_total is not None:
+        already = {
+            _triple_relationship_uuid(item)
+            for item in triples
+            if _triple_relationship_uuid(item)
+        }
+        new_available = max(int(extra_total) - len(already), 0)
+        if new_available > len(chosen):
+            hub_truncated = True
+    if keep_cap is not None and len(chosen) >= keep_cap:
+        if extra_total is None or int(extra_total) > len(merged):
+            hub_truncated = True
+    return merged, {
+        "scanned": len(chosen),
+        "total": extra_total,
+        "truncated": hub_truncated,
+    }
 
 
 def _scope_claim_anchors(
@@ -1783,23 +1897,33 @@ def _expand_scoped_claim_triples(
     max_relationships: int | None,
 ) -> tuple[list[Any], dict[str, Any]]:
     extra_ids, names = _scope_claim_anchors(triples, seed_ids)
+    remaining = _relationship_budget_remaining(max_relationships, len(triples))
+    stats = dict(scan_stats)
+    if remaining == 0:
+        stats["scanned"] = len(triples)
+        stats["truncated"] = True
+        return triples, stats
     extra, extra_stats = _load_triples(
         graph,
         brain_id,
         extra_ids or None,
-        max_relationships=max_relationships,
+        max_relationships=remaining,
         object_uuids=extra_ids or None,
         subject_names=names or None,
         complete_hubs=True,
     )
     merged = _merge_triples(triples, extra)
-    stats = dict(scan_stats)
     stats["scanned"] = len(merged)
     if extra_stats.get("total") is not None:
         stats["total"] = extra_stats.get("total")
     stats["truncated"] = bool(
         scan_stats.get("truncated") or extra_stats.get("truncated")
     )
+    if (
+        max_relationships is not None
+        and len(merged) > max_relationships
+    ):
+        stats["truncated"] = True
     return merged, stats
 
 

@@ -23,6 +23,7 @@ from src.core.saving.conflicts import (
     judge_semantic_pairs,
     maybe_detect_after_ingest,
     normalize_predicate,
+    normalize_value,
     open_conflicts_by_fact_ids,
     pair_key_for,
     parse_date_value,
@@ -38,7 +39,11 @@ from src.core.saving.conflicts import (
     values_equivalent,
 )
 from src.core.saving.conflict_report import build_report, render_markdown
-from src.lib.neo4j.client import cypher_normalize_predicate
+from src.lib.neo4j.client import (
+    VALUE_WHITESPACE_CHARS,
+    cypher_normalize_predicate,
+    cypher_normalize_value,
+)
 from src.services.mcp.conflicts import (
     conflict_report_tool,
     dismiss_conflict_tool,
@@ -3056,6 +3061,37 @@ class ConflictScanCursorTests(unittest.TestCase):
                 raw,
             )
 
+    def test_cypher_normalize_value_matches_python(self):
+        import re
+
+        live_whitespace = "".join(
+            chr(i) for i in range(0x110000) if re.search(r"\s", chr(i))
+        )
+        self.assertEqual(VALUE_WHITESPACE_CHARS, live_whitespace)
+        cases = (
+            None,
+            "",
+            "  ",
+            "Foo",
+            "  Foo  ",
+            "Foo   Bar",
+            "Foo\t\tBar",
+            "Foo\nBar",
+            "  Kestrel   X2\t pump  ",
+            "\u00a0Company  ",
+            "A\u2003B",
+            "company\r\nname",
+            "  café   ",
+        )
+        self.assertEqual(cypher_normalize_value(None), "")
+        self.assertEqual(normalize_value(None), "")
+        for raw in cases:
+            self.assertEqual(
+                cypher_normalize_value(raw),
+                normalize_value(raw),
+                raw,
+            )
+
     def test_punctuation_predicate_aliases_stay_in_one_group(self):
         def named(subject, fact_id, predicate, value):
             return _triple(
@@ -3803,6 +3839,105 @@ class EventHubClaimTests(unittest.TestCase):
         self.assertEqual(open_rows, [])
         self.assertTrue(found.truncated)
         self.assertGreaterEqual(found.scanned_relationships, 2)
+        self.assertEqual(found.llm_pairs_total, 0)
+
+    def test_capped_scan_does_not_unbounded_load_event_hubs(self):
+        actor = _node("aaa-actor", "Kestrel X2 pump", ["PRODUCT"])
+        event = _node("mmm-event", "Costs", ["EVENT"])
+        triples = [
+            _triple(
+                actor,
+                _pred(
+                    "actor",
+                    "HAS_COST",
+                    {"source_key": "paste:qan1"},
+                    description="Costs 12400",
+                    amount=12400,
+                ),
+                event,
+            ),
+            _triple(
+                event,
+                _pred(
+                    "tgt",
+                    "TARGETED",
+                    {"source_key": "paste:qan1"},
+                    description="12400",
+                    amount=12400,
+                ),
+                actor,
+            ),
+        ]
+        for i in range(250):
+            triples.append(
+                _triple(
+                    _node(f"zzz-fill-{i:03d}", "Filler"),
+                    _pred(
+                        f"fill-{i}",
+                        "RELATED_TO",
+                        {"source_key": f"fill-{i}"},
+                    ),
+                    event,
+                )
+            )
+        graph = FakeGraph(triples)
+        found = detect_conflicts(
+            MemoryConflictStore(),
+            graph,
+            "brain",
+            use_llm=False,
+            max_relationships=1,
+        )
+        self.assertTrue(found.truncated)
+        self.assertGreaterEqual(found.scanned_relationships, 2)
+        self.assertLess(found.scanned_relationships, 50)
+        self.assertEqual(found.llm_pairs_total, 0)
+        hub_calls = [
+            call for call in graph.calls if call.get("object_uuids")
+        ]
+        self.assertTrue(hub_calls)
+        self.assertFalse(
+            any((call.get("skip") or 0) >= 200 for call in hub_calls)
+        )
+        claim_keys = set(found.scanned_claim_keys)
+        self.assertIn(claim_key_for("aaa-actor", "HAS_COST"), claim_keys)
+        self.assertIn(claim_key_for("mmm-event", "TARGETED"), claim_keys)
+
+    def test_common_subject_name_does_not_ignore_scan_cap(self):
+        seed = _node("seed-co", "company", ["ORGANIZATION"])
+        triples = [
+            _triple(
+                seed,
+                _pred(
+                    "seed-f",
+                    "HAS_WINDOW",
+                    {"source_key": "s0"},
+                    description="14 days",
+                ),
+                _node("seed-v", "14 days"),
+            )
+        ]
+        for i in range(80):
+            triples.append(
+                _triple(
+                    _node(f"co-{i:03d}", "company", ["ORGANIZATION"]),
+                    _pred(
+                        f"co-f-{i}",
+                        "HAS_WINDOW",
+                        {"source_key": f"s{i}"},
+                        description="30 days",
+                    ),
+                    _node(f"co-v-{i}", "30 days"),
+                )
+            )
+        found, _open_rows = self._open_conflicts(
+            triples,
+            subject_uuids=["seed-co"],
+            max_relationships=6,
+        )
+        self.assertTrue(found.truncated)
+        self.assertLessEqual(found.scanned_relationships, 6)
+        self.assertLess(found.scanned_relationships, 80)
         self.assertEqual(found.llm_pairs_total, 0)
 
     def test_same_price_different_formatting_is_not_a_conflict(self):

@@ -39,9 +39,11 @@ from src.constants.data import Observation
 from src.constants.kg import IdentificationParams, Node, Predicate
 from src.lib.cypher_safety import InvalidCypherIdentifier, clean_label
 from src.lib.neo4j import client as neo4j_client
+from src.core.saving.conflicts import normalize_value
 from src.lib.neo4j.client import (
     VALIDITY_INDEX_FAIL_BACKOFF_INITIAL_SECONDS,
     VALIDITY_INDEX_REFRESH_TTL_SECONDS,
+    VALUE_WHITESPACE_CHARS,
     _VALIDITY_REL_INDEX_KEYS,
     Neo4jClient,
     reset_validity_index_cache,
@@ -652,11 +654,34 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
         query, params, _db = client.driver.calls[0]
         self.assertIn("n['uuid'] IN $subject_uuids", query)
         self.assertIn("m['uuid'] IN $object_uuids", query)
-        self.assertIn("toLower(n['name']) IN $subject_names", query)
+        self.assertIn("IN $subject_names", query)
+        self.assertIn("$name_whitespace", query)
+        self.assertIn("toLower(coalesce(n['name'], ''))", query)
+        self.assertNotIn("toLower(n['name']) IN $subject_names", query)
         self.assertEqual(params["object_uuids"], [object_payload])
-        self.assertEqual(params["subject_names"], [name_payload.lower()])
+        self.assertEqual(params["subject_names"], [normalize_value(name_payload)])
+        self.assertEqual(params["name_whitespace"], VALUE_WHITESPACE_CHARS)
         self.assertNotIn(object_payload, query)
         self.assertNotIn(name_payload, query)
+
+    def test_list_validity_relationships_normalizes_name_whitespace_like_python(self):
+        client = _client()
+        odd_name = "  Kestrel   X2\t pump  "
+        client.list_validity_relationships(
+            "braina",
+            skip=0,
+            limit=5,
+            subject_names=[odd_name],
+        )
+        query, params, _db = client.driver.calls[0]
+        self.assertEqual(params["subject_names"], [normalize_value(odd_name)])
+        self.assertEqual(params["subject_names"], ["kestrel x2 pump"])
+        self.assertEqual(params["name_whitespace"], VALUE_WHITESPACE_CHARS)
+        self.assertIn("IN $subject_names", query)
+        self.assertIn("trim(", query)
+        self.assertIn("replace(t, '  ', ' ')", query)
+        self.assertNotIn(odd_name, query)
+        self.assertNotIn("kestrel x2 pump", query)
 
     def test_list_validity_relationships_pushes_window_into_cypher(self):
         client = _client()
