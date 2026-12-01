@@ -3,12 +3,19 @@ from __future__ import annotations
 from typing import Any
 
 from src.core.saving.conflict_report import build_report
-from src.core.auth.scopes import VERIFICATION_PERMISSION_DENIED
+from src.core.auth.scopes import (
+    CONFLICTS_LLM_PERMISSION_DENIED,
+    SCAN_LLM_HOST_DENIED,
+    VERIFICATION_PERMISSION_DENIED,
+    can_enable_scan_llm,
+)
 from src.core.saving.conflicts import (
     VerificationPermissionDenied,
+    conflict_detect_scan_llm_disallowed,
     dismiss_conflict,
     get_conflict,
     ingest_conflict_detect_warning,
+    invalidate_brain_conflict_detect_cache,
     list_conflicts,
     reopen_conflict,
     resolve_conflict_authorized,
@@ -272,6 +279,9 @@ def update_brain_settings_tool(
     *,
     authorized: bool,
     conflict_detect: str,
+    principal: str | None = None,
+    has_conflicts_llm: bool = False,
+    scopes: Any | None = None,
 ) -> dict[str, Any] | str:
     if not authorized:
         return "Unauthorized"
@@ -283,6 +293,20 @@ def update_brain_settings_tool(
         mode = parse_conflict_detect_mode(conflict_detect)
     except ValueError as exc:
         return f"Error: {exc}"
+    if mode == "scan_llm":
+        if conflict_detect_scan_llm_disallowed():
+            return (
+                f"Error: {SCAN_LLM_HOST_DENIED}: "
+                "scan_llm is disabled on this host"
+            )
+        allowed = has_conflicts_llm or can_enable_scan_llm(
+            principal=principal, scopes=scopes
+        )
+        if not allowed:
+            return (
+                f"Error: {CONFLICTS_LLM_PERMISSION_DENIED}: "
+                "conflicts-llm scope is required"
+            )
     try:
         brain = adapter.update_brain_settings(
             str(brain_id).strip(), conflict_detect=mode
@@ -298,6 +322,7 @@ def update_brain_settings_tool(
     mode_out = normalize_conflict_detect_mode(
         getattr(brain, "conflict_detect", mode)
     )
+    invalidate_brain_conflict_detect_cache(str(brain_id).strip())
     payload: dict[str, Any] = {
         "brain_id": str(brain_id).strip(),
         "conflict_detect": mode_out,

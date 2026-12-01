@@ -10,7 +10,16 @@ from src.constants.conflicts import (
     parse_conflict_detect_mode,
 )
 from src.constants.data import Brain
-from src.core.saving.conflicts import ingest_conflict_detect_warning
+from src.core.auth.scopes import (
+    CONFLICTS_LLM_PERMISSION_DENIED,
+    CONFLICTS_LLM_SCOPE,
+    SCAN_LLM_HOST_DENIED,
+)
+from src.core.saving.conflicts import (
+    ingest_conflict_detect_warning,
+    invalidate_brain_conflict_detect_cache,
+    reset_brain_conflict_detect_cache,
+)
 from src.services.api.errors import install_error_handlers
 from src.services.api.middlewares.auth import BrainPATMiddleware
 from src.services.api.routes.retrieve import retrieve_router
@@ -85,11 +94,13 @@ def test_get_and_put_settings():
         assert updated.json()["conflict_detect"] == "scan"
         assert store.get_brain("demo").conflict_detect == "scan"
 
-        llm = client.put(
+        denied = client.put(
             "/retrieve/settings", json={"conflict_detect": "scan_llm"}
         )
-        assert llm.status_code == 200
-        assert llm.json()["conflict_detect"] == "scan_llm"
+        assert denied.status_code == 403, denied.text
+        assert denied.json()["detail"] == "conflicts-llm scope is required"
+        assert denied.json()["error"]["code"] == CONFLICTS_LLM_PERMISSION_DENIED
+        assert store.get_brain("demo").conflict_detect == "scan"
 
         off = client.put("/retrieve/settings", json={"conflict_detect": "off"})
         assert off.status_code == 200
@@ -274,6 +285,8 @@ def test_put_settings_no_warning_below_threshold():
     @app.middleware("http")
     async def inject_brain(request: Request, call_next):
         request.state.brain_id = "demo"
+        request.state.principal = "brainpat:demo"
+        request.state.scopes = ["brainapi", CONFLICTS_LLM_SCOPE]
         return await call_next(request)
 
     app.include_router(retrieve_router)
@@ -295,8 +308,154 @@ def test_mcp_update_warns_when_brain_is_large():
         "src.core.saving.conflicts.count_brain_relationships", return_value=200_000
     ):
         updated = update_brain_settings_tool(
-            store, "demo", authorized=True, conflict_detect="scan_llm"
+            store,
+            "demo",
+            authorized=True,
+            conflict_detect="scan_llm",
+            has_conflicts_llm=True,
         )
     assert updated["conflict_detect"] == "scan_llm"
     assert updated["warning"] == CONFLICT_DETECT_LARGE_BRAIN_WARNING
     assert store.get_brain("demo").conflict_detect == "scan_llm"
+
+
+def _settings_client(store, *, principal="brainpat:demo", scopes=None):
+    app = FastAPI()
+    install_error_handlers(app)
+
+    @app.middleware("http")
+    async def inject_brain(request: Request, call_next):
+        request.state.brain_id = "demo"
+        request.state.principal = principal
+        request.state.scopes = list(scopes or ["brainapi"])
+        return await call_next(request)
+
+    app.include_router(retrieve_router)
+    return TestClient(app)
+
+
+def test_put_scan_llm_allowed_with_conflicts_llm_scope():
+    store = FakeBrainStore([Brain(name_key="demo", pat="secret")])
+    with patch("src.services.api.controllers.settings.data_adapter", store), patch(
+        "src.core.saving.conflicts.count_brain_relationships", return_value=0
+    ):
+        client = _settings_client(store, scopes=["brainapi", CONFLICTS_LLM_SCOPE])
+        updated = client.put(
+            "/retrieve/settings", json={"conflict_detect": "scan_llm"}
+        )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["conflict_detect"] == "scan_llm"
+    assert store.get_brain("demo").conflict_detect == "scan_llm"
+
+
+def test_put_scan_llm_allowed_with_system_pat_without_scope():
+    store = FakeBrainStore([Brain(name_key="demo", pat="secret")])
+    with patch("src.services.api.controllers.settings.data_adapter", store), patch(
+        "src.core.saving.conflicts.count_brain_relationships", return_value=0
+    ):
+        client = _settings_client(store, principal="system", scopes=["brainapi"])
+        updated = client.put(
+            "/retrieve/settings", json={"conflict_detect": "scan_llm"}
+        )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["conflict_detect"] == "scan_llm"
+
+
+def test_put_scan_llm_host_disallow_returns_403():
+    store = FakeBrainStore([Brain(name_key="demo", pat="secret")])
+    with patch.dict(os.environ, {"CONFLICT_DETECT_DISALLOW_SCAN_LLM": "true"}), patch(
+        "src.services.api.controllers.settings.data_adapter", store
+    ), patch("src.core.saving.conflicts.count_brain_relationships", return_value=0):
+        client = _settings_client(
+            store, principal="system", scopes=["brainapi", CONFLICTS_LLM_SCOPE]
+        )
+        denied = client.put(
+            "/retrieve/settings", json={"conflict_detect": "scan_llm"}
+        )
+        assert denied.status_code == 403, denied.text
+        assert denied.json()["detail"] == "scan_llm is disabled on this host"
+        assert denied.json()["error"]["code"] == SCAN_LLM_HOST_DENIED
+        assert store.get_brain("demo").conflict_detect == "off"
+        allowed = client.put("/retrieve/settings", json={"conflict_detect": "scan"})
+    assert allowed.status_code == 200, allowed.text
+    assert store.get_brain("demo").conflict_detect == "scan"
+
+
+def test_mcp_scan_llm_denied_without_scope():
+    store = FakeBrainStore([Brain(name_key="demo", pat="secret")])
+    denied = update_brain_settings_tool(
+        store, "demo", authorized=True, conflict_detect="scan_llm"
+    )
+    assert denied.startswith("Error: CONFLICTS_LLM_PERMISSION_DENIED")
+    assert store.get_brain("demo").conflict_detect == "off"
+    with patch(
+        "src.core.saving.conflicts.count_brain_relationships", return_value=0
+    ):
+        allowed = update_brain_settings_tool(
+            store,
+            "demo",
+            authorized=True,
+            conflict_detect="scan",
+        )
+    assert allowed == {"brain_id": "demo", "conflict_detect": "scan"}
+
+
+def test_mcp_scan_llm_allowed_with_scope_and_system_principal():
+    store = FakeBrainStore([Brain(name_key="demo", pat="secret")])
+    with patch(
+        "src.core.saving.conflicts.count_brain_relationships", return_value=0
+    ):
+        scoped = update_brain_settings_tool(
+            store,
+            "demo",
+            authorized=True,
+            conflict_detect="scan_llm",
+            has_conflicts_llm=True,
+        )
+        assert scoped == {"brain_id": "demo", "conflict_detect": "scan_llm"}
+        off = update_brain_settings_tool(
+            store, "demo", authorized=True, conflict_detect="off"
+        )
+        assert off == {"brain_id": "demo", "conflict_detect": "off"}
+        system = update_brain_settings_tool(
+            store,
+            "demo",
+            authorized=True,
+            conflict_detect="scan_llm",
+            principal="system",
+        )
+    assert system == {"brain_id": "demo", "conflict_detect": "scan_llm"}
+    assert store.get_brain("demo").conflict_detect == "scan_llm"
+
+
+def test_mcp_scan_llm_host_disallow_returns_error():
+    store = FakeBrainStore([Brain(name_key="demo", pat="secret")])
+    with patch.dict(os.environ, {"CONFLICT_DETECT_DISALLOW_SCAN_LLM": "true"}):
+        denied = update_brain_settings_tool(
+            store,
+            "demo",
+            authorized=True,
+            conflict_detect="scan_llm",
+            principal="system",
+            has_conflicts_llm=True,
+        )
+    assert denied.startswith("Error: SCAN_LLM_HOST_DENIED")
+    assert store.get_brain("demo").conflict_detect == "off"
+
+
+def test_settings_update_invalidates_conflict_detect_cache():
+    store = FakeBrainStore([Brain(name_key="demo", pat="secret")])
+    reset_brain_conflict_detect_cache()
+    with patch("src.services.api.controllers.settings.data_adapter", store), patch(
+        "src.core.saving.conflicts.count_brain_relationships", return_value=0
+    ), patch(
+        "src.services.api.controllers.settings.invalidate_brain_conflict_detect_cache",
+        wraps=invalidate_brain_conflict_detect_cache,
+    ) as invalidate:
+        client = _settings_client(store)
+        updated = client.put(
+            "/retrieve/settings", json={"conflict_detect": "scan"}
+        )
+    assert updated.status_code == 200, updated.text
+    invalidate.assert_called_with("demo")
+    reset_brain_conflict_detect_cache()

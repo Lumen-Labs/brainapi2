@@ -8,12 +8,15 @@ from src.core.saving.conflicts import (
     VerificationPermissionDenied,
     annotation_payload,
     antonym_or_negation,
+    brain_conflict_detect_setting,
     canon_event,
     claim_key_for,
     classify_disagreement,
     conflict_detect_max_relationships,
     conflict_detect_on_ingest_enabled,
     effective_conflict_detect_mode,
+    invalidate_brain_conflict_detect_cache,
+    reset_brain_conflict_detect_cache,
     conflict_matches_source_filter,
     derive_claim_snapshots,
     detect_conflicts,
@@ -781,6 +784,7 @@ class DetectionEngineTests(unittest.TestCase):
                 "CONFLICT_DETECT_ON_INGEST": "false",
                 "CONFLICT_DETECT_FORCE_OFF": "false",
                 "CONFLICT_DETECT_LLM": "false",
+                "CONFLICT_DETECT_DISALLOW_SCAN_LLM": "false",
             },
         ), patch(
             "src.core.saving.conflicts.brain_conflict_detect_setting",
@@ -836,6 +840,7 @@ class DetectionEngineTests(unittest.TestCase):
                 "CONFLICT_DETECT_ON_INGEST": "true",
                 "CONFLICT_DETECT_FORCE_OFF": "false",
                 "CONFLICT_DETECT_LLM": "true",
+                "CONFLICT_DETECT_DISALLOW_SCAN_LLM": "false",
             },
         ):
             self.assertEqual(effective_conflict_detect_mode("brain"), "scan_llm")
@@ -878,6 +883,7 @@ class DetectionEngineTests(unittest.TestCase):
             {
                 "CONFLICT_DETECT_ON_INGEST": "false",
                 "CONFLICT_DETECT_FORCE_OFF": "false",
+                "CONFLICT_DETECT_DISALLOW_SCAN_LLM": "false",
             },
         ), patch(
             "src.core.saving.conflicts.brain_conflict_detect_setting",
@@ -891,6 +897,93 @@ class DetectionEngineTests(unittest.TestCase):
             or fake_tasks.detect_conflicts_incremental.apply_async.call_args[0][0]
         )[0]
         self.assertTrue(payload["use_llm"])
+
+    def test_host_disallow_degrades_stored_scan_llm_to_scan(self):
+        fake_tasks = MagicMock()
+        with patch.dict(
+            "os.environ",
+            {
+                "CONFLICT_DETECT_ON_INGEST": "false",
+                "CONFLICT_DETECT_FORCE_OFF": "false",
+                "CONFLICT_DETECT_LLM": "false",
+                "CONFLICT_DETECT_DISALLOW_SCAN_LLM": "true",
+            },
+        ), patch(
+            "src.core.saving.conflicts.brain_conflict_detect_setting",
+            return_value="scan_llm",
+        ), patch.dict("sys.modules", {"src.workers.tasks.conflicts": fake_tasks}):
+            self.assertEqual(effective_conflict_detect_mode("brain"), "scan")
+            maybe_detect_after_ingest("brain", ["fact-1"])
+        payload = (
+            fake_tasks.detect_conflicts_incremental.apply_async.call_args.kwargs.get(
+                "args"
+            )
+            or fake_tasks.detect_conflicts_incremental.apply_async.call_args[0][0]
+        )[0]
+        self.assertFalse(payload["use_llm"])
+
+    def test_force_off_skips_brain_lookup_on_ingest(self):
+        fake_tasks = MagicMock()
+        with patch.dict(
+            "os.environ",
+            {
+                "CONFLICT_DETECT_ON_INGEST": "false",
+                "CONFLICT_DETECT_FORCE_OFF": "true",
+            },
+        ), patch(
+            "src.core.saving.conflicts.brain_conflict_detect_setting"
+        ) as setting, patch(
+            "src.services.data.main.data_adapter"
+        ) as adapter, patch.dict(
+            "sys.modules", {"src.workers.tasks.conflicts": fake_tasks}
+        ):
+            maybe_detect_after_ingest("brain", ["fact-1"])
+            setting.assert_not_called()
+            adapter.get_brain.assert_not_called()
+        fake_tasks.detect_conflicts_incremental.apply_async.assert_not_called()
+
+    def test_brain_conflict_detect_setting_cache_hit_and_invalidation(self):
+        class FakeCache:
+            def __init__(self):
+                self.store = {}
+                self.gets = 0
+                self.sets = 0
+                self.deletes = 0
+
+            def get(self, key, brain_id="system"):
+                self.gets += 1
+                return self.store.get((brain_id, key))
+
+            def set(self, key, value, brain_id="system", expires_in=None):
+                self.sets += 1
+                self.store[(brain_id, key)] = value
+                return True
+
+            def delete(self, key, brain_id="system"):
+                self.deletes += 1
+                self.store.pop((brain_id, key), None)
+                return True
+
+        reset_brain_conflict_detect_cache()
+        cache = FakeCache()
+        brain = MagicMock()
+        brain.conflict_detect = "scan"
+        get_brain = MagicMock(return_value=brain)
+        try:
+            with patch("src.services.data.main.data_adapter") as adapter, patch(
+                "src.services.kg_agent.main.cache_adapter", cache
+            ):
+                adapter.get_brain = get_brain
+                self.assertEqual(brain_conflict_detect_setting("demo"), "scan")
+                self.assertEqual(brain_conflict_detect_setting("demo"), "scan")
+                self.assertEqual(get_brain.call_count, 1)
+                self.assertEqual(cache.sets, 1)
+                invalidate_brain_conflict_detect_cache("demo")
+                self.assertEqual(cache.deletes, 1)
+                self.assertEqual(brain_conflict_detect_setting("demo"), "scan")
+                self.assertEqual(get_brain.call_count, 2)
+        finally:
+            reset_brain_conflict_detect_cache()
 
     def test_verified_side_asks_verification_adapter(self):
         from src.core.saving.conflict_verification import (
@@ -3396,6 +3489,7 @@ class ConfigDefaultTests(unittest.TestCase):
         self.assertFalse(config.conflict_detect_on_ingest)
         self.assertFalse(config.conflict_detect_force_off)
         self.assertFalse(config.conflict_detect_llm)
+        self.assertFalse(config.conflict_detect_disallow_scan_llm)
         self.assertEqual(config.conflict_detect_max_relationships, 10000)
 
 

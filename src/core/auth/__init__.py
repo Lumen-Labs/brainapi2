@@ -1,10 +1,15 @@
 from src.core.auth.scopes import (
+    CONFLICTS_LLM_PERMISSION_DENIED,
+    CONFLICTS_LLM_SCOPE,
     DEFAULT_SCOPE,
+    SCAN_LLM_HOST_DENIED,
     VERIFICATION_PERMISSION_DENIED,
     VERIFICATION_SCOPE,
+    can_enable_scan_llm,
     effective_pat_scopes,
     env_system_pat_scopes,
     grantable_oauth_scopes,
+    has_conflicts_llm_scope,
     has_verification_scope,
     principal_for_brain,
     principal_for_oauth,
@@ -13,12 +18,17 @@ from src.core.auth.scopes import (
 )
 
 __all__ = [
+    "CONFLICTS_LLM_PERMISSION_DENIED",
+    "CONFLICTS_LLM_SCOPE",
     "DEFAULT_SCOPE",
+    "SCAN_LLM_HOST_DENIED",
     "VERIFICATION_PERMISSION_DENIED",
     "VERIFICATION_SCOPE",
+    "can_enable_scan_llm",
     "effective_pat_scopes",
     "env_system_pat_scopes",
     "grantable_oauth_scopes",
+    "has_conflicts_llm_scope",
     "has_verification_scope",
     "principal_for_brain",
     "principal_for_oauth",

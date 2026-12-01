@@ -242,7 +242,7 @@ class Brain(BaseModel):
         default_factory=list,
         description=(
             "Optional extra scopes for this brain's PAT. Empty means the default "
-            "brainapi scope only; verification is never implied."
+            "brainapi scope only; verification and conflicts-llm are never implied."
         ),
     )
     conflict_detect: Literal["off", "scan", "scan_llm"] = Field(

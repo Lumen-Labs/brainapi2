@@ -31,10 +31,12 @@ from src.core.instances import (
     vector_store_adapter,
 )
 from src.core.auth.scopes import (
+    CONFLICTS_LLM_SCOPE,
     DEFAULT_SCOPE,
     VERIFICATION_PERMISSION_DENIED,
     VERIFICATION_SCOPE,
     grantable_oauth_scopes,
+    has_conflicts_llm_scope,
     has_verification_scope,
     resolve_token_identity,
 )
@@ -102,11 +104,22 @@ _oauth_scopes = [
 ]
 if not _oauth_scopes:
     _oauth_scopes = [DEFAULT_SCOPE]
-_default_oauth_scopes = [scope for scope in _oauth_scopes if scope != VERIFICATION_SCOPE]
+_default_oauth_scopes = [
+    scope
+    for scope in _oauth_scopes
+    if scope not in {VERIFICATION_SCOPE, CONFLICTS_LLM_SCOPE}
+]
 if not _default_oauth_scopes:
     _default_oauth_scopes = [DEFAULT_SCOPE]
 _valid_oauth_scopes = list(
-    dict.fromkeys([*_oauth_scopes, *_default_oauth_scopes, VERIFICATION_SCOPE])
+    dict.fromkeys(
+        [
+            *_oauth_scopes,
+            *_default_oauth_scopes,
+            VERIFICATION_SCOPE,
+            CONFLICTS_LLM_SCOPE,
+        ]
+    )
 )
 
 _access_ttl = int(os.getenv("MCP_OAUTH_ACCESS_TOKEN_TTL", "3600"))
@@ -1196,11 +1209,15 @@ async def get_brain_settings(brain_id: str) -> Any:
 
 
 def _update_brain_settings_sync(brain_id: str, conflict_detect: str) -> Any:
+    principal, scopes = _current_principal_and_scopes()
     result = update_brain_settings_tool(
         data_adapter,
         brain_id,
         authorized=bool(guard_brainpat(auth_token_var.get(), brain_id)),
         conflict_detect=conflict_detect,
+        principal=principal,
+        has_conflicts_llm=has_conflicts_llm_scope(scopes),
+        scopes=scopes,
     )
     if isinstance(result, str):
         return raise_if_tool_error_result(result)
@@ -1211,9 +1228,10 @@ def _update_brain_settings_sync(brain_id: str, conflict_detect: str) -> Any:
 async def update_brain_settings(brain_id: str, conflict_detect: str) -> Any:
     """
     Update this brain's ingest conflict detection. conflict_detect must be
-    off, scan, or scan_llm. Requires the brain's access token. Enabling
-    scan or scan_llm on a brain with 50,000 or more relationships returns
-    a warning field; it does not block.
+    off, scan, or scan_llm. Requires the brain's access token. scan_llm
+    also requires the conflicts-llm scope (system PAT is always allowed).
+    Enabling scan or scan_llm on a brain with 50,000 or more relationships
+    returns a warning field; it does not block.
     """
     return await asyncio.to_thread(
         _update_brain_settings_sync, brain_id, conflict_detect
