@@ -107,6 +107,8 @@ class CypherSafetyHelperTests(unittest.TestCase):
     def test_static_property_key_allowlist(self):
         self.assertEqual(static_property_key("description"), "description")
         self.assertEqual(static_property_key("ingest_task_ids"), "ingest_task_ids")
+        self.assertEqual(static_property_key("name_key"), "name_key")
+        self.assertEqual(static_property_key("pred_key"), "pred_key")
         with self.assertRaises(InvalidCypherIdentifier):
             static_property_key("not_allowlisted")
 

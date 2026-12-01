@@ -26,6 +26,7 @@ from src.lib.neo4j.client import (
     cypher_normalize_value,
     normalized_predicate_cypher,
     normalized_value_cypher,
+    reset_conflict_key_index_cache,
 )
 from test_conflicts import MemoryConflictStore, PREDICATE_NORMALIZER_CASES
 
@@ -305,3 +306,251 @@ def test_neo4j_mixed_raw_types_stay_in_one_group_across_rotation(
     assert second_ids == {other[1], other2[1]}
     assert first_ids.isdisjoint(second_ids)
     assert first_ids | second_ids == {item[1].uuid for item in listed}
+
+
+def _props(client, uuid: str) -> dict:
+    result = client._run_query(
+        "MATCH (n) WHERE n['uuid'] = $uuid RETURN properties(n) AS props",
+        BRAIN_ID,
+        {"uuid": uuid},
+        ensure=False,
+    )
+    return dict(result.records[0].get("props") or {})
+
+
+def _rel_props(client, uuid: str) -> dict:
+    result = client._run_query(
+        "MATCH ()-[r]->() WHERE r['uuid'] = $uuid RETURN properties(r) AS props",
+        BRAIN_ID,
+        {"uuid": uuid},
+        ensure=False,
+    )
+    return dict(result.records[0].get("props") or {})
+
+
+def test_write_persists_name_key_and_pred_key(neo4j_conflict_client):
+    client, tracked = neo4j_conflict_client
+    prefix = "ckey" + uuid4().hex[:10]
+    subject_uuid = f"{prefix}-s"
+    object_uuid = f"{prefix}-o"
+    rel_uuid = f"{prefix}-r"
+    tracked.extend([subject_uuid, object_uuid])
+    subject = client.add_nodes(
+        [_node(subject_uuid, "  Kestrel   X2\t pump  ")], BRAIN_ID
+    )[0]
+    obj = client.add_nodes([_node(object_uuid, "14 days")], BRAIN_ID)[0]
+    client.add_relationship(
+        subject, _pred(rel_uuid, "HAS-WINDOW", "14 days"), obj, BRAIN_ID
+    )
+    assert _props(client, subject_uuid)["name_key"] == "kestrel x2 pump"
+    assert _rel_props(client, rel_uuid)["pred_key"] == "HAS_WINDOW"
+
+
+def test_backfill_fills_missing_keys_without_overwrite(neo4j_conflict_client):
+    client, tracked = neo4j_conflict_client
+    prefix = "cbf" + uuid4().hex[:10]
+    subject_uuid = f"{prefix}-s"
+    object_uuid = f"{prefix}-o"
+    rel_uuid = f"{prefix}-r"
+    tracked.extend([subject_uuid, object_uuid])
+    client.add_nodes([_node(subject_uuid, "Subject")], BRAIN_ID)
+    client.add_nodes([_node(object_uuid, "14 days")], BRAIN_ID)
+    _create_raw_relationship(
+        client, subject_uuid, "HAS-A", rel_uuid, object_uuid
+    )
+    client._run_query(
+        "MATCH (n) WHERE n['uuid'] = $uuid REMOVE n['name_key']",
+        BRAIN_ID,
+        {"uuid": subject_uuid},
+        ensure=False,
+    )
+    assert "name_key" not in _props(client, subject_uuid)
+    assert "pred_key" not in _rel_props(client, rel_uuid)
+    summary = client.backfill_conflict_keys(BRAIN_ID, batch_size=200, max_batches=20)
+    assert summary["nodes"] >= 1
+    assert summary["relationships"] >= 1
+    assert _props(client, subject_uuid)["name_key"] == "subject"
+    assert _rel_props(client, rel_uuid)["pred_key"] == "HAS_A"
+    client._run_query(
+        "MATCH (n) WHERE n['uuid'] = $uuid SET n['name'] = $name",
+        BRAIN_ID,
+        {"uuid": subject_uuid, "name": "Changed"},
+        ensure=False,
+    )
+    client.backfill_conflict_keys(BRAIN_ID, batch_size=200, max_batches=5)
+    assert _props(client, subject_uuid)["name_key"] == "subject"
+    assert _rel_props(client, rel_uuid)["pred_key"] == "HAS_A"
+
+
+def test_scan_fallback_groups_raw_rels_missing_pred_key(neo4j_conflict_client):
+    client, tracked = neo4j_conflict_client
+    prefix = "cfall" + uuid4().hex[:10]
+    subject_uuid = f"{prefix}-s"
+    mixed = [
+        ("HAS-A", f"{prefix}-a1", f"{prefix}-oa1", "14 days"),
+        ("HAS A", f"{prefix}-a2", f"{prefix}-oa2", "30 days"),
+    ]
+    tracked.extend([subject_uuid, *(item[2] for item in mixed)])
+    client.add_nodes([_node(subject_uuid, "Subject")], BRAIN_ID)
+    for rel_name, fact_id, object_uuid, value in mixed:
+        client.add_nodes([_node(object_uuid, value)], BRAIN_ID)
+        _create_raw_relationship(
+            client, subject_uuid, rel_name, fact_id, object_uuid
+        )
+    listed, _total = client.list_validity_relationships(
+        BRAIN_ID, skip=0, limit=10, subject_uuids=[subject_uuid]
+    )
+    names = [item[1].name for item in listed]
+    assert {normalize_predicate(name) for name in names} == {"HAS_A"}, names
+    result = detect_conflicts(
+        MemoryConflictStore(),
+        client,
+        BRAIN_ID,
+        subject_uuids=[subject_uuid],
+    )
+    pair_ids = {fact_id for conflict in result for fact_id in conflict.fact_ids()}
+    assert mixed[0][1] in pair_ids
+    assert mixed[1][1] in pair_ids
+
+
+def _index_rows(client, needle: str) -> list[dict]:
+    result = client._run_query(
+        "SHOW INDEXES YIELD name, type, entityType, labelsOrTypes, properties, state\n"
+        "WHERE name CONTAINS $needle\n"
+        "RETURN name, type, entityType, labelsOrTypes, properties, state",
+        BRAIN_ID,
+        {"needle": needle},
+        ensure=False,
+    )
+    rows = []
+    for record in result.records:
+        rows.append(
+            {
+                "name": record.get("name"),
+                "type": record.get("type"),
+                "entityType": record.get("entityType"),
+                "labelsOrTypes": record.get("labelsOrTypes"),
+                "properties": record.get("properties"),
+                "state": record.get("state"),
+            }
+        )
+    return rows
+
+
+def _profile_operators(profile) -> list[str]:
+    names = []
+
+    def _walk(node):
+        if node is None:
+            return
+        args = getattr(node, "arguments", None) or {}
+        name = args.get("operatorType") or getattr(node, "operator_type", None)
+        if not name and isinstance(node, dict):
+            name = node.get("operatorType")
+            children = node.get("children") or []
+        else:
+            children = getattr(node, "children", None) or []
+        if name:
+            names.append(str(name))
+        for child in children:
+            _walk(child)
+
+    _walk(profile)
+    return names
+
+
+def test_conflict_key_indexes_online_and_used(neo4j_conflict_client):
+    client, tracked = neo4j_conflict_client
+    prefix = "cidx" + uuid4().hex[:10]
+    subject_uuid = f"{prefix}-s"
+    object_uuid = f"{prefix}-o"
+    tracked.extend([subject_uuid, object_uuid])
+    reset_conflict_key_index_cache()
+    subject = client.add_nodes([_node(subject_uuid, "Index Subject")], BRAIN_ID)[0]
+    obj = client.add_nodes([_node(object_uuid, "14 days")], BRAIN_ID)[0]
+    client.add_relationship(
+        subject, _pred(f"{prefix}-r", "HAS_WINDOW", "14 days"), obj, BRAIN_ID
+    )
+    client.ensure_database(BRAIN_ID)
+    try:
+        client._run_query("CALL db.awaitIndexes(60)", BRAIN_ID, ensure=False)
+    except Exception:
+        pass
+    name_indexes = _index_rows(client, "name_key")
+    pred_indexes = _index_rows(client, "pred_key")
+    uuid_node = [
+        row
+        for row in _index_rows(client, "uuid")
+        if row["entityType"] == "NODE" and row["properties"] == ["uuid"]
+    ]
+    assert any(
+        row["state"] == "ONLINE" and "name_key" in (row["properties"] or [])
+        for row in name_indexes
+    ), name_indexes
+    assert any(
+        row["state"] == "ONLINE" and "pred_key" in (row["properties"] or [])
+        for row in pred_indexes
+    ), pred_indexes
+    assert any(row["state"] == "ONLINE" for row in uuid_node), uuid_node
+
+    with client.driver.session(database=BRAIN_ID) as session:
+        result = session.run(
+            "PROFILE MATCH (n:ENTITY) WHERE n.name_key = $key RETURN n.uuid AS uuid",
+            key="index subject",
+        )
+        rows = list(result)
+        summary = result.consume()
+    assert any(row["uuid"] == subject_uuid for row in rows)
+    operators = _profile_operators(summary.profile)
+    joined = " ".join(operators)
+    assert "Index" in joined or "NodeIndexSeek" in joined or "NodeUniqueIndexSeek" in joined, operators
+
+
+def test_late_planted_pair_found_by_subject_uuid_scope(neo4j_conflict_client):
+    client, tracked = neo4j_conflict_client
+    prefix = "clate" + uuid4().hex[:10]
+    noise_ids = []
+    for i in range(12):
+        subject_uuid = f"{prefix}-early-{i:02d}"
+        object_uuid = f"{prefix}-early-o-{i:02d}"
+        tracked.extend([subject_uuid, object_uuid])
+        noise_ids.append(subject_uuid)
+        subject = client.add_nodes([_node(subject_uuid, f"Early {i}")], BRAIN_ID)[0]
+        obj = client.add_nodes([_node(object_uuid, f"{i} days")], BRAIN_ID)[0]
+        client.add_relationship(
+            subject,
+            _pred(f"{prefix}-early-r-{i:02d}", "HAS_TAG", f"{i} days"),
+            obj,
+            BRAIN_ID,
+        )
+    late_subject = f"{prefix}-zz-late"
+    late_a = f"{prefix}-zz-oa"
+    late_b = f"{prefix}-zz-ob"
+    tracked.extend([late_subject, late_a, late_b])
+    subject = client.add_nodes([_node(late_subject, "Late Window")], BRAIN_ID)[0]
+    obj_a = client.add_nodes([_node(late_a, "14 days")], BRAIN_ID)[0]
+    obj_b = client.add_nodes([_node(late_b, "30 days")], BRAIN_ID)[0]
+    fact_a = f"{prefix}-zz-ra"
+    fact_b = f"{prefix}-zz-rb"
+    client.add_relationship(subject, _pred(fact_a, "HAS_WINDOW", "14 days"), obj_a, BRAIN_ID)
+    client.add_relationship(subject, _pred(fact_b, "HAS_WINDOW", "30 days"), obj_b, BRAIN_ID)
+
+    listed, _total = client.list_validity_relationships(
+        BRAIN_ID, skip=0, limit=5, subject_uuids=[late_subject]
+    )
+    listed_ids = {item[1].uuid for item in listed}
+    assert fact_a in listed_ids
+    assert fact_b in listed_ids
+    assert all(item[0].uuid == late_subject for item in listed)
+
+    result = detect_conflicts(
+        MemoryConflictStore(),
+        client,
+        BRAIN_ID,
+        subject_uuids=[late_subject],
+        max_relationships=4,
+    )
+    pair_ids = {fact_id for conflict in result for fact_id in conflict.fact_ids()}
+    assert fact_a in pair_ids
+    assert fact_b in pair_ids
+    assert result.scanned_relationships == 2

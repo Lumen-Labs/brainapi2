@@ -49,6 +49,7 @@ from src.constants.conflicts import (
     normalize_conflict_detect_mode,
 )
 from src.core.auth.scopes import VERIFICATION_PERMISSION_DENIED
+from src.core.saving.normalize import normalize_predicate, normalize_value
 from src.core.saving.source_passages import source_key_from_meta
 from src.core.saving.validity import (
     SUPERSEDED_BY,
@@ -456,10 +457,6 @@ class ConflictScanResult:
         }
 
 
-def normalize_predicate(name: str | None) -> str:
-    return re.sub(r"[^A-Z0-9]+", "_", (name or "").upper()).strip("_")
-
-
 def claim_key_for(subject_uuid: str, predicate: str) -> str:
     raw = f"{subject_uuid}|{normalize_predicate(predicate)}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
@@ -689,10 +686,6 @@ def parse_quantity(text: str | None) -> tuple[float, str] | None:
     if unit:
         return number, unit
     return number, "number"
-
-
-def normalize_value(text: str | None) -> str:
-    return re.sub(r"\s+", " ", (text or "").strip().lower())
 
 
 def parse_date_value(text: str | None):
