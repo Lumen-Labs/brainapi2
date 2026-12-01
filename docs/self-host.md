@@ -70,6 +70,16 @@ When pairing with the MaaS dashboard, set `BRAINPAT_SCOPES="brainapi verificatio
 
 Ingest-time conflict detection is per-brain (`GET`/`PUT /retrieve/settings`, field `conflict_detect`: `off` / `scan` / `scan_llm`) and defaults to `off`. `off` and `scan` can be set with a normal brain PAT. `scan_llm` requires the `conflicts-llm` token scope; the system PAT keeps full access. Without the scope, `PUT` and MCP `update_brain_settings` return 403. `CONFLICT_DETECT_DISALLOW_SCAN_LLM=true` refuses `scan_llm` on this host (unset = no extra restriction). A brain stored as `scan_llm` then degrades to `scan` at ingest. `CONFLICT_DETECT_FORCE_OFF=true` turns it off for every brain. `CONFLICT_DETECT_ON_INGEST=true` keeps the legacy global-on meaning (LLM adjudication then follows `CONFLICT_DETECT_LLM`). Enabling `scan` or `scan_llm` on a brain with 50,000 or more relationships does not block; the response includes `warning` because ingest may be slower (measured p95 about 5s at 50k relationships and 54s at 200k). On-demand `POST /retrieve/conflicts/scan` is unchanged and still honors `CONFLICT_DETECT_MAX_RELATIONSHIPS` (default `10000`). MCP tools: `get_brain_settings`, `update_brain_settings`.
 
+**Conflict-key backfill (ops):** Neo4j conflict scans prefer stored `name_key` / `pred_key`. New writes persist those keys; existing brains need a one-time backfill. Run it **per brain before enabling detection on brains over ~50k relationships**:
+
+```bash
+poetry run python scripts/backfill_conflict_keys.py --brain-id YOUR_BRAIN
+# or enqueue a worker:
+# POST /system/brains/{brain_id}/backfill-conflict-keys   (system PAT)
+```
+
+The job is idempotent and resumable (a persisted `backfill_status` of `pending` / `running` / `done` on the brain record survives restarts). Repeat until the JSON `status` is `done`. Community Neo4j only has the `neo4j` database — pass `--brain-id neo4j` there. Enabling `scan` / `scan_llm` auto-enqueues the job when the marker is not `done`. `GET /retrieve/settings` and MCP `get_brain_settings` include `backfill_status`.
+
 ## Document parsing
 
 Self-host templates default to `OCR_MODE=docling` so PDF and Office uploads stay on this host. They never call Lumen-hosted services unless you opt in. The published image does not include the `docling-ocr` extra; install it with `python scripts/install_extras.py docling-ocr` in a custom image, or those uploads fail locally instead of leaving this host.

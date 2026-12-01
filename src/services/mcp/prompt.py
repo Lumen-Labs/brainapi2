@@ -194,14 +194,14 @@ MCP_TOOL_SPECS: list[dict[str, object]] = [
     },
     {
         "name": "get_brain_settings",
-        "description": "Reads this brain's settings, including ingest conflict detection (off, scan, or scan_llm).",
+        "description": "Reads this brain's settings, including ingest conflict detection (off, scan, or scan_llm) and name_key/pred_key backfill_status (pending, running, or done).",
         "parameters": {
             "brain_id": "str",
         },
     },
     {
         "name": "update_brain_settings",
-        "description": "Updates this brain's ingest conflict detection (off, scan, or scan_llm). Requires the brain's access token. scan_llm requires the conflicts-llm scope (system PAT is always allowed). Enabling scan/scan_llm on a brain with 50,000 or more relationships returns a warning; it does not block.",
+        "description": "Updates this brain's ingest conflict detection (off, scan, or scan_llm). Requires the brain's access token. scan_llm requires the conflicts-llm scope (system PAT is always allowed). Enabling scan/scan_llm on a brain with 50,000 or more relationships returns a warning; it does not block. Enabling scan/scan_llm auto-enqueues name_key/pred_key backfill when backfill_status is not done.",
         "parameters": {
             "brain_id": "str",
             "conflict_detect": "off | scan | scan_llm",
@@ -224,7 +224,7 @@ HISTORY_NAVIGATION_GUIDE = (
     "list_changelogs and get_changelog read prior graph changes; pass since and until for the knowledge-state diff. "
     "list_source_versions reads the current copy and previous copies of a source. "
     "list_conflicts, get_conflict, resolve_conflict, dismiss_conflict, reopen_conflict, and conflict_report cover cross-source contradictions. "
-    "get_brain_settings and update_brain_settings read and change per-brain ingest conflict detection (off, scan, scan_llm). scan_llm requires the conflicts-llm scope. Enabling scan or scan_llm on a brain with 50,000 or more relationships returns a warning and does not block."
+    "get_brain_settings and update_brain_settings read and change per-brain ingest conflict detection (off, scan, scan_llm). scan_llm requires the conflicts-llm scope. Settings also include backfill_status (pending, running, done) for stored conflict keys. Enabling scan or scan_llm on a brain with 50,000 or more relationships returns a warning and does not block; run the conflict-key backfill first on brains over about 50,000 relationships. Enabling scan or scan_llm auto-enqueues that backfill when the marker is not done."
 )
 
 

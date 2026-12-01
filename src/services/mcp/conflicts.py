@@ -264,12 +264,14 @@ def read_brain_settings(
     if brain is None:
         return "Error: brain not found"
     from src.constants.conflicts import normalize_conflict_detect_mode
+    from src.core.saving.conflict_key_backfill import backfill_status_for
 
     return {
         "brain_id": str(brain_id).strip(),
         "conflict_detect": normalize_conflict_detect_mode(
             getattr(brain, "conflict_detect", "off")
         ),
+        "backfill_status": backfill_status_for(brain),
     }
 
 
@@ -287,7 +289,14 @@ def update_brain_settings_tool(
         return "Unauthorized"
     if not str(brain_id or "").strip():
         return "Error: brain_id is required"
-    from src.constants.conflicts import parse_conflict_detect_mode
+    from src.constants.conflicts import (
+        normalize_conflict_detect_mode,
+        parse_conflict_detect_mode,
+    )
+    from src.core.saving.conflict_key_backfill import (
+        backfill_status_for,
+        maybe_enqueue_on_conflict_detect_enable,
+    )
 
     try:
         mode = parse_conflict_detect_mode(conflict_detect)
@@ -308,6 +317,10 @@ def update_brain_settings_tool(
                 "conflicts-llm scope is required"
             )
     try:
+        previous = adapter.get_brain(str(brain_id).strip())
+        previous_mode = normalize_conflict_detect_mode(
+            getattr(previous, "conflict_detect", "off") if previous else "off"
+        )
         brain = adapter.update_brain_settings(
             str(brain_id).strip(), conflict_detect=mode
         )
@@ -317,15 +330,16 @@ def update_brain_settings_tool(
         return f"Error: {exc}"
     except Exception as exc:
         return f"Error: {exc}"
-    from src.constants.conflicts import normalize_conflict_detect_mode
 
     mode_out = normalize_conflict_detect_mode(
         getattr(brain, "conflict_detect", mode)
     )
+    maybe_enqueue_on_conflict_detect_enable(brain, previous_mode, mode_out)
     invalidate_brain_conflict_detect_cache(str(brain_id).strip())
     payload: dict[str, Any] = {
         "brain_id": str(brain_id).strip(),
         "conflict_detect": mode_out,
+        "backfill_status": backfill_status_for(brain),
     }
     warning = ingest_conflict_detect_warning(str(brain_id).strip(), mode_out)
     if warning:

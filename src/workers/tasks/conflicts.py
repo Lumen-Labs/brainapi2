@@ -50,6 +50,54 @@ def scan_conflicts(self, args: dict | None = None):
 
 @ingestion_app.task(
     bind=True,
+    name="src.workers.tasks.conflicts.backfill_conflict_keys",
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def backfill_conflict_keys(self, args: dict | None = None):
+    payload = args or {}
+    brain_id = payload.get("brain_id") or "default"
+    max_batches = payload.get("max_batches")
+    batch_size = payload.get("batch_size")
+    from src.core.saving.conflict_key_backfill import (
+        DEFAULT_BACKFILL_BATCH,
+        run_conflict_key_backfill,
+    )
+    from src.services.data.main import data_adapter
+    from src.services.kg_agent.main import graph_adapter
+    from src.workers.tasks.ingestion import set_ingestion_task_status
+
+    set_ingestion_task_status(
+        self.request.id, brain_id, "started", stage="conflict_key_backfill"
+    )
+    kwargs: dict = {}
+    if max_batches is not None:
+        kwargs["max_batches"] = max_batches
+    kwargs["batch_size"] = (
+        batch_size if batch_size is not None else DEFAULT_BACKFILL_BATCH
+    )
+    summary = run_conflict_key_backfill(
+        graph_adapter,
+        data_adapter,
+        brain_id,
+        **kwargs,
+    )
+    set_ingestion_task_status(
+        self.request.id,
+        brain_id,
+        "completed" if summary.get("status") == "done" else "started",
+        stage="conflict_key_backfill",
+        counts={
+            "nodes": summary.get("nodes", 0),
+            "relationships": summary.get("relationships", 0),
+            "batches": summary.get("batches", 0),
+        },
+    )
+    return summary
+
+
+@ingestion_app.task(
+    bind=True,
     name="src.workers.tasks.conflicts.detect_conflicts_incremental",
     acks_late=True,
     reject_on_worker_lost=True,

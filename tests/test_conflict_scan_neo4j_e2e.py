@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 
+from src.constants.data import Brain
 from src.constants.kg import Node, Predicate
 from src.core.saving.conflicts import (
     _load_triples,
@@ -554,3 +555,109 @@ def test_late_planted_pair_found_by_subject_uuid_scope(neo4j_conflict_client):
     assert fact_a in pair_ids
     assert fact_b in pair_ids
     assert result.scanned_relationships == 2
+
+
+class _MemoryBrainStore:
+    def __init__(self, brain: Brain):
+        self.brains = {brain.name_key: brain}
+
+    def get_brain(self, name_key: str):
+        return self.brains.get(name_key)
+
+    def set_conflict_keys_backfill(self, name_key: str, *, status: str) -> Brain:
+        from src.constants.conflicts import parse_conflict_keys_backfill
+
+        marker = parse_conflict_keys_backfill(status)
+        brain = self.brains.get(name_key)
+        if brain is None:
+            raise KeyError(name_key)
+        updated = brain.model_copy(update={"conflict_keys_backfill": marker})
+        self.brains[name_key] = updated
+        return updated
+
+
+def test_conflict_key_backfill_job_fills_over_batches_and_resumes(
+    neo4j_conflict_client,
+):
+    from src.core.saving.conflict_key_backfill import run_conflict_key_backfill
+
+    client, tracked = neo4j_conflict_client
+    client.backfill_conflict_keys(BRAIN_ID, batch_size=200, max_batches=50)
+    prefix = "cjob" + uuid4().hex[:10]
+    subject_uuids = [f"{prefix}-s{i}" for i in range(5)]
+    object_uuids = [f"{prefix}-o{i}" for i in range(5)]
+    rel_uuids = [f"{prefix}-r{i}" for i in range(5)]
+    tracked.extend(subject_uuids + object_uuids)
+    for subject_uuid, object_uuid, rel_uuid in zip(
+        subject_uuids, object_uuids, rel_uuids
+    ):
+        client.add_nodes([_node(subject_uuid, f"Subject {subject_uuid[-1]}")], BRAIN_ID)
+        client.add_nodes([_node(object_uuid, "14 days")], BRAIN_ID)
+        _create_raw_relationship(client, subject_uuid, "HAS-A", rel_uuid, object_uuid)
+        client._run_query(
+            "MATCH (n) WHERE n['uuid'] = $uuid REMOVE n['name_key']",
+            BRAIN_ID,
+            {"uuid": subject_uuid},
+            ensure=False,
+        )
+    for subject_uuid in subject_uuids:
+        assert "name_key" not in _props(client, subject_uuid)
+    for rel_uuid in rel_uuids:
+        assert "pred_key" not in _rel_props(client, rel_uuid)
+
+    store = _MemoryBrainStore(Brain(name_key=BRAIN_ID))
+    interrupted = run_conflict_key_backfill(
+        client, store, BRAIN_ID, batch_size=2, max_batches=1
+    )
+    assert interrupted["status"] == "running"
+    assert interrupted["nodes"] + interrupted["relationships"] > 0
+    assert store.get_brain(BRAIN_ID).conflict_keys_backfill == "running"
+    remaining_nodes = sum(
+        1 for uuid in subject_uuids if "name_key" not in _props(client, uuid)
+    )
+    remaining_rels = sum(
+        1 for uuid in rel_uuids if "pred_key" not in _rel_props(client, uuid)
+    )
+    assert remaining_nodes + remaining_rels > 0
+
+    finished = run_conflict_key_backfill(
+        client, store, BRAIN_ID, batch_size=2, max_batches=20
+    )
+    assert finished["status"] == "done"
+    assert store.get_brain(BRAIN_ID).conflict_keys_backfill == "done"
+    for subject_uuid in subject_uuids:
+        assert _props(client, subject_uuid)["name_key"] == normalize_value(
+            f"Subject {subject_uuid[-1]}"
+        )
+    for rel_uuid in rel_uuids:
+        assert _rel_props(client, rel_uuid)["pred_key"] == "HAS_A"
+
+    rerun = run_conflict_key_backfill(
+        client, store, BRAIN_ID, batch_size=2, max_batches=5
+    )
+    assert rerun["status"] == "done"
+    assert rerun["nodes"] == 0
+    assert rerun["relationships"] == 0
+    assert store.get_brain(BRAIN_ID).conflict_keys_backfill == "done"
+
+
+def test_ensure_database_does_not_backfill_on_live_neo4j(neo4j_conflict_client):
+    client, tracked = neo4j_conflict_client
+    prefix = "censure" + uuid4().hex[:10]
+    subject_uuid = f"{prefix}-s"
+    object_uuid = f"{prefix}-o"
+    rel_uuid = f"{prefix}-r"
+    tracked.extend([subject_uuid, object_uuid])
+    client.add_nodes([_node(subject_uuid, "Ensure Subject")], BRAIN_ID)
+    client.add_nodes([_node(object_uuid, "14 days")], BRAIN_ID)
+    _create_raw_relationship(client, subject_uuid, "HAS-A", rel_uuid, object_uuid)
+    client._run_query(
+        "MATCH (n) WHERE n['uuid'] = $uuid REMOVE n['name_key']",
+        BRAIN_ID,
+        {"uuid": subject_uuid},
+        ensure=False,
+    )
+    reset_conflict_key_index_cache()
+    client.ensure_database(BRAIN_ID)
+    assert "name_key" not in _props(client, subject_uuid)
+    assert "pred_key" not in _rel_props(client, rel_uuid)

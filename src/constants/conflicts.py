@@ -21,6 +21,12 @@ from src.core.saving.validity import format_instant, utc_now
 ConflictStatus = Literal["open", "resolved", "dismissed"]
 ConflictDetectMode = Literal["off", "scan", "scan_llm"]
 CONFLICT_DETECT_MODES: tuple[ConflictDetectMode, ...] = ("off", "scan", "scan_llm")
+ConflictKeysBackfillStatus = Literal["pending", "running", "done"]
+CONFLICT_KEYS_BACKFILL_STATUSES: tuple[ConflictKeysBackfillStatus, ...] = (
+    "pending",
+    "running",
+    "done",
+)
 CONFLICT_DETECT_LARGE_BRAIN_RELATIONSHIPS = 50_000
 CONFLICT_DETECT_LARGE_BRAIN_WARNING = (
     "This brain has 50,000 or more relationships. Enabling ingest conflict "
@@ -124,6 +130,24 @@ def normalize_conflict_detect_mode(value: Any, *, default: str = "off") -> str:
         if mode in CONFLICT_DETECT_MODES:
             return mode
     return default if default in CONFLICT_DETECT_MODES else "off"
+
+
+def normalize_conflict_keys_backfill(
+    value: Any, *, default: str = "pending"
+) -> str:
+    if isinstance(value, str):
+        status = value.strip().lower()
+        if status in CONFLICT_KEYS_BACKFILL_STATUSES:
+            return status
+    return default if default in CONFLICT_KEYS_BACKFILL_STATUSES else "pending"
+
+
+def parse_conflict_keys_backfill(value: Any) -> ConflictKeysBackfillStatus:
+    if isinstance(value, str):
+        status = value.strip().lower()
+        if status in CONFLICT_KEYS_BACKFILL_STATUSES:
+            return status  # type: ignore[return-value]
+    raise ValueError("conflict_keys_backfill must be pending, running, or done")
 
 
 def parse_conflict_detect_mode(value: Any) -> ConflictDetectMode:

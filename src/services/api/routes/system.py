@@ -16,9 +16,13 @@ from src.services.api.controllers.system import (
     delete_brain as delete_brain_controller,
     get_brain_lifecycle_service,
     get_brains_list as get_brains_list_controller,
+    start_conflict_key_backfill as start_conflict_key_backfill_controller,
 )
 from src.constants.data import Brain
-from src.services.api.constants.responses import BrainLifecycleResponse
+from src.services.api.constants.responses import (
+    BrainLifecycleResponse,
+    ConflictKeyBackfillAcceptedResponse,
+)
 from src.services.api.errors import error_response
 from src.services.brain_lifecycle import (
     BrainCleanupError,
@@ -146,6 +150,16 @@ async def delete_brain(brain_id: str, request: Request):
             resolution="Retry the idempotent operation after checking backend health.",
             extra={"failed_backends": error.failed_backends},
         )
+
+
+@system_router.post(
+    path="/brains/{brain_id}/backfill-conflict-keys",
+    response_model=ConflictKeyBackfillAcceptedResponse,
+    status_code=202,
+)
+async def backfill_conflict_keys(brain_id: str):
+    """Fill missing name_key/pred_key values. System PAT only."""
+    return await start_conflict_key_backfill_controller(brain_id)
 
 
 @system_router.post(

@@ -808,6 +808,27 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
         self.assertIn("FOR ()-[r:`HAS_WINDOW`]-() ON (r.pred_key)", joined)
         self.assertIn("FOR ()-[r:`HAS_WINDOW`]-() ON (r.uuid)", joined)
         self.assertTrue(all("IF NOT EXISTS" in query for query in index_queries))
+        self.assertFalse(
+            any("n['name_key'] IS NULL" in query for query, _p, _d in client.driver.calls)
+        )
+        self.assertFalse(
+            any("r['pred_key'] IS NULL" in query for query, _p, _d in client.driver.calls)
+        )
+
+    def test_ensure_database_does_not_backfill_conflict_keys(self):
+        reset_validity_index_cache()
+        reset_conflict_key_index_cache()
+        client = Neo4jClient.__new__(Neo4jClient)
+        client.driver = _Driver()
+        client._verify_database_accessible = MagicMock(return_value=True)
+        client.backfill_conflict_keys = MagicMock(
+            return_value={"nodes": 3, "relationships": 3, "batches": 1}
+        )
+        client.ensure_database("braina")
+        client.backfill_conflict_keys.assert_not_called()
+        joined = "\n".join(query for query, _p, _d in client.driver.calls)
+        self.assertNotIn("n['name_key'] IS NULL", joined)
+        self.assertNotIn("r['pred_key'] IS NULL", joined)
 
     def test_list_validity_relationships_orders_by_subject_and_predicate(self):
         client = _client()

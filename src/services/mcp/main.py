@@ -1203,7 +1203,7 @@ def _get_brain_settings_sync(brain_id: str) -> Any:
 async def get_brain_settings(brain_id: str) -> Any:
     """
     Read this brain's settings, including ingest conflict detection
-    (off, scan, or scan_llm).
+    (off, scan, or scan_llm) and name_key/pred_key backfill_status.
     """
     return await asyncio.to_thread(_get_brain_settings_sync, brain_id)
 
@@ -1231,7 +1231,8 @@ async def update_brain_settings(brain_id: str, conflict_detect: str) -> Any:
     off, scan, or scan_llm. Requires the brain's access token. scan_llm
     also requires the conflicts-llm scope (system PAT is always allowed).
     Enabling scan or scan_llm on a brain with 50,000 or more relationships
-    returns a warning field; it does not block.
+    returns a warning field; it does not block. Enabling scan or scan_llm
+    auto-enqueues name_key/pred_key backfill when backfill_status is not done.
     """
     return await asyncio.to_thread(
         _update_brain_settings_sync, brain_id, conflict_detect

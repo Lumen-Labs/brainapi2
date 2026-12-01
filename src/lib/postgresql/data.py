@@ -843,6 +843,34 @@ class PostgreSQLDataClient(DataClient):
             raise KeyError(name_key)
         return Brain.model_validate(row["document"])
 
+    def set_conflict_keys_backfill(
+        self, name_key: str, *, status: str
+    ) -> Brain:
+        from src.constants.conflicts import parse_conflict_keys_backfill
+
+        marker = parse_conflict_keys_backfill(status)
+        with self._system_connection() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    UPDATE data_brains
+                    SET document = jsonb_set(
+                        COALESCE(document, '{}'::jsonb),
+                        '{conflict_keys_backfill}',
+                        to_jsonb(%s::text),
+                        true
+                    )
+                    WHERE name_key = %s
+                    RETURNING document
+                    """,
+                    (marker, name_key),
+                )
+                row = cur.fetchone()
+            conn.commit()
+        if not row:
+            raise KeyError(name_key)
+        return Brain.model_validate(row["document"])
+
     def clear_brain_data(self, brain_id: str) -> None:
         clear_brain_database(brain_id)
 
