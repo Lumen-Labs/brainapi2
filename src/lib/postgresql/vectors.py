@@ -36,6 +36,11 @@ logger = logging.getLogger(__name__)
 
 
 _STORE_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+_TABLE_SUFFIX_RE = re.compile(r"^[A-Za-z0-9_]*$")
+
+
+class VectorDimensionMismatchError(RuntimeError):
+    """Existing pgvector table dimension does not match configured EMBEDDING_*_DIMENSION."""
 
 
 def string_to_int64(s: str) -> int:
@@ -60,8 +65,24 @@ def _safe_store(store: str) -> str:
     return store
 
 
-def _table_name(store: str) -> str:
-    return f"vectors_{_safe_store(store)}"
+def resolve_vector_table_suffix(suffix: Optional[str] = None) -> str:
+    if suffix is None:
+        suffix = getattr(config, "vector_table_suffix", "") or ""
+    value = str(suffix)
+    if not _TABLE_SUFFIX_RE.match(value):
+        raise ValueError(
+            f"Invalid VECTOR_TABLE_SUFFIX: {value!r}. "
+            "Use only letters, digits, and underscore."
+        )
+    return value
+
+
+def vector_table_name(store: str, suffix: Optional[str] = None) -> str:
+    return f"vectors_{_safe_store(store)}{resolve_vector_table_suffix(suffix)}"
+
+
+def _table_name(store: str, suffix: Optional[str] = None) -> str:
+    return vector_table_name(store, suffix)
 
 
 def _vector_index_ddl(
@@ -123,10 +144,19 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
     is enabled lazily, once per brain database.
     """
 
-    def __init__(self):
+    def __init__(self, table_suffix: Optional[str] = None):
         self._lock = threading.RLock()
         self._brain_extensions_ready: set[str] = set()
         self._initialized_stores: set[str] = set()
+        self._table_suffix_override = table_suffix
+
+    def _store_table(self, store: str) -> str:
+        return vector_table_name(
+            store, getattr(self, "_table_suffix_override", None)
+        )
+
+    def _store_init_key(self, store: str, brain_id: str) -> str:
+        return f"{brain_id}:{self._store_table(store)}"
 
     @contextmanager
     def _connection(self, brain_id: str) -> Iterator[psycopg2.extensions.connection]:
@@ -154,14 +184,14 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
     def _ensure_store(self, store: str, brain_id: str) -> None:
         if store not in EMBEDDING_STORES_SIZES:
             raise ValueError(f"Store {store} not available")
-        key = f"{brain_id}:{store}"
+        key = self._store_init_key(store, brain_id)
         if key in self._initialized_stores:
             return
         with self._lock:
             if key in self._initialized_stores:
                 return
             dimension = EMBEDDING_STORES_SIZES[store]
-            table = _table_name(store)
+            table = self._store_table(store)
             index_ddl = _vector_index_ddl(table, dimension)
             ddl = f"""
             CREATE TABLE IF NOT EXISTS {table} (
@@ -178,14 +208,17 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
                 with conn.cursor() as cur:
                     existing_dim = _table_vector_dimension(cur, table)
                     if existing_dim is not None and existing_dim != dimension:
-                        logger.warning(
-                            "Recreating %s for brain %s: vector dimension %s -> %s",
-                            table,
-                            brain_id,
-                            existing_dim,
-                            dimension,
+                        message = (
+                            f"Vector table {table} for brain {brain_id} has "
+                            f"dimension {existing_dim}, but the configured "
+                            f"EMBEDDING_*_DIMENSION is {dimension}. Refusing to "
+                            "DROP or recreate the table. Set VECTOR_TABLE_SUFFIX "
+                            "to write a new table beside the existing one, or "
+                            "restore matching dimensions."
                         )
-                        cur.execute(f"DROP TABLE IF EXISTS {table} CASCADE")
+                        logger.error(message)
+                        conn.rollback()
+                        raise VectorDimensionMismatchError(message)
                     try:
                         cur.execute(ddl)
                     except Exception as exc:
@@ -200,13 +233,91 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
                 conn.commit()
             self._initialized_stores.add(key)
 
+    def store_table_exists(self, store: str, brain_id: str) -> bool:
+        table = self._store_table(store)
+        with self._connection(brain_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT to_regclass(%s)", (table,))
+                row = cur.fetchone()
+        return bool(row and row[0])
+
+    def list_vector_ids(self, store: str, brain_id: str) -> set[int]:
+        if not self.store_table_exists(store, brain_id):
+            return set()
+        table = self._store_table(store)
+        with self._connection(brain_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT id FROM {table}")
+                return {int(row[0]) for row in cur.fetchall()}
+
+    def existing_vector_ids(
+        self, store: str, brain_id: str, ids: list[int]
+    ) -> set[int]:
+        if not ids or not self.store_table_exists(store, brain_id):
+            return set()
+        table = self._store_table(store)
+        with self._connection(brain_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"SELECT id FROM {table} WHERE id = ANY(%s)",
+                    (list(ids),),
+                )
+                return {int(row[0]) for row in cur.fetchall()}
+
+    def fetch_vector_rows(
+        self,
+        store: str,
+        brain_id: str,
+        *,
+        after_id: Optional[int] = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not self.store_table_exists(store, brain_id):
+            return []
+        table = self._store_table(store)
+        with self._connection(brain_id) as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                if after_id is None:
+                    cur.execute(
+                        f"""
+                        SELECT id, uuid, metadata
+                        FROM {table}
+                        ORDER BY id
+                        LIMIT %s
+                        """,
+                        (limit,),
+                    )
+                else:
+                    cur.execute(
+                        f"""
+                        SELECT id, uuid, metadata
+                        FROM {table}
+                        WHERE id > %s
+                        ORDER BY id
+                        LIMIT %s
+                        """,
+                        (after_id, limit),
+                    )
+                rows = cur.fetchall()
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            metadata = dict(row["metadata"] or {})
+            results.append(
+                {
+                    "id": int(row["id"]),
+                    "uuid": str(row["uuid"] or row["id"]),
+                    "metadata": metadata,
+                }
+            )
+        return results
+
     def add_vectors(
         self, vectors: list[Vector], store: str, brain_id: str
     ) -> list[str]:
         if not vectors:
             return []
         self._ensure_store(store, brain_id)
-        table = _table_name(store)
+        table = self._store_table(store)
         rows = []
         ids: list[int] = []
         for vector in vectors:
@@ -243,6 +354,52 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
             conn.commit()
         return ids
 
+    def upsert_embedded_rows(
+        self,
+        rows: list[dict[str, Any]],
+        store: str,
+        brain_id: str,
+    ) -> list[int]:
+        if not rows:
+            return []
+        self._ensure_store(store, brain_id)
+        table = self._store_table(store)
+        payload = []
+        ids: list[int] = []
+        for row in rows:
+            int_id = int(row["id"])
+            ids.append(int_id)
+            metadata = dict(row.get("metadata") or {})
+            metadata.pop("id", None)
+            metadata.pop("embeddings", None)
+            metadata.pop("distance", None)
+            payload.append(
+                (
+                    int_id,
+                    str(row["uuid"]),
+                    row["embeddings"],
+                    json.dumps(metadata, default=str),
+                )
+            )
+        with self._connection(brain_id) as conn:
+            with conn.cursor() as cur:
+                psycopg2.extras.execute_values(
+                    cur,
+                    f"""
+                    INSERT INTO {table}
+                        (id, uuid, embeddings, metadata)
+                    VALUES %s
+                    ON CONFLICT (id) DO UPDATE SET
+                        uuid = EXCLUDED.uuid,
+                        embeddings = EXCLUDED.embeddings,
+                        metadata = EXCLUDED.metadata
+                    """,
+                    payload,
+                    template="(%s, %s, %s, %s::jsonb)",
+                )
+            conn.commit()
+        return ids
+
     def search_vectors(
         self, data_vector: list[float], brain_id: str, store: str, k: int = 10
     ) -> list[Vector]:
@@ -251,7 +408,7 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
         self._ensure_store(store, brain_id)
         if k <= 0:
             return []
-        table = _table_name(store)
+        table = self._store_table(store)
         fetch_k = ann_overfetch_k(k)
         dimension = EMBEDDING_STORES_SIZES[store]
         use_halfvec = _uses_halfvec_ann(dimension)
@@ -317,7 +474,7 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
         if not ids:
             return []
         self._ensure_store(store, brain_id)
-        table = _table_name(store)
+        table = self._store_table(store)
         int_ids = [_to_int_id(i) for i in ids]
         with self._connection(brain_id) as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
@@ -355,7 +512,7 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
         if not vector_ids:
             return {}
         self._ensure_store(store, brain_id)
-        table = _table_name(store)
+        table = self._store_table(store)
         int_ids = [_to_int_id(i) for i in vector_ids]
 
         with self._connection(brain_id) as conn:
@@ -421,7 +578,7 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
         if not resource_ids:
             return
         self._ensure_store(store, brain_id)
-        table = _table_name(store)
+        table = self._store_table(store)
         with self._connection(brain_id) as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -434,7 +591,7 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
         if not ids:
             return
         self._ensure_store(store, brain_id)
-        table = _table_name(store)
+        table = self._store_table(store)
         int_ids = [_to_int_id(i) for i in ids]
         try:
             with self._connection(brain_id) as conn:
@@ -459,7 +616,7 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
         include_embeddings: bool = False,
     ) -> tuple[list[Vector], int]:
         self._ensure_store(store, brain_id)
-        table = _table_name(store)
+        table = self._store_table(store)
         embedding_col = ", embeddings" if include_embeddings else ""
         with self._connection(brain_id) as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
