@@ -58,7 +58,11 @@ docker compose --env-file /etc/brainapi/heavy.env \
 ```
 
 Only nginx publishes host ports (`80` and `443`). The API, embedded Console,
-and MCP are reached through `/`, `/console/`, and `/mcp`. The checked-in TLS
+and MCP are reached through `/`, `/console/`, and `/mcp`. `brainapi-conflict-worker`
+consumes only `conflict_scan` and publishes no ports. Shipped Compose sets
+`CONFLICT_SCAN_DEDICATED_WORKER=true`. The image default is false when that
+env is unset, so an image-only upgrade still processes scans on the main
+worker. The checked-in TLS
 server rejects handshakes until an operator mounts a certificate-specific
 nginx server file; do not expose port 80 beyond a trusted proxy without HTTPS.
 
@@ -71,7 +75,9 @@ nginx server file; do not expose port 80 beyond a trusted proxy without HTTPS.
 | postgres | — (not in heavy compose) | 768m / 0.35 CPU |
 | neo4j / milvus / mongo / etcd / minio | present | omitted |
 | api / worker / mcp | 2–4g / 1–2 CPU | 768m / 0.5 CPU each |
-| celery `--concurrency` | 2 | 1 |
+| conflict worker | 2g / 1 CPU | 768m / 0.5 CPU |
+| celery `--concurrency` (ingest) | 2 | 1 |
+| `CONFLICT_SCAN_WORKER_CONCURRENCY` | 1 | 1 |
 | `CELERY_WORKER_CONCURRENCY` | 4 | 1 |
 
 ## Notes

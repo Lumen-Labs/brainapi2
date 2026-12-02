@@ -33,6 +33,8 @@ x-brainapi-common: &brainapi-common
     PLUGIN_PUBLISHER_API_KEY: ${PLUGIN_PUBLISHER_API_KEY:-}
     PLUGINS_DIR: /app/plugins
     PLUGINS_EXTRA_DIR: /app/custom-plugins
+    CONFLICT_SCAN_DEDICATED_WORKER: ${CONFLICT_SCAN_DEDICATED_WORKER:-true}
+    CONFLICT_SCAN_WORKER_CONCURRENCY: ${CONFLICT_SCAN_WORKER_CONCURRENCY:-1}
   volumes:
     - brainapi-plugins:/app/custom-plugins
     - ingest-publication-locks:/app/ingest-publication-locks
@@ -213,7 +215,10 @@ services:
 
   brainapi-worker:
     <<: *brainapi-common
-    command: [-m, celery, -A, src.workers.app, worker, --loglevel=info, --pool=threads, --without-gossip, --without-mingle, --concurrency=2, --max-tasks-per-child=50, -Q, "ingest_data,process_architect_relationships,ingest_structured_data,consolidate_graph,finalize_ingestion,ingest_file,conflict_scan,source_sync,source_sync_dead"]
+    environment:
+      <<: *brainapi-environment
+      CELERY_WORKER_ROLE: ingest
+    command: [-m, src.workers.run_worker, --concurrency=2]
     depends_on:
       redis: {condition: service_healthy}
       neo4j: {condition: service_healthy}
@@ -228,6 +233,27 @@ services:
         - >-
           python -m celery -A src.workers.app inspect ping --timeout 5 >/dev/null 2>&1 &&
           python -c 'import os,redis,sys; r=redis.Redis(host="redis",password=os.environ["REDIS_PASSWORD"]); sys.exit(r.llen("ingest_data") >= int(os.getenv("CELERY_QUEUE_HEALTH_THRESHOLD","50")))'
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+
+  brainapi-conflict-worker:
+    <<: *brainapi-common
+    environment:
+      <<: *brainapi-environment
+      CELERY_WORKER_ROLE: conflict_scan
+    command: [-m, src.workers.run_worker]
+    depends_on:
+      redis: {condition: service_healthy}
+      neo4j: {condition: service_healthy}
+      mongo: {condition: service_healthy}
+      milvus: {condition: service_healthy}
+    mem_limit: 2g
+    cpus: 1.0
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD-SHELL", "python -m celery -A src.workers.app inspect ping --timeout 5 >/dev/null 2>&1"]
       interval: 30s
       timeout: 10s
       retries: 5

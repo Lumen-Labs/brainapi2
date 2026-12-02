@@ -32,7 +32,14 @@ from src.lib.cypher_safety import (
 )
 
 ARCHIVER_IMAGE = "alpine:3.21.3"
-APP_SERVICES = ("nginx", "brainapi", "brainapi-mcp", "brainapi-worker", "brainapi-beat")
+APP_SERVICES = (
+    "nginx",
+    "brainapi",
+    "brainapi-mcp",
+    "brainapi-worker",
+    "brainapi-conflict-worker",
+    "brainapi-beat",
+)
 PROFILE_VOLUMES = {
     "light": ("redis-data", "brainapi-plugins"),
     "heavy": (
@@ -607,6 +614,14 @@ def verify_backup(backup_dir: Path, expected_profile: str | None = None) -> dict
     return manifest
 
 
+def _compose_app_services(stack: Stack) -> list[str]:
+    result = stack.run(["config", "--format", "json"], capture=True)
+    if stack.dry_run:
+        return list(APP_SERVICES)
+    services = json.loads(result.stdout or "{}").get("services", {})
+    return [name for name in APP_SERVICES if name in services]
+
+
 def backup(stack: Stack, backup_root: Path) -> Path:
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backup_root = backup_root.expanduser().resolve()
@@ -618,7 +633,9 @@ def backup(stack: Stack, backup_root: Path) -> Path:
     running = _running_services(stack)
 
     try:
-        stack.run(["stop", *APP_SERVICES])
+        app_services = _compose_app_services(stack)
+        if app_services:
+            stack.run(["stop", *app_services])
         if stack.profile == "light":
             pg_user = stack.env.get("POSTGRES_USERNAME", "brainapi")
             pg_db = stack.env.get("POSTGRES_SYSTEM_DATABASE", "brainapi")

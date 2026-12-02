@@ -153,6 +153,8 @@ export const ENV_KEYS = {
   celeryUnblockedWindowSeconds: "CELERY_UNBLOCKED_WINDOW_SECONDS",
   celeryUnblockedMaxRetries: "CELERY_UNBLOCKED_MAX_RETRIES",
   celeryQueueHealthThreshold: "CELERY_QUEUE_HEALTH_THRESHOLD",
+  conflictScanDedicatedWorker: "CONFLICT_SCAN_DEDICATED_WORKER",
+  conflictScanWorkerConcurrency: "CONFLICT_SCAN_WORKER_CONCURRENCY",
 
   postgresHost: "POSTGRES_HOST",
   postgresPort: "POSTGRES_PORT",
