@@ -534,17 +534,21 @@ class PostgreSQLGraphStore:
     def _hydrate_relationships_from_vectors(
         self, brain_id: str, brain: _BrainGraph
     ) -> None:
+        from src.lib.postgresql.vectors import vector_table_name
+
+        table = vector_table_name("relationships")
         with self._connection(brain_id) as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 cur.execute(
                     """
                     SELECT 1 FROM information_schema.tables
-                    WHERE table_schema = 'public' AND table_name = 'vectors_relationships'
-                    """
+                    WHERE table_schema = 'public' AND table_name = %s
+                    """,
+                    (table,),
                 )
                 if not cur.fetchone():
                     return
-                cur.execute("SELECT uuid, metadata FROM vectors_relationships")
+                cur.execute(f"SELECT uuid, metadata FROM {table}")
                 rows = cur.fetchall()
 
         for row in rows:

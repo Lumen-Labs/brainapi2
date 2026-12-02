@@ -39,12 +39,16 @@ from botocore.exceptions import ClientError
 from src.lib.embeddings.client import EmbeddingClientError
 from src.lib.embeddings import client_bedrock as bedrock_mod
 from src.lib.postgresql import vectors as vectors_mod
+from src.core.search.catalog_graph import node_embed_text
 from src.scripts.reembed import (
-    metadata_source_text,
+    attach_ingestion_texts,
+    ingestion_text_for_row,
     plan_reembed_rows,
+    reconcile_store,
     reembed_brain,
     reembed_pending,
     reembed_store,
+    source_fingerprint,
 )
 
 
@@ -169,19 +173,133 @@ class VectorDimensionMismatchTests(unittest.TestCase):
         self.assertEqual(client._store_table("nodes"), "vectors_nodes_t1024")
 
 
-class ReembedTests(unittest.TestCase):
-    def test_metadata_source_text_prefers_explicit_text(self):
-        self.assertEqual(
-            metadata_source_text({"text": "chunk", "name": "ignored"}),
-            "chunk",
+class IngestionEmbedTextTests(unittest.TestCase):
+    def test_node_metadata_prefers_kg_search_text(self):
+        row = {
+            "id": 1,
+            "uuid": "vec-1",
+            "metadata": {"labels": ["PERSON"], "name": "Ada", "uuid": "node-1"},
+        }
+        sidecar = {
+            "nodes": {
+                "node-1": {
+                    "search_text": "Ada Lovelace mathematician",
+                    "name": "Ada",
+                }
+            }
+        }
+        text = ingestion_text_for_row("nodes", row, sidecar)
+        expected, _ = node_embed_text(
+            SimpleNamespace(
+                name="Ada",
+                uuid="node-1",
+                properties={"search_text": "Ada Lovelace mathematician"},
+            )
         )
-        self.assertEqual(metadata_source_text({"name": "Alice"}), "Alice")
-        self.assertIsNone(metadata_source_text({"uuid": "x"}))
+        self.assertEqual(text, expected)
+        self.assertEqual(text, "Ada Lovelace mathematician")
+        self.assertNotEqual(text, row["metadata"]["name"])
 
+    def test_node_without_search_text_uses_name(self):
+        row = {
+            "id": 1,
+            "uuid": "vec-1",
+            "metadata": {"labels": ["PERSON"], "name": "Ada", "uuid": "node-1"},
+        }
+        sidecar = {"nodes": {"node-1": {"search_text": "", "name": "Ada"}}}
+        text = ingestion_text_for_row("nodes", row, sidecar)
+        expected, _ = node_embed_text(
+            SimpleNamespace(name="Ada", uuid="node-1", properties={"search_text": ""})
+        )
+        self.assertEqual(text, expected)
+        self.assertEqual(text, "Ada")
+
+    def test_relationship_predicate_metadata_uses_description(self):
+        row = {
+            "id": 7,
+            "uuid": "vec-rel",
+            "metadata": {"predicate": "WORKS_AT", "uuid": "rel-1"},
+        }
+        sidecar = {
+            "relationships": {
+                "rel-1": {
+                    "description": "employed by Acme",
+                    "rel_type": "WORKS_AT",
+                }
+            }
+        }
+        text = ingestion_text_for_row("relationships", row, sidecar)
+        self.assertEqual(text, "employed by Acme")
+        self.assertNotEqual(text, "WORKS_AT")
+
+    def test_triplet_falls_back_to_predicate_when_no_description(self):
+        row = {
+            "id": 8,
+            "uuid": "vec-trip",
+            "metadata": {
+                "predicate": "WORKS_AT",
+                "node_ids": ["n1", "n2"],
+            },
+        }
+        sidecar = {
+            "rel_endpoints": {
+                ("n1", "n2", "WORKS_AT"): {
+                    "description": "",
+                    "rel_type": "WORKS_AT",
+                }
+            }
+        }
+        self.assertEqual(ingestion_text_for_row("triplets", row, sidecar), "WORKS_AT")
+
+    def test_data_and_observations_use_ingestion_source_text(self):
+        data_row = {
+            "id": 3,
+            "uuid": "vec-data",
+            "metadata": {"resource_id": "chunk-1", "source": "upload"},
+        }
+        obs_row = {
+            "id": 4,
+            "uuid": "obs-1",
+            "metadata": {"uuid": "obs-1"},
+        }
+        sidecar = {
+            "data": {"chunk-1": "chunk body as ingested"},
+            "observations": {"obs-1": "observed fact text"},
+        }
+        self.assertEqual(
+            ingestion_text_for_row("data", data_row, sidecar),
+            "chunk body as ingested",
+        )
+        self.assertEqual(
+            ingestion_text_for_row("observations", obs_row, sidecar),
+            "observed fact text",
+        )
+
+    def test_sidecar_is_used_even_when_name_metadata_exists(self):
+        rows = [
+            {
+                "id": 1,
+                "uuid": "vec-1",
+                "metadata": {"labels": ["PERSON"], "name": "Ada", "uuid": "node-1"},
+            }
+        ]
+        sidecar = {
+            "nodes": {
+                "node-1": {
+                    "search_text": "catalog blob for ada",
+                    "name": "Ada",
+                }
+            }
+        }
+        attach_ingestion_texts("nodes", rows, sidecar)
+        self.assertEqual(rows[0]["text"], "catalog blob for ada")
+
+
+class ReembedTests(unittest.TestCase):
     def test_plan_skips_existing_ids(self):
         rows = [
-            {"id": 1, "uuid": "a", "metadata": {"name": "Alice"}},
-            {"id": 2, "uuid": "b", "metadata": {"name": "Bob"}},
+            {"id": 1, "uuid": "a", "metadata": {"name": "Alice"}, "text": "Alice"},
+            {"id": 2, "uuid": "b", "metadata": {"name": "Bob"}, "text": "Bob"},
         ]
         pending, counts = plan_reembed_rows(rows, {1})
         self.assertEqual(counts.source, 2)
@@ -190,8 +308,8 @@ class ReembedTests(unittest.TestCase):
 
     def test_reembed_is_idempotent_and_skips_existing(self):
         rows = [
-            {"id": 1, "uuid": "a", "metadata": {"name": "Alice"}},
-            {"id": 2, "uuid": "b", "metadata": {"name": "Bob"}},
+            {"id": 1, "uuid": "a", "metadata": {"name": "Alice"}, "text": "Alice"},
+            {"id": 2, "uuid": "b", "metadata": {"name": "Bob"}, "text": "Bob"},
         ]
         written: list[int] = []
         calls = {"embed": 0}
@@ -212,7 +330,13 @@ class ReembedTests(unittest.TestCase):
         self.assertEqual(dry, 0)
         self.assertEqual(written, [1, 2])
 
-        pending_again, counts = plan_reembed_rows(rows, {1, 2})
+        fps = {
+            1: source_fingerprint(rows[0], "Alice"),
+            2: source_fingerprint(rows[1], "Bob"),
+        }
+        pending_again, counts = plan_reembed_rows(
+            rows, {1, 2}, existing_fps=fps
+        )
         embedded_again, dry_again = reembed_pending(
             pending_again, embed_texts, write_rows, dry_run=False
         )
@@ -223,18 +347,57 @@ class ReembedTests(unittest.TestCase):
         self.assertEqual(written, [1, 2])
         self.assertEqual(calls["embed"], 1)
 
+    def test_refresh_and_changed_fingerprint_reembed(self):
+        rows = [
+            {"id": 1, "uuid": "a", "metadata": {"name": "Alice"}, "text": "Alice v2"}
+        ]
+        pending, counts = plan_reembed_rows(
+            rows,
+            {1},
+            existing_fps={1: "stale-hash"},
+        )
+        self.assertEqual(counts.refreshed, 1)
+        self.assertEqual([row["id"] for row in pending], [1])
+
+        pending_force, counts_force = plan_reembed_rows(
+            rows,
+            {1},
+            existing_fps={1: source_fingerprint(rows[0], "Alice v2")},
+            force_ids={1},
+        )
+        self.assertEqual(counts_force.refreshed, 1)
+        self.assertEqual([row["id"] for row in pending_force], [1])
+
+        pending_refresh, counts_refresh = plan_reembed_rows(
+            rows,
+            {1},
+            existing_fps={1: source_fingerprint(rows[0], "Alice v2")},
+            refresh=True,
+        )
+        self.assertEqual(counts_refresh.refreshed, 1)
+        self.assertEqual(len(pending_refresh), 1)
+
     def test_reembed_store_skips_target_ids(self):
         source = MagicMock()
         source.store_table_exists.return_value = True
         source.fetch_vector_rows.side_effect = [
             [
-                {"id": 1, "uuid": "a", "metadata": {"name": "Alice"}},
-                {"id": 2, "uuid": "b", "metadata": {"name": "Bob"}},
+                {
+                    "id": 1,
+                    "uuid": "a",
+                    "metadata": {"labels": ["PERSON"], "name": "Alice", "uuid": "n1"},
+                },
+                {
+                    "id": 2,
+                    "uuid": "b",
+                    "metadata": {"labels": ["PERSON"], "name": "Bob", "uuid": "n2"},
+                },
             ],
             [],
         ]
         target = MagicMock()
         target.existing_vector_ids.return_value = {1}
+        target.fetch_reembed_fingerprints.return_value = {}
         written: list[int] = []
 
         def embed_texts(texts):
@@ -243,6 +406,14 @@ class ReembedTests(unittest.TestCase):
         def upsert_embedded_rows(payload, store, brain_id):
             written.extend(int(row["id"]) for row in payload)
             return [int(row["id"]) for row in payload]
+
+        def sidecar_loader(_brain_id, _store, rows):
+            return {
+                "nodes": {
+                    "n1": {"search_text": "", "name": "Alice"},
+                    "n2": {"search_text": "", "name": "Bob"},
+                }
+            }
 
         target.upsert_embedded_rows.side_effect = upsert_embedded_rows
         counts = reembed_store(
@@ -253,6 +424,7 @@ class ReembedTests(unittest.TestCase):
             batch_size=10,
             dry_run=False,
             embed_texts=embed_texts,
+            sidecar_loader=sidecar_loader,
         )
         self.assertEqual(counts.source, 2)
         self.assertEqual(counts.skipped, 1)
@@ -286,9 +458,116 @@ class ReembedTests(unittest.TestCase):
         target.upsert_embedded_rows.assert_not_called()
 
 
+class ReconcileTests(unittest.TestCase):
+    def test_reconcile_deletes_target_ids_missing_from_source(self):
+        source = MagicMock()
+        target = MagicMock()
+        source.store_table_exists.return_value = True
+        target.store_table_exists.return_value = True
+        source.list_vector_ids.return_value = {1, 2}
+        target.list_vector_ids.return_value = {1, 2, 99}
+        target.delete_vector_ids.return_value = 1
+        deleted = reconcile_store(
+            source=source,
+            target=target,
+            brain_id="brain",
+            store="nodes",
+            dry_run=False,
+        )
+        self.assertEqual(deleted, 1)
+        target.delete_vector_ids.assert_called_once_with([99], "nodes", "brain")
+
+    def test_reconcile_dry_run_does_not_delete(self):
+        source = MagicMock()
+        target = MagicMock()
+        source.store_table_exists.return_value = True
+        target.store_table_exists.return_value = True
+        source.list_vector_ids.return_value = {1}
+        target.list_vector_ids.return_value = {1, 2, 3}
+        deleted = reconcile_store(
+            source=source,
+            target=target,
+            brain_id="brain",
+            store="data",
+            dry_run=True,
+        )
+        self.assertEqual(deleted, 2)
+        target.delete_vector_ids.assert_not_called()
+
+    def test_reembed_store_reconcile_counts_deletes(self):
+        source = MagicMock()
+        target = MagicMock()
+        source.store_table_exists.return_value = True
+        source.fetch_vector_rows.return_value = []
+        source.list_vector_ids.return_value = {1}
+        target.store_table_exists.return_value = True
+        target.list_vector_ids.return_value = {1, 7}
+        target.delete_vector_ids.return_value = 1
+        counts = reembed_store(
+            source=source,
+            target=target,
+            brain_id="brain",
+            store="nodes",
+            batch_size=10,
+            dry_run=False,
+            sidecar_loader=lambda *_args: {"nodes": {}},
+            reconcile=True,
+        )
+        self.assertEqual(counts.deleted, 1)
+        target.delete_vector_ids.assert_called_once()
+
+
+class GraphStoreSuffixTests(unittest.TestCase):
+    def test_relationship_hydrate_uses_suffixed_table(self):
+        from src.lib.postgresql.graph_store import PostgreSQLGraphStore
+
+        executed: list[tuple] = []
+
+        class Cursor:
+            def execute(self, sql, params=None):
+                executed.append((str(sql), params))
+
+            def fetchone(self):
+                return None
+
+            def fetchall(self):
+                return []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        conn = MagicMock()
+        conn.cursor.return_value = Cursor()
+
+        @contextmanager
+        def fake_connection(_brain_id):
+            yield conn
+
+        store = PostgreSQLGraphStore.__new__(PostgreSQLGraphStore)
+        with (
+            patch.object(store, "_connection", fake_connection),
+            patch(
+                "src.lib.postgresql.vectors.vector_table_name",
+                return_value="vectors_relationships_t1024",
+            ),
+        ):
+            store._hydrate_relationships_from_vectors("brain", SimpleNamespace())
+
+        table_lookups = [item for item in executed if item[1] == ("vectors_relationships_t1024",)]
+        self.assertTrue(table_lookups)
+        self.assertFalse(any("FROM vectors_relationships\n" in sql for sql, _ in executed))
+        self.assertTrue(
+            any("vectors_relationships_t1024" in sql or (params or ()) == ("vectors_relationships_t1024",)
+                for sql, params in executed)
+        )
+
+
 class BedrockEmbeddingsTests(unittest.TestCase):
     @contextmanager
-    def _client(self, *, max_chars=16000, dimension=1024, keys=True):
+    def _client(self, *, max_chars=16000, dimensions=None, keys=True):
         invoke = MagicMock()
         invoke.return_value = {
             "body": MagicMock(
@@ -306,7 +585,14 @@ class BedrockEmbeddingsTests(unittest.TestCase):
             embedding_max_chars=max_chars,
             embedding_normalize=True,
         )
-        embeddings = SimpleNamespace(embedding_data_dimension=dimension)
+        dims = dimensions or {
+            "embedding_nodes_dimension": 1024,
+            "embedding_triplets_dimension": 1024,
+            "embedding_observations_dimension": 1024,
+            "embedding_data_dimension": 1024,
+            "embedding_relationships_dimension": 1024,
+        }
+        embeddings = SimpleNamespace(**dims)
         with (
             patch.object(bedrock_mod, "boto3") as boto3_mod,
             patch.object(bedrock_mod, "config") as cfg,
@@ -318,8 +604,8 @@ class BedrockEmbeddingsTests(unittest.TestCase):
             yield client, invoke, boto3_mod.Session
 
     def test_request_body_includes_dimensions_and_truncates(self):
-        with self._client(max_chars=8, dimension=1024) as (client, invoke, _session):
-            result = client.embed_text("abcdefghijklmnop")
+        with self._client(max_chars=8) as (client, invoke, _session):
+            result = client.embed_text("abcdefghijklmnop", store="data")
             self.assertEqual(result, [0.1, 0.2])
             body = json.loads(invoke.call_args.kwargs["body"])
             self.assertEqual(body["inputText"], "abcdefgh")
@@ -328,6 +614,22 @@ class BedrockEmbeddingsTests(unittest.TestCase):
             self.assertEqual(
                 invoke.call_args.kwargs["modelId"], "placeholder-embed-model"
             )
+
+    def test_per_store_dimension_not_data_for_all_stores(self):
+        dims = {
+            "embedding_nodes_dimension": 1024,
+            "embedding_triplets_dimension": 512,
+            "embedding_observations_dimension": 768,
+            "embedding_data_dimension": 3072,
+            "embedding_relationships_dimension": 256,
+        }
+        with self._client(dimensions=dims) as (client, invoke, _session):
+            client.embed_text("hello", store="nodes")
+            self.assertEqual(json.loads(invoke.call_args.kwargs["body"])["dimensions"], 1024)
+            client.embed_text("hello", store="data")
+            self.assertEqual(json.loads(invoke.call_args.kwargs["body"])["dimensions"], 3072)
+            client.embed_text("hello", store="relationships")
+            self.assertEqual(json.loads(invoke.call_args.kwargs["body"])["dimensions"], 256)
 
     def test_static_keys_and_default_credential_chain(self):
         with self._client(keys=True) as (client, _invoke, session_cls):
@@ -374,3 +676,4 @@ class BedrockEmbeddingsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

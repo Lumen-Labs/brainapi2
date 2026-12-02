@@ -264,6 +264,43 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
                 )
                 return {int(row[0]) for row in cur.fetchall()}
 
+    def fetch_reembed_fingerprints(
+        self, store: str, brain_id: str, ids: list[int]
+    ) -> dict[int, str]:
+        if not ids or not self.store_table_exists(store, brain_id):
+            return {}
+        table = self._store_table(store)
+        with self._connection(brain_id) as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    f"SELECT id, metadata FROM {table} WHERE id = ANY(%s)",
+                    (list(ids),),
+                )
+                rows = cur.fetchall()
+        out: dict[int, str] = {}
+        for row in rows:
+            metadata = dict(row.get("metadata") or {})
+            fingerprint = metadata.get("_reembed_fp")
+            if fingerprint:
+                out[int(row["id"])] = str(fingerprint)
+        return out
+
+    def delete_vector_ids(
+        self, ids: list[int], store: str, brain_id: str
+    ) -> int:
+        if not ids or not self.store_table_exists(store, brain_id):
+            return 0
+        table = self._store_table(store)
+        with self._connection(brain_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"DELETE FROM {table} WHERE id = ANY(%s)",
+                    (list(ids),),
+                )
+                deleted = int(cur.rowcount or 0)
+            conn.commit()
+        return deleted
+
     def fetch_vector_rows(
         self,
         store: str,
