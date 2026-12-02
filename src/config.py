@@ -270,19 +270,63 @@ class GCPConfig:
             raise ValueError("GCP embeddings configuration is not complete")
 
 
+def _optional_env(name: str) -> str | None:
+    value = os.getenv(name)
+    if value is None or not str(value).strip():
+        return None
+    return value
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return default
+    return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+
+def validate_vector_table_suffix(suffix: str) -> str:
+    if suffix is None:
+        return ""
+    value = str(suffix)
+    if not all(ch.isalnum() or ch == "_" for ch in value):
+        raise ValueError(
+            f"Invalid VECTOR_TABLE_SUFFIX: {value!r}. "
+            "Use only letters, digits, and underscore."
+        )
+    return value
+
+
 class BedrockConfig:
     def __init__(self):
-        self.region = os.getenv("BEDROCK_REGION")
-        self.access_key_id = os.getenv("BEDROCK_ACCESS_KEY_ID")
-        self.secret_access_key = os.getenv("BEDROCK_SECRET_ACCESS_KEY")
-        self.session_token = os.getenv("BEDROCK_SESSION_TOKEN")
+        self.region = _optional_env("BEDROCK_REGION")
+        self.access_key_id = _optional_env("BEDROCK_ACCESS_KEY_ID")
+        self.secret_access_key = _optional_env("BEDROCK_SECRET_ACCESS_KEY")
+        self.session_token = _optional_env("BEDROCK_SESSION_TOKEN")
         self.small_llm_model = os.getenv("BEDROCK_SMALL_LLM_MODEL")
         self.large_llm_model = os.getenv("BEDROCK_LARGE_LLM_MODEL")
         self.embedding_model = os.getenv("BEDROCK_EMBEDDING_MODEL")
+        self.embedding_max_chars = _env_int("BEDROCK_EMBEDDING_MAX_CHARS", 16000)
+        self.embedding_normalize = _env_flag("BEDROCK_EMBEDDING_NORMALIZE", True)
 
     def _validate_auth(self):
-        if [self.region, self.access_key_id, self.secret_access_key].count(None) > 0:
+        if not self.region:
             raise ValueError("Bedrock authentication is not complete")
+        if bool(self.access_key_id) != bool(self.secret_access_key):
+            raise ValueError(
+                "Bedrock access key and secret must both be set, "
+                "or both unset to use the default AWS credential chain"
+            )
 
     def validate_llm(self, require_large: bool):
         self._validate_auth()
@@ -653,6 +697,9 @@ class Config:
         self.vector_db = os.getenv("VECTOR_DB", "milvus")
         self.data_db = os.getenv("DATA_DB", "mongo")
         self.graph_db = os.getenv("GRAPH_DB", "neo4j")
+        self.vector_table_suffix = validate_vector_table_suffix(
+            os.getenv("VECTOR_TABLE_SUFFIX") or ""
+        )
 
         self.redis = RedisConfig()
         self.neo4j = Neo4jConfig()
