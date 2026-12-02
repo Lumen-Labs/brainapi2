@@ -28,6 +28,14 @@ _THROTTLE_CODES = frozenset(
     }
 )
 
+_STORE_DIMENSION_ATTR = {
+    "nodes": "embedding_nodes_dimension",
+    "triplets": "embedding_triplets_dimension",
+    "observations": "embedding_observations_dimension",
+    "data": "embedding_data_dimension",
+    "relationships": "embedding_relationships_dimension",
+}
+
 
 def _is_throttle(exc: BaseException) -> bool:
     if not isinstance(exc, ClientError):
@@ -77,18 +85,28 @@ class BedrockEmbeddingsClient(EmbeddingsClient):
             return raw[:limit]
         return raw
 
-    def _configured_dimension(self) -> int | None:
+    def _configured_dimension(self, store: str | None = None) -> int | None:
         embeddings = getattr(config, "embeddings", None)
         if embeddings is None:
             return None
-        dimension = getattr(embeddings, "embedding_data_dimension", None)
-        if dimension:
-            return int(dimension)
+        if store:
+            attr = _STORE_DIMENSION_ATTR.get(store)
+            if not attr:
+                return None
+            dimension = getattr(embeddings, attr, None)
+            return int(dimension) if dimension else None
+        dims: list[int] = []
+        for attr in _STORE_DIMENSION_ATTR.values():
+            dimension = getattr(embeddings, attr, None)
+            if dimension:
+                dims.append(int(dimension))
+        if dims and all(item == dims[0] for item in dims):
+            return dims[0]
         return None
 
-    def _request_body(self, text: str) -> str:
+    def _request_body(self, text: str, store: str | None = None) -> str:
         payload: dict = {"inputText": self._truncate(text)}
-        dimension = self._configured_dimension()
+        dimension = self._configured_dimension(store)
         if dimension:
             payload["dimensions"] = dimension
             payload["normalize"] = bool(self._normalize)
@@ -100,30 +118,32 @@ class BedrockEmbeddingsClient(EmbeddingsClient):
         retry=retry_if_exception(_is_throttle),
         reraise=True,
     )
-    def _invoke(self, text: str) -> list[float]:
+    def _invoke(self, text: str, store: str | None = None) -> list[float]:
         response = self.client.invoke_model(
             modelId=self.model,
-            body=self._request_body(text),
+            body=self._request_body(text, store),
             contentType="application/json",
             accept="application/json",
         )
         payload = json.loads(response["body"].read())
         return payload["embedding"]
 
-    def _embed_one(self, text: str) -> list[float]:
+    def _embed_one(self, text: str, store: str | None = None) -> list[float]:
         try:
-            return self._invoke(text)
+            return self._invoke(text, store)
         except EmbeddingClientError:
             raise
         except (RetryError, ClientError, BotoCoreError, Exception) as exc:
             logger.exception("Embedding request failed")
             raise EmbeddingClientError("Embedding request failed") from exc
 
-    def embed_text(self, text: str) -> list[float]:
-        return self._embed_one(text)
+    def embed_text(self, text: str, store: str | None = None) -> list[float]:
+        return self._embed_one(text, store)
 
-    def embed_texts(self, texts: list[str]) -> list[list[float]]:
-        return [self._embed_one(text) for text in texts]
+    def embed_texts(
+        self, texts: list[str], store: str | None = None
+    ) -> list[list[float]]:
+        return [self._embed_one(text, store) for text in texts]
 
 
 _embeddings_bedrock_client = BedrockEmbeddingsClient()
