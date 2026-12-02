@@ -33,7 +33,12 @@ from src.workers.redis_url import redis_connection_url
 apply_kombu_redis_unblocked_patch()
 
 from celery import Celery
-from celery.signals import worker_process_init, worker_ready, worker_shutdown
+from celery.signals import (
+    celeryd_init,
+    worker_process_init,
+    worker_ready,
+    worker_shutdown,
+)
 from kombu import Queue
 
 from src.config import config
@@ -43,6 +48,13 @@ from src.core.plugins.celery_discovery import (
 )
 from src.lib.tracing import start_runtime_monitoring
 from src.lib.tracing.workers import install_celery_tracing
+from src.workers.queues import (
+    CONFLICT_SCAN_QUEUE,
+    CORE_WORKER_QUEUE_NAMES,
+    apply_worker_queue_selection,
+    should_run_ingest_side_effects,
+    worker_service_name,
+)
 
 os.environ.setdefault("GRPC_ENABLE_FORK_SUPPORT", "1")
 
@@ -78,30 +90,14 @@ _PLUGIN_QUEUES, _PLUGIN_ROUTES, _PLUGIN_BEAT = discover_plugin_celery(
     default_plugin_dirs(_project_root)
 )
 
-CELERY_WORKER_QUEUE_NAMES = (
-    "ingest_data",
-    "process_architect_relationships",
-    "ingest_structured_data",
-    "consolidate_graph",
-    "finalize_ingestion",
-    "ingest_file",
-    "conflict_scan",
-) + tuple(
+CELERY_WORKER_QUEUE_NAMES = CORE_WORKER_QUEUE_NAMES + tuple(
     getattr(queue, "name")
     for queue in _PLUGIN_QUEUES
     if getattr(queue, "name", None)
 )
 
-TASK_QUEUES = (
-    Queue("ingest_data", routing_key="ingest_data"),
-    Queue(
-        "process_architect_relationships", routing_key="process_architect_relationships"
-    ),
-    Queue("ingest_structured_data", routing_key="ingest_structured_data"),
-    Queue("consolidate_graph", routing_key="consolidate_graph"),
-    Queue("finalize_ingestion", routing_key="finalize_ingestion"),
-    Queue("ingest_file", routing_key="ingest_file"),
-    Queue("conflict_scan", routing_key="conflict_scan"),
+TASK_QUEUES = tuple(
+    Queue(name, routing_key=name) for name in CORE_WORKER_QUEUE_NAMES
 ) + _PLUGIN_QUEUES
 
 TASK_ROUTES = {
@@ -121,10 +117,12 @@ TASK_ROUTES = {
         "queue": "finalize_ingestion"
     },
     "src.workers.tasks.ingestion.ingest_file": {"queue": "ingest_file"},
-    "src.workers.tasks.conflicts.scan_conflicts": {"queue": "conflict_scan"},
-    "src.workers.tasks.conflicts.backfill_conflict_keys": {"queue": "conflict_scan"},
+    "src.workers.tasks.conflicts.scan_conflicts": {"queue": CONFLICT_SCAN_QUEUE},
+    "src.workers.tasks.conflicts.backfill_conflict_keys": {
+        "queue": CONFLICT_SCAN_QUEUE
+    },
     "src.workers.tasks.conflicts.detect_conflicts_incremental": {
-        "queue": "conflict_scan"
+        "queue": CONFLICT_SCAN_QUEUE
     },
     "src.workers.tasks.help_center.recrawl_help_center": {"queue": "ingest_data"},
     "src.workers.tasks.help_center.run_due_help_center_crawls": {"queue": "ingest_data"},
@@ -156,8 +154,18 @@ ingestion_app.conf.update(
     worker_redirect_stdouts=True,
     worker_redirect_stdouts_level="DEBUG",
 )
-install_celery_tracing(service_name="brainapi-worker")
-start_runtime_monitoring(service_name="brainapi-worker")
+_WORKER_SERVICE_NAME = worker_service_name()
+install_celery_tracing(service_name=_WORKER_SERVICE_NAME)
+start_runtime_monitoring(service_name=_WORKER_SERVICE_NAME)
+
+
+@celeryd_init.connect
+def _select_worker_queues(**kwargs):
+    apply_worker_queue_selection(
+        kwargs.get("instance"),
+        options=kwargs.get("options"),
+        declared_queue_names=CELERY_WORKER_QUEUE_NAMES,
+    )
 
 
 @worker_process_init.connect
@@ -189,6 +197,8 @@ def _register_help_center_ticker(ready, shutdown):
             stop.wait(tick)
 
     def _start_help_center_recrawl(**_kwargs):
+        if not should_run_ingest_side_effects():
+            return
         if not config.crawler_is_configured:
             return
         stop.clear()
@@ -227,6 +237,8 @@ if os.getenv("STAGED_INGESTION_ENABLED") == "1" and os.getenv("INGEST_PUBLICATIO
             _recovery_stop.wait(5)
 
     def _start_ingestion_recovery(**_kwargs):
+        if not should_run_ingest_side_effects():
+            return
         _recovery_stop.clear()
         Thread(target=_recover_ingestion, name="ingestion-recovery", daemon=True).start()
 

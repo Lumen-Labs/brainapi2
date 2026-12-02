@@ -36,6 +36,11 @@ services:
     depends_on:
       embedding-stub: {condition: service_healthy}
 
+  brainapi-conflict-worker:
+    environment: *ci-model-environment
+    depends_on:
+      embedding-stub: {condition: service_healthy}
+
   brainapi-mcp:
     environment: *ci-model-environment
     depends_on:

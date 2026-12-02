@@ -523,6 +523,7 @@ def test_ci_profiles_enable_dense_search_without_online_llm():
     assert environment["SEARCH_USE_DENSE"] == "true"
     assert environment["SEARCH_USE_BM25"] == "false"
     assert environment["CONTEXT_PASSAGE_MODE"] == "dense"
+    assert "brainapi-conflict-worker" in override["services"]
 
 
 @pytest.mark.parametrize("profile", ["light", "heavy"])
@@ -536,16 +537,23 @@ def test_compose_loads_image_plugins_and_runs_beat(profile):
     assert "/app/custom-plugins" in volume_targets
     assert common["environment"]["PLUGINS_DIR"] == "/app/plugins"
     assert common["environment"]["PLUGINS_EXTRA_DIR"] == "/app/custom-plugins"
-    worker_cmd = data["services"]["brainapi-worker"]["command"]
-    assert "-Q" in worker_cmd
-    queues = worker_cmd[worker_cmd.index("-Q") + 1]
-    for name in (
-        "ingest_data",
-        "conflict_scan",
-        "source_sync",
-        "source_sync_dead",
-    ):
-        assert name in queues.split(",")
+    assert (
+        common["environment"]["CONFLICT_SCAN_DEDICATED_WORKER"]
+        == "${CONFLICT_SCAN_DEDICATED_WORKER:-true}"
+    )
+    worker = data["services"]["brainapi-worker"]
+    conflict = data["services"]["brainapi-conflict-worker"]
+    worker_cmd = worker["command"]
+    conflict_cmd = conflict["command"]
+    assert "src.workers.run_worker" in worker_cmd
+    assert "src.workers.run_worker" in conflict_cmd
+    assert "-Q" not in worker_cmd
+    assert worker["environment"]["CELERY_WORKER_ROLE"] == "ingest"
+    assert conflict["environment"]["CELERY_WORKER_ROLE"] == "conflict_scan"
+    assert "ports" not in conflict
+    expected_concurrency = "--concurrency=1" if profile == "light" else "--concurrency=2"
+    assert expected_concurrency in worker_cmd
+    assert not any(str(item).startswith("--concurrency=") for item in conflict_cmd)
     beat = data["services"]["brainapi-beat"]
     assert "beat" in beat["command"]
     assert beat["command"].count("beat") == 1
@@ -560,7 +568,9 @@ def test_compose_loads_image_plugins_and_runs_beat(profile):
     assert 'VOLUME ["/app/plugins"]' not in dockerfile
     entrypoint = (ROOT / "entrypoint.sh").read_text(encoding="utf-8")
     assert "PLUGINS_EXTRA_DIR" in entrypoint
-    assert "brainapi-beat" in (DEPLOY / "backup_restore.py").read_text(encoding="utf-8")
+    backup = (DEPLOY / "backup_restore.py").read_text(encoding="utf-8")
+    assert "brainapi-beat" in backup
+    assert "brainapi-conflict-worker" in backup
     guide = (ROOT / "docs" / "self-host.md").read_text(encoding="utf-8")
     for name in (
         "BRAINAPI_IMAGE",
@@ -569,6 +579,8 @@ def test_compose_loads_image_plugins_and_runs_beat(profile):
         "NEO4J_ACCEPT_LICENSE_AGREEMENT",
         "PLUGINS_DIR",
         "PLUGINS_EXTRA_DIR",
+        "CONFLICT_SCAN_DEDICATED_WORKER",
+        "CONFLICT_SCAN_WORKER_CONCURRENCY",
         "SOURCE_SYNC_WEBHOOK_MAX_AGE_SECONDS",
         "SOURCE_SYNC_DELETE_MAX_RATIO",
         "SOURCE_SYNC_LIST_MAX_PAGES",

@@ -33,7 +33,7 @@ Do not put secrets in git. Copy an env template outside the repository and repla
 | Data / graph / vectors | PostgreSQL + pgvector + NetworkX | MongoDB + Neo4j + Milvus |
 | Suggested footprint | smaller VM | larger VM |
 
-Both profiles run `brainapi` (API + Console), `brainapi-worker`, `brainapi-mcp`, and a single `brainapi-beat`. Help-center re-crawl is triggered from a worker timer thread; source-sync poll/catch-up is scheduled by beat. Search can be enabled on either profile: BM25 requires Postgres (`DATA_DB=postgresql`); heavy/Mongo can run dense-only search with `SEARCH_USE_BM25=false`. Startup rejects BM25 on Mongo, not `SEARCH_ENABLED` itself.
+Both profiles run `brainapi` (API + Console), `brainapi-worker`, `brainapi-conflict-worker`, `brainapi-mcp`, and a single `brainapi-beat`. `brainapi-conflict-worker` consumes only the `conflict_scan` queue (on-demand scans and `backfill_conflict_keys`) at concurrency `CONFLICT_SCAN_WORKER_CONCURRENCY` (default `1`) so a long scan cannot block `ingest_data`. Help-center re-crawl is triggered from the ingest worker timer thread; source-sync poll/catch-up is scheduled by beat. Search can be enabled on either profile: BM25 requires Postgres (`DATA_DB=postgresql`); heavy/Mongo can run dense-only search with `SEARCH_USE_BM25=false`. Startup rejects BM25 on Mongo, not `SEARCH_ENABLED` itself.
 
 ## Bring-up
 
@@ -80,6 +80,8 @@ poetry run python scripts/backfill_conflict_keys.py --brain-id YOUR_BRAIN
 
 The job is idempotent and resumable (a persisted `backfill_status` of `pending` / `running` / `done` on the brain record survives restarts). Repeat until the JSON `status` is `done`. Community Neo4j only has the `neo4j` database — pass `--brain-id neo4j` there. Enabling `scan` / `scan_llm` auto-enqueues the job when the marker is not `done`. `GET /retrieve/settings` and MCP `get_brain_settings` include `backfill_status`.
 
+Shipped Compose runs `brainapi-conflict-worker` and sets `CONFLICT_SCAN_DEDICATED_WORKER=true`, so the ingest worker does not consume `conflict_scan`. `CONFLICT_SCAN_DEDICATED_WORKER` defaults to **false** when unset: hosts that only update the image keep the main worker consuming that queue. If you do not deploy the dedicated service, set `CONFLICT_SCAN_DEDICATED_WORKER=false` (or leave it unset) so scans and backfill still run. The dedicated worker publishes no host ports.
+
 ## Document parsing
 
 Self-host templates default to `OCR_MODE=docling` so PDF and Office uploads stay on this host. They never call Lumen-hosted services unless you opt in. The published image does not include the `docling-ocr` extra; install it with `python scripts/install_extras.py docling-ocr` in a custom image, or those uploads fail locally instead of leaving this host.
@@ -97,7 +99,7 @@ A slow or unreachable parser is bounded by `DOCPARSER_TIMEOUT_SECONDS` (default 
 
 Required Compose interpolation names (no values here): `BRAINAPI_IMAGE`, `BRAINAPI_ENV_FILE`, `REDIS_PASSWORD`, plus profile backends (`POSTGRES_PASSWORD` on light; `NEO4J_PASSWORD`, `NEO4J_ACCEPT_LICENSE_AGREEMENT`, `MONGO_PASSWORD`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MILVUS_TOKEN`, `MILVUS_ROOT_PASSWORD` on heavy).
 
-Required application names from the env templates include: `BRAINPAT_TOKEN`, `BRAINPAT_SCOPES`, `USAGE_CONTEXT_SECRET`, `CELERY_WORKER_CONCURRENCY`, `CELERY_BACKEND`, `REDIS_HOST`, `REDIS_PORT`, `PLUGIN_FAILURE_POLICY`. Light also needs `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USERNAME`, `POSTGRES_SYSTEM_DATABASE`, `DATA_DB`, `VECTOR_DB`, `GRAPH_DB`. Heavy also needs `NEO4J_HOST`, `NEO4J_PORT`, `NEO4J_USERNAME`, `MONGO_HOST`, `MONGO_PORT`, `MONGO_USERNAME`, `MONGO_SYSTEM_DATABASE`, `MILVUS_HOST`, `MILVUS_PORT`.
+Required application names from the env templates include: `BRAINPAT_TOKEN`, `BRAINPAT_SCOPES`, `USAGE_CONTEXT_SECRET`, `CELERY_WORKER_CONCURRENCY`, `CONFLICT_SCAN_DEDICATED_WORKER`, `CONFLICT_SCAN_WORKER_CONCURRENCY`, `CELERY_BACKEND`, `REDIS_HOST`, `REDIS_PORT`, `PLUGIN_FAILURE_POLICY`. Light also needs `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USERNAME`, `POSTGRES_SYSTEM_DATABASE`, `DATA_DB`, `VECTOR_DB`, `GRAPH_DB`. Heavy also needs `NEO4J_HOST`, `NEO4J_PORT`, `NEO4J_USERNAME`, `MONGO_HOST`, `MONGO_PORT`, `MONGO_USERNAME`, `MONGO_SYSTEM_DATABASE`, `MILVUS_HOST`, `MILVUS_PORT`.
 
 Model and embedding credentials stay in the operator env file. Do not commit them.
 
@@ -115,7 +117,7 @@ Poll and webhook catch-up: set `base_url` and `api_token_env` (and `api_email` w
 
 Source records, document heads, seen ids, and dead letters are stored in the system database (Postgres or Mongo), not only Redis. Redis is used for short document locks.
 
-Workers consume `source_sync` and `source_sync_dead` through the Compose `-Q` list.
+The ingest worker consumes `source_sync` and `source_sync_dead` (and the other ingest queues) through `src.workers.run_worker`. `conflict_scan` is consumed by `brainapi-conflict-worker` unless `CONFLICT_SCAN_DEDICATED_WORKER` is false.
 
 ## Help-center audit (re-crawl)
 

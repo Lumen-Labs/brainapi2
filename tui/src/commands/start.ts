@@ -212,17 +212,31 @@ function buildJobs(opts: {
   if (opts.wantWorker) {
     jobs.push({
       name: "worker",
-      bin: venvBin("celery"),
-      args: [
-        "-A",
-        "src.workers.app",
-        "worker",
-        "--loglevel=info",
-        "--pool=threads",
-      ],
+      bin: venvBin("python"),
+      args: ["-m", "src.workers.run_worker"],
       cwd,
-      env: opts.processEnv,
+      env: {
+        ...opts.processEnv,
+        CELERY_WORKER_ROLE: "ingest",
+      },
     });
+    if (dedicatedConflictScanWorker(opts.processEnv)) {
+      jobs.push({
+        name: "conflict",
+        bin: venvBin("python"),
+        args: ["-m", "src.workers.run_worker"],
+        cwd,
+        env: {
+          ...opts.processEnv,
+          CELERY_WORKER_ROLE: "conflict_scan",
+        },
+      });
+    }
   }
   return jobs;
+}
+
+function dedicatedConflictScanWorker(env: NodeJS.ProcessEnv): boolean {
+  const raw = (env.CONFLICT_SCAN_DEDICATED_WORKER ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
 }
