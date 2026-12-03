@@ -5,8 +5,9 @@ from typing import Any
 
 from evals.adapters.base import QueryResult
 from evals.answer import extractive_answer, llm_answer, pack_context
+from evals.arms import HYBRID_METADATA, HYBRID_UNDATED
 from evals.baseline.contradict import detect_conflicts
-from evals.baseline.dates import filter_as_of
+from evals.baseline.dates import filter_as_of, strip_validity_corpus
 from evals.baseline.dense import make_embedder
 from evals.baseline.index import (
     DEFAULT_HYBRID_CONFIG,
@@ -46,7 +47,7 @@ def _diff_versions(d1_docs: list[dict[str, Any]], d2_docs: list[dict[str, Any]])
 
 
 class HybridAdapter:
-    name = "hybrid_baseline"
+    name = HYBRID_METADATA
 
     def __init__(
         self,
@@ -55,9 +56,12 @@ class HybridAdapter:
         config: dict[str, Any] | None = None,
         answerer: str = "extractive",
         smoke: bool = False,
+        validity_mode: str = "metadata",
     ) -> None:
         self.settings = settings
         self.smoke = smoke
+        self.validity_mode = "undated" if validity_mode == "undated" else "metadata"
+        self.name = HYBRID_UNDATED if self.validity_mode == "undated" else HYBRID_METADATA
         self.config = dict(SMOKE_HYBRID_CONFIG if smoke else DEFAULT_HYBRID_CONFIG)
         if config:
             self.config.update(config)
@@ -65,22 +69,33 @@ class HybridAdapter:
             self.config.update(
                 {"dense": "hash", "reranker": "lexical", "dense_dim": 256}
             )
+        self.config["apply_validity_filter"] = self.validity_mode == "metadata"
         self.answerer = answerer
         self.index: HybridIndex | None = None
         self.docs: list[dict[str, Any]] = []
         self.ingest_stats: dict[str, Any] = {}
         self._conflict_cache: list[dict[str, Any]] | None = None
+        as_of_mode = (
+            "validity_interval_filter"
+            if self.validity_mode == "metadata"
+            else "no_validity_metadata"
+        )
         self.capabilities = {
-            "as_of": True,
-            "as_of_mode": "validity_interval_filter",
+            "as_of": self.validity_mode == "metadata",
+            "as_of_mode": as_of_mode,
+            "validity_mode": self.validity_mode,
             "conflict_pairs": True,
             "conflict_mode": "retrieval_plus_numeric_negation_heuristic",
             "pluggable": False,
             "status": "ready",
+            "label": self.name,
         }
 
     def ingest(self, docs: list[dict[str, Any]]) -> dict[str, Any]:
-        self.docs = list(docs)
+        prepared = (
+            strip_validity_corpus(docs) if self.validity_mode == "undated" else list(docs)
+        )
+        self.docs = prepared
         self._conflict_cache = None
         if self.smoke or str(self.config.get("dense") or "").lower() in {
             "hash",
@@ -99,7 +114,7 @@ class HybridAdapter:
                 provider,
                 api_key=self.settings.embedding_api_key,
                 model=self.settings.embedding_model
-                if provider in {"openai", "azure"}
+                if provider in {"openai", "azure"} or self.settings.embeddings_use_bedrock
                 else (
                     self.settings.embedding_model
                     or str(self.config.get("dense_model") or "")
@@ -109,6 +124,7 @@ class HybridAdapter:
                     self.config.get("dense_dim")
                     or embedding_dim_for(self.settings.embedding_model)
                 ),
+                region=self.settings.aws_region,
             )
         except ImportError as exc:
             raise SystemExit(str(exc)) from exc
@@ -128,7 +144,7 @@ class HybridAdapter:
                 ) from exc
         started = time.perf_counter()
         self.index = build_index(
-            docs, self.config, embedder=embedder, cross_encoder=cross
+            self.docs, self.config, embedder=embedder, cross_encoder=cross
         )
         elapsed = (time.perf_counter() - started) * 1000
         self.ingest_stats = {
@@ -137,6 +153,7 @@ class HybridAdapter:
             "ingest_ms": elapsed,
             "cost": dict(self.index.cost),
             "config": dict(self.config),
+            "validity_mode": self.validity_mode,
         }
         return self.ingest_stats
 
@@ -146,21 +163,41 @@ class HybridAdapter:
         started = time.perf_counter()
         qtext = str(question.get("question") or "")
         as_of = question.get("as_of")
-        notes: list[str] = []
+        apply_filter = self.validity_mode == "metadata"
+        notes: list[str] = [f"as_of_mode={self.capabilities['as_of_mode']}"]
         passages: list[dict[str, Any]] = []
         pairs: list[tuple[str, str]] = []
         retrieve_started = time.perf_counter()
         if question.get("task") == "changelog":
             d1 = question.get("date_from")
             d2 = question.get("date_to")
-            hits1 = self.index.search(qtext, k=int(PROMPT_BUDGET["max_passages"]), as_of=d1)
-            hits2 = self.index.search(qtext, k=int(PROMPT_BUDGET["max_passages"]), as_of=d2)
+            hits1 = self.index.search(
+                qtext,
+                k=int(PROMPT_BUDGET["max_passages"]),
+                as_of=d1 if apply_filter else None,
+                apply_validity_filter=apply_filter,
+            )
+            hits2 = self.index.search(
+                qtext,
+                k=int(PROMPT_BUDGET["max_passages"]),
+                as_of=d2 if apply_filter else None,
+                apply_validity_filter=apply_filter,
+            )
             passages = hits1 + hits2
-            diff = _diff_versions(filter_as_of(self.docs, d1), filter_as_of(self.docs, d2))
-            notes.append("changelog_diff_from_validity_filter")
-            extract_seed = [{"text": diff, "title": "diff", "doc_id": "diff"}] + passages
-            retrieve_ms = (time.perf_counter() - retrieve_started) * 1000
-            answer = self._answer(question, extract_seed, fallback=diff)
+            if apply_filter:
+                diff = _diff_versions(
+                    filter_as_of(self.docs, d1), filter_as_of(self.docs, d2)
+                )
+                notes.append("changelog_diff_from_validity_filter")
+                extract_seed = [
+                    {"text": diff, "title": "diff", "doc_id": "diff"}
+                ] + passages
+                retrieve_ms = (time.perf_counter() - retrieve_started) * 1000
+                answer = self._answer(question, extract_seed, fallback=diff)
+            else:
+                notes.append("changelog_without_validity_metadata")
+                retrieve_ms = (time.perf_counter() - retrieve_started) * 1000
+                answer = self._answer(question, passages)
         elif question.get("task") == "conflict_audit":
             threshold = float(self.config.get("conflict_threshold") or 0.5)
             if self._conflict_cache is None:
@@ -187,7 +224,10 @@ class HybridAdapter:
             )
         else:
             passages = self.index.search(
-                qtext, k=int(PROMPT_BUDGET["max_passages"]), as_of=as_of
+                qtext,
+                k=int(PROMPT_BUDGET["max_passages"]),
+                as_of=as_of if apply_filter else None,
+                apply_validity_filter=apply_filter,
             )
             retrieve_ms = (time.perf_counter() - retrieve_started) * 1000
             answer = self._answer(question, passages)
@@ -204,7 +244,11 @@ class HybridAdapter:
             total_tokens=answer["total_tokens"],
             llm_calls=answer["calls"],
             http_calls=0,
-            raw={"packed_context": pack_context(passages, self.settings)},
+            raw={
+                "packed_context": pack_context(passages, self.settings),
+                "as_of_mode": self.capabilities["as_of_mode"],
+                "validity_mode": self.validity_mode,
+            },
             notes=notes,
         )
 

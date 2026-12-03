@@ -153,6 +153,70 @@ def latency_summary(values: Iterable[float]) -> dict[str, float | None]:
     }
 
 
+ABSTAIN_TEXTS = frozenset(
+    {
+        "not found in retrieved context",
+        "not found",
+        "i don't know",
+        "cannot answer",
+    }
+)
+
+
+def is_abstention(prediction: str | None) -> bool:
+    pred = normalize_text(str(prediction or ""))
+    if not pred:
+        return True
+    return pred in ABSTAIN_TEXTS
+
+
+def token_cost_usd(
+    prompt_tokens: int,
+    completion_tokens: int,
+    *,
+    input_usd_per_1m: float | None,
+    output_usd_per_1m: float | None,
+) -> float | None:
+    if input_usd_per_1m is None and output_usd_per_1m is None:
+        return None
+    return (
+        int(prompt_tokens or 0) * float(input_usd_per_1m or 0.0)
+        + int(completion_tokens or 0) * float(output_usd_per_1m or 0.0)
+    ) / 1_000_000.0
+
+
+def slice_label(
+    question: dict[str, Any],
+    gold_index: dict[tuple[str, str], bool] | None = None,
+) -> str:
+    method = str(question.get("gold_method") or "").strip().lower()
+    if method in {"seeded", "seed"}:
+        return "seeded"
+    if method.startswith("natural"):
+        return "natural"
+    pairs = question.get("gold_pairs") or []
+    flags: list[bool] = []
+    if gold_index and pairs:
+        for pair in pairs:
+            if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                key = pair_key(str(pair[0]), str(pair[1]))
+                if key in gold_index:
+                    flags.append(bool(gold_index[key]))
+        if flags:
+            if all(flags):
+                return "seeded"
+            if not any(flags):
+                return "natural"
+            return "mixed"
+    if pairs:
+        right = str(pairs[0][1]) if pairs and len(pairs[0]) > 1 else ""
+        left = str(pairs[0][0]) if pairs else ""
+        if left.endswith("-seed") or right.endswith("-seed"):
+            return "seeded"
+        return "natural"
+    return "all"
+
+
 def score_prediction(
     prediction: str,
     question: dict[str, Any],

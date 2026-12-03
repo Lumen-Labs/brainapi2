@@ -4,7 +4,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from evals.config import Settings
+from evals.arms import HYBRID_METADATA, is_brainapi
+from evals.config import PUBLIC_REPORTING_DEFAULT, Settings
 
 
 def _pct(value: float | None) -> str:
@@ -32,12 +33,17 @@ def render_markdown(report: dict[str, Any]) -> str:
         "",
         f"- Scale: **{report.get('scale')}**",
         f"- Split: `{report.get('split')}`",
+        f"- Seed: `{report.get('seed')}`",
+        f"- Schema: `{report.get('schema_version')}`",
+        f"- Pre-registration: `{report.get('preregistration') or 'evals/PREREGISTRATION.md'}`",
         f"- Baseline tier: `{report.get('baseline_tier') or ('smoke_hash' if report.get('smoke') else 'strong')}`",
         f"- Baseline profile: `{report.get('baseline_profile') or (report.get('env') or {}).get('baseline_profile') or 'sota'}`",
         f"- Dense: `{report.get('embedding_model') or (report.get('env') or {}).get('embedding_model') or ''}`",
         f"- Reranker: `{report.get('reranker_model') or (report.get('env') or {}).get('reranker_model') or ''}`",
         f"- Answerer: `{report.get('answerer')}`",
-        f"- LLM: `{report.get('llm_model') or (report.get('env') or {}).get('llm_model') or ''}` (shared answerer, judge, and any BrainAPI LLM calls)",
+        f"- LLM provider: `{report.get('llm_provider') or (report.get('env') or {}).get('llm_provider') or ''}`",
+        f"- LLM: `{report.get('llm_model') or (report.get('env') or {}).get('llm_model') or ''}` (shared answerer, judge, raw-log agent, and any BrainAPI LLM calls)",
+        f"- Raw-log step cap: `{(report.get('rawlog') or {}).get('max_steps')}`",
         (
             "- Extractive scoring is a **retrieval ceiling** (gold facts in the packed window), "
             "not LLM answer quality. Use `--answerer llm` for the shared generative answerer."
@@ -74,11 +80,15 @@ def render_markdown(report: dict[str, Any]) -> str:
             "system",
             "accuracy",
             "Wilson 95%",
+            "strict",
+            "abstain",
             "p50 e2e",
             "p95 e2e",
             "ingest",
             "tokens",
+            "$/query",
             "LLM calls",
+            "as_of_mode",
             "capability notes",
         ]
         rows = []
@@ -90,9 +100,13 @@ def render_markdown(report: dict[str, Any]) -> str:
             lo, hi = metrics.get("wilson_lo"), metrics.get("wilson_hi")
             wilson = "n/a" if lo is None or hi is None else f"{_pct(lo)}–{_pct(hi)}"
             cap_note = []
-            if sys_name == "brainapi":
-                cap_note.append(f"as_of={caps.get('as_of_mode')}")
+            as_of_mode = payload.get("as_of_mode") or caps.get("as_of_mode") or "—"
+            if is_brainapi(sys_name) or sys_name == "brainapi":
                 cap_note.append(f"conflicts={caps.get('conflict_mode')}")
+            if caps.get("validity_mode"):
+                cap_note.append(f"validity={caps.get('validity_mode')}")
+            if caps.get("undated_corpus"):
+                cap_note.append("undated_corpus")
             extra = metrics.get("conflict_pairs")
             acc = _pct(metrics.get("accuracy"))
             strict = metrics.get("strict_accuracy")
@@ -110,22 +124,89 @@ def render_markdown(report: dict[str, Any]) -> str:
                     acc = f"{acc} (pair F1 n/a)"
                 else:
                     acc = f"{acc} (pair F1 {extra.get('f1', 0):.2f})"
+            usd = metrics.get("usd_per_query")
+            usd_s = "n/a" if usd is None else f"{usd:.6f}"
             rows.append(
                 [
                     sys_name,
                     acc,
                     wilson,
+                    _pct(metrics.get("strict_accuracy")),
+                    _pct(metrics.get("abstention_rate")),
                     _ms(lat.get("p50_ms")),
                     _ms(lat.get("p95_ms")),
                     _ms(ingest.get("ingest_ms")),
                     str(metrics.get("total_tokens") or 0),
+                    usd_s,
                     str(metrics.get("llm_calls") or 0),
+                    str(as_of_mode),
                     "; ".join(cap_note) or "—",
                 ]
             )
         lines.append(_md_table(headers, rows))
         lines.append("")
-        hybrid = (use.get("systems") or {}).get("hybrid_baseline") or {}
+        if name == "policy_conflicts":
+            lines.append("Conflict pair slices (seeded / natural / combined):")
+            lines.append("")
+            slice_headers = ["system", "slice", "pair F1", "precision", "recall", "n_gold"]
+            slice_rows: list[list[str]] = []
+            for sys_name, payload in (use.get("systems") or {}).items():
+                slices = ((payload.get("metrics") or {}).get("conflict_slices") or {})
+                for label in ("seeded", "natural", "combined"):
+                    extra_s = slices.get(label) or {}
+                    if extra_s.get("unsupported"):
+                        f1_s = "unsupported"
+                    elif extra_s.get("f1") is None:
+                        f1_s = "n/a"
+                    else:
+                        f1_s = f"{extra_s.get('f1', 0):.2f}"
+                    slice_rows.append(
+                        [
+                            sys_name,
+                            label,
+                            f1_s,
+                            "n/a" if extra_s.get("precision") is None else f"{extra_s.get('precision'):.2f}",
+                            "n/a" if extra_s.get("recall") is None else f"{extra_s.get('recall'):.2f}",
+                            str(extra_s.get("n_gold") or extra_s.get("n_gold_pairs") or 0),
+                        ]
+                    )
+            if slice_rows:
+                lines.append(_md_table(slice_headers, slice_rows))
+                lines.append("")
+            q_headers = ["system", "slice", "accuracy", "Wilson 95%", "n"]
+            q_rows: list[list[str]] = []
+            for sys_name, payload in (use.get("systems") or {}).items():
+                q_slices = ((payload.get("metrics") or {}).get("question_slices") or {})
+                for label in ("seeded", "natural", "combined"):
+                    q_s = q_slices.get(label) or {}
+                    q_lo, q_hi = q_s.get("wilson_lo"), q_s.get("wilson_hi")
+                    q_wilson = "n/a" if q_lo is None or q_hi is None else f"{_pct(q_lo)}–{_pct(q_hi)}"
+                    q_rows.append(
+                        [
+                            sys_name,
+                            label,
+                            _pct(q_s.get("accuracy")),
+                            q_wilson,
+                            str(q_s.get("n") or 0),
+                        ]
+                    )
+            if q_rows:
+                lines.append("Question slices:")
+                lines.append("")
+                lines.append(_md_table(q_headers, q_rows))
+                lines.append("")
+        if name == "decision_precedent" and not (use.get("public_reporting") if "public_reporting" in use else PUBLIC_REPORTING_DEFAULT.get(name, True)):
+            lines.append(
+                "Excluded from public reporting by default: gold provenance cannot be established beyond synthetic fixtures. See `evals/datasets/decision_precedent/GOLD.md`."
+            )
+            lines.append("")
+        systems = use.get("systems") or {}
+        hybrid = (
+            systems.get(HYBRID_METADATA)
+            or systems.get("hybrid_baseline")
+            or systems.get("hybrid_undated")
+            or {}
+        )
         tuning = hybrid.get("tuning") or {}
         if tuning.get("tuned"):
             lines.append("Hybrid tuning (dev split only):")
@@ -180,7 +261,10 @@ def render_markdown(report: dict[str, Any]) -> str:
             "",
             "- Not a claim about staging or production quality unless `scale` says so and the BrainAPI target is the staging URL.",
             "- Not a claim that BrainAPI beats hybrid search when the verdict is `undecided` or `incomplete`.",
+            "- `hybrid+metadata` prefilters by validity dates; `hybrid_undated` does not. `brainapi_undated` omits validity metadata at ingest.",
+            "- `rawlog` is an agent over an immutable SQLite FTS5 log (Hatchery-style). Smoke uses an extractive FTS5 shortcut; `--answerer llm` uses the same Bedrock/env chat model.",
             "- Use cases `versioned_rules` and `policy_conflicts` need product as-of / conflict features before BrainAPI numbers are decisive.",
+            "- `decision_precedent` is excluded from public reporting by default.",
             "",
         ]
     )

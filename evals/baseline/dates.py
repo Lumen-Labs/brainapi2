@@ -45,7 +45,21 @@ def parse_timestamp(value: str | None) -> str | None:
     return None
 
 
+VALIDITY_METADATA_KEYS = (
+    "valid_from",
+    "valid_to",
+    "valid_at",
+    "source_timestamp",
+    "as_of_dates",
+)
+
+
 def in_force(doc: dict, as_of: str | None) -> bool:
+    """Gold-interval filter used by hybrid+metadata.
+
+    Dataset ``valid_to`` values are inclusive (consecutive snapshot merge).
+    Undated rows are omitted when ``as_of`` is set.
+    """
     if not as_of:
         return True
     point = parse_date(as_of)
@@ -62,10 +76,48 @@ def in_force(doc: dict, as_of: str | None) -> bool:
     return True
 
 
-def filter_as_of(docs: list[dict], as_of: str | None) -> list[dict]:
+def product_in_force(doc: dict, as_of: str | None) -> bool:
+    """BrainAPI native as_of: half-open ``valid_from <= as_of < valid_to``.
+
+    Undated facts (no ``valid_from``) are omitted when ``as_of`` is set.
+    """
+    if not as_of:
+        return True
+    point = parse_date(as_of)
+    if point is None:
+        return True
+    start = parse_date(str(doc.get("valid_from") or "") or None)
+    end = parse_date(str(doc.get("valid_to") or "") or None)
+    if start is None:
+        return False
+    if point < start:
+        return False
+    if end and point >= end:
+        return False
+    return True
+
+
+def filter_as_of(
+    docs: list[dict],
+    as_of: str | None,
+    *,
+    half_open: bool = False,
+) -> list[dict]:
     if not as_of:
         return list(docs)
-    return [doc for doc in docs if in_force(doc, as_of)]
+    predicate = product_in_force if half_open else in_force
+    return [doc for doc in docs if predicate(doc, as_of)]
+
+
+def strip_validity_metadata(doc: dict[str, Any] | None) -> dict[str, Any]:
+    payload = dict(doc or {})
+    for key in VALIDITY_METADATA_KEYS:
+        payload.pop(key, None)
+    return payload
+
+
+def strip_validity_corpus(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [strip_validity_metadata(doc) for doc in docs]
 
 
 def document_source_timestamp(doc: dict[str, Any] | None) -> str | None:

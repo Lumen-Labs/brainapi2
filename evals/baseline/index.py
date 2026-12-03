@@ -9,6 +9,8 @@ from evals.baseline.chunk import chunk_corpus
 from evals.baseline.dates import filter_as_of
 from evals.config import DEFAULT_ST_EMBEDDING_MODEL, embedding_dim_for
 from evals.baseline.dense import Embedder, cosine, make_embedder
+from evals.baseline.fusion import fuse
+from evals.baseline.rerank import CrossEncoderReranker, rerank_candidates
 
 
 def numeric_cost(cost: dict[str, Any] | None) -> dict[str, int]:
@@ -21,8 +23,6 @@ def numeric_cost(cost: dict[str, Any] | None) -> dict[str, int]:
         except (TypeError, ValueError):
             continue
     return out
-from evals.baseline.fusion import fuse
-from evals.baseline.rerank import CrossEncoderReranker, rerank_candidates
 
 DEFAULT_HYBRID_CONFIG: dict[str, Any] = {
     "chunk_size": 800,
@@ -73,8 +73,12 @@ class HybridIndex:
         *,
         k: int | None = None,
         as_of: str | None = None,
+        apply_validity_filter: bool = True,
     ) -> list[dict[str, Any]]:
-        allowed = {chunk["id"] for chunk in filter_as_of(self.chunks, as_of)}
+        if apply_validity_filter and as_of:
+            allowed = {chunk["id"] for chunk in filter_as_of(self.chunks, as_of)}
+        else:
+            allowed = {chunk["id"] for chunk in self.chunks}
         bm25_hits = [
             (doc_id, score)
             for doc_id, score in self.bm25.search(query, k=max(50, int(self.config["retrieve_k"])))

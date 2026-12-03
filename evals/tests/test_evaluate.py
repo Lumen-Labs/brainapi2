@@ -311,6 +311,36 @@ class CompareSystemsTests(unittest.TestCase):
         )
         self.assertEqual(result["verdict"], "undecided")
 
+    def test_native_as_of_is_scoreable(self) -> None:
+        result = compare_systems(
+            {
+                "hybrid+metadata": {
+                    "metrics": {
+                        "n": 150,
+                        "n_unsupported": 0,
+                        "n_degraded": 0,
+                        "accuracy": 0.5,
+                        "wilson_lo": 0.42,
+                        "wilson_hi": 0.58,
+                    }
+                },
+                "brainapi": {
+                    "capabilities": {"as_of": True, "as_of_mode": "native_as_of"},
+                    "metrics": {
+                        "n": 150,
+                        "n_unsupported": 0,
+                        "n_degraded": 0,
+                        "accuracy": 0.9,
+                        "wilson_lo": 0.84,
+                        "wilson_hi": 0.94,
+                    },
+                },
+            },
+            use_case="versioned_rules",
+        )
+        self.assertEqual(result["verdict"], "brainapi")
+        self.assertTrue(result["win_claimed"])
+
     def test_include_history_is_not_a_versioned_rules_win(self) -> None:
         result = compare_systems(
             {

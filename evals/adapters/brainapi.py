@@ -6,10 +6,12 @@ from typing import Any, Callable
 
 from evals.adapters.base import QueryResult
 from evals.answer import extractive_answer, llm_answer
+from evals.arms import BRAINAPI, BRAINAPI_UNDATED
 from evals.baseline.dates import (
     document_source_timestamp,
     is_versioned_document,
     require_document_source_timestamp,
+    strip_validity_metadata,
 )
 from evals.client import BrainAPIClient
 from evals.config import (
@@ -144,31 +146,35 @@ def default_as_of_plugin(
     as_of = question.get("as_of") or question.get("date_from")
     if not _needs_as_of(question):
         return body, "n/a"
+    native_field = field or "as_of"
+    body = dict(body)
+    mode = "native_as_of"
+    if as_of:
+        if field and (not schema_fields or field in schema_fields):
+            body[field] = as_of
+        elif native_field in schema_fields or not schema_fields:
+            body[native_field] = as_of
+        else:
+            sent = False
+            for candidate in AS_OF_FIELDS:
+                if candidate in schema_fields:
+                    body[candidate] = as_of
+                    sent = True
+                    break
+            if not sent:
+                body[native_field] = as_of
     if _is_range_question(question):
-        body = dict(body)
         ranged = _apply_range_bounds(body, question, schema_fields)
         if any(candidate in ranged for candidate in RANGE_END_FIELDS):
-            return ranged, "api_schema"
+            return ranged, "native_as_of+range"
+        if as_of and ranged.get("include_history"):
+            return ranged, "native_as_of+include_history"
+        if as_of:
+            return ranged, "native_as_of"
         if ranged.get("include_history"):
             return ranged, "include_history"
         return ranged, "unsupported"
-    if field and field in schema_fields and as_of:
-        body = dict(body)
-        body[field] = as_of
-        return body, "api_field"
-    if as_of:
-        for candidate in AS_OF_FIELDS:
-            if candidate in schema_fields:
-                body = dict(body)
-                body[candidate] = as_of
-                return body, "api_schema"
-    if "include_history" in schema_fields:
-        body = dict(body)
-        body["include_history"] = True
-        return body, "include_history"
-    if as_of:
-        return body, "unsupported"
-    return body, "n/a"
+    return body, mode
 
 
 def temporal_conflicts_plugin(payload: dict[str, Any], _question: dict[str, Any]) -> list[tuple[str, str]]:
@@ -253,7 +259,7 @@ def remap_conflict_pairs(
 
 
 class BrainAPIAdapter:
-    name = "brainapi"
+    name = BRAINAPI
 
     def __init__(
         self,
@@ -265,32 +271,36 @@ class BrainAPIAdapter:
         as_of_plugin: AsOfPlugin | None = None,
         conflict_plugin: ConflictPlugin | None = None,
         client: BrainAPIClient | None = None,
+        undated: bool = False,
     ) -> None:
         self.settings = settings
         self.brain_id = brain_id
         self.answerer = answerer
         self.skip_enrichment = skip_enrichment
+        self.undated = bool(undated)
+        self.name = BRAINAPI_UNDATED if self.undated else BRAINAPI
         self._as_of_plugin = as_of_plugin
         self._conflict_plugin = conflict_plugin or temporal_conflicts_plugin
         self.client = client
         self.ingest_stats: dict[str, Any] = {}
         self.capabilities: dict[str, Any] = {
-            "as_of": False,
-            "as_of_mode": "pending_product",
+            "as_of": True,
+            "as_of_mode": "native_as_of",
             "conflict_pairs": False,
             "conflict_mode": "pending_product",
             "pluggable": True,
             "status": "probed_later",
+            "undated_corpus": self.undated,
             "context_endpoint": "/retrieve/context",
             "note": (
-                "as-of queries are feature-detected on GetContextRequestBody. "
-                "Until a true as-of field lands, versioned-rule questions send "
-                "include_history=true when that flag exists (not a date filter). "
-                "A native as-of field takes precedence when OpenAPI exposes it. "
-                "Conflict evals default to POST /retrieve/conflicts/scan, wait, "
-                "then GET /retrieve/conflicts. Scan/list failures are recorded as "
+                "Native as_of is always sent on POST /retrieve/context for "
+                "point-in-time questions (half-open valid_from <= as_of < valid_to; "
+                "undated facts omitted when as_of is set). OpenAPI is still probed "
+                "and recorded. Conflict evals default to POST /retrieve/conflicts/scan, "
+                "wait, then GET /retrieve/conflicts. Scan/list failures are recorded as "
                 "error or skipped and do not fall back to temporal_conflicts. "
-                "Mapped ids are scored against ingested statement/doc gold."
+                "The undated-corpus arm omits validity metadata at ingest so dates "
+                "must be extracted from text; it still runs if extraction fails."
             ),
         }
         self._schema_fields: set[str] = set()
@@ -415,20 +425,14 @@ class BrainAPIAdapter:
         self._openapi_paths = _paths(payload)
         env_field = self.settings.as_of_field
         has_env_as_of = bool(env_field and env_field in self._schema_fields)
-        has_schema_as_of = bool(self._schema_fields & set(AS_OF_FIELDS))
+        has_schema_as_of = bool(self._schema_fields & set(AS_OF_FIELDS)) or (
+            "as_of" in self._schema_fields
+        )
         has_include_history = "include_history" in self._schema_fields
-        if has_env_as_of:
-            as_of_mode = "api_field"
-            has_as_of = True
-        elif has_schema_as_of:
-            as_of_mode = "api_schema"
-            has_as_of = True
-        elif has_include_history:
-            as_of_mode = "include_history"
-            has_as_of = True
-        else:
-            as_of_mode = "unsupported_on_this_deployment"
-            has_as_of = False
+        as_of_mode = "native_as_of"
+        has_as_of = True
+        if has_include_history and not (has_env_as_of or has_schema_as_of):
+            as_of_mode = "native_as_of+include_history_available"
         has_temporal = "temporal_conflicts" in (
             ((payload.get("components") or {}).get("schemas") or {})
             .get("GetContextResponse", {})
@@ -468,7 +472,8 @@ class BrainAPIAdapter:
                 self.capabilities["probe_error"] = str(exc)
         records = []
         started = time.perf_counter()
-        for doc in docs:
+        for original in docs:
+            doc = strip_validity_metadata(original) if self.undated else dict(original)
             canonical = gold_id_for_doc(doc)
             self._remember(str(doc.get("id") or ""), canonical, lock=True)
             self._remember(str(doc.get("statement_id") or ""), canonical, lock=True)
@@ -479,21 +484,23 @@ class BrainAPIAdapter:
                 header.append(f"Title: {doc['title']}")
             if doc.get("clause_id"):
                 header.append(f"Clause: {doc['clause_id']}")
-            if doc.get("version"):
+            if not self.undated and doc.get("version"):
                 header.append(f"Version: {doc['version']}")
-            if doc.get("valid_from"):
+            if not self.undated and doc.get("valid_from"):
                 header.append(f"Valid from: {doc['valid_from']}")
-            if doc.get("valid_to"):
+            if not self.undated and doc.get("valid_to"):
                 header.append(f"Valid to: {doc['valid_to']}")
             if doc.get("statement_id"):
                 header.append(f"Statement id: {doc['statement_id']}")
             body = "\n".join(header + ["", str(doc.get("text") or "")])
-            if is_versioned_document(doc):
+            if self.undated:
+                stamp = None
+            elif is_versioned_document(original):
                 stamp = require_document_source_timestamp(
-                    doc, f"ingest {doc.get('id')}"
+                    original, f"ingest {original.get('id')}"
                 )
             else:
-                stamp = document_source_timestamp(doc)
+                stamp = document_source_timestamp(original)
             submitted = client.ingest_text(
                 body,
                 self.brain_id,
@@ -532,6 +539,7 @@ class BrainAPIAdapter:
             "brain_id": self.brain_id,
             "http_calls": len(docs) * 2,
             "id_map_size": len(self._id_map),
+            "undated_corpus": self.undated,
         }
         return self.ingest_stats
 

@@ -4,7 +4,12 @@ import unittest
 
 from evals.baseline.bm25 import BM25Index
 from evals.baseline.chunk import chunk_document
-from evals.baseline.dense import cosine, hashed_ngram_vector, make_embedder
+from evals.baseline.dense import (
+    BedrockEmbedder,
+    cosine,
+    hashed_ngram_vector,
+    make_embedder,
+)
 from evals.baseline.fusion import fuse, reciprocal_rank_fusion, weighted_fusion
 from evals.baseline.index import HASH_INDEX_CONFIG, build_index, numeric_cost
 from evals.baseline.rerank import lexical_rerank
@@ -37,6 +42,23 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(len(vectors), 1)
         self.assertEqual(len(vectors[0]), 32)
         self.assertEqual(cost.get("embedding_backend"), 0)
+
+    def test_bedrock_embedder_requires_model_from_env(self) -> None:
+        with self.assertRaises(SystemExit) as ctx:
+            make_embedder("bedrock", model="")
+        self.assertIn("EVAL_EMBEDDING_MODEL", str(ctx.exception))
+
+    def test_bedrock_embedder_bearer_uses_runtime_url(self) -> None:
+        embedder = BedrockEmbedder(
+            "from-env",
+            api_key="bedrock-bearer",
+            region="us-east-1",
+        )
+        self.assertIsNotNone(embedder._openai)
+        self.assertIn(
+            "bedrock-runtime.us-east-1.amazonaws.com",
+            str(embedder._openai.base_url),
+        )
 
     def test_sentence_transformers_provider_errors_without_package(self) -> None:
         try:

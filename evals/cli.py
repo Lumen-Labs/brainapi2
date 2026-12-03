@@ -8,6 +8,7 @@ from typing import Any
 from rich.console import Console
 from rich.table import Table
 
+from evals.arms import ALL_ARMS, expand_systems, is_brainapi
 from evals.config import OPTIONAL_USE_CASES, REQUIRED_USE_CASES, Settings, USE_CASES
 from evals.datasets.loader import load_use_case
 from evals.evaluate import evaluate, judge_agreement
@@ -78,7 +79,7 @@ def cmd_evaluate(args: argparse.Namespace, settings: Settings) -> int:
         for extra in OPTIONAL_USE_CASES:
             if extra not in use_cases:
                 use_cases.append(extra)
-    systems = _parse_list(args.systems, ["hybrid"])
+    systems = expand_systems(_parse_list(args.systems, ["hybrid"]))
     unknown = [name for name in use_cases if name not in USE_CASES]
     if unknown:
         raise SystemExit(f"Unknown use cases: {unknown}")
@@ -103,10 +104,10 @@ def cmd_evaluate(args: argparse.Namespace, settings: Settings) -> int:
     md_path = write_report(report, run_dir)
     console.print(f"[green]JSON[/green] {run_dir / 'report.json'}")
     console.print(f"[green]Markdown[/green] {md_path}")
-    if not report.get("brainapi_attempted") and "brainapi" in systems:
+    if not report.get("brainapi_attempted") and any(is_brainapi(name) for name in systems):
         console.print(
-            "[yellow]BrainAPI arm skipped (no BRAINPAT_TOKEN / EVAL_API_KEY). "
-            "Hybrid numbers only; scale remains local/small-scale.[/yellow]"
+            "[yellow]BrainAPI arms skipped (no BRAINPAT_TOKEN / EVAL_API_KEY). "
+            "Offline arms only; scale remains local/small-scale.[/yellow]"
         )
     _print_summary(report)
     return report_exit_code(report)
@@ -118,7 +119,7 @@ def cmd_smoke(args: argparse.Namespace, settings: Settings) -> int:
     args.use_case = args.use_case or ",".join(
         list(REQUIRED_USE_CASES) + list(OPTIONAL_USE_CASES)
     )
-    args.systems = args.systems or "hybrid,brainapi"
+    args.systems = args.systems or ",".join(ALL_ARMS)
     args.no_tune = True
     args.judge = False
     args.skip_enrichment = True
@@ -191,7 +192,7 @@ def _print_summary(report: dict[str, Any]) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="evals",
-        description="BrainAPI vs tuned hybrid-search baseline, per use case.",
+        description="BrainAPI vs hybrid+metadata, hybrid_undated, and raw-log baselines, per use case.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -201,7 +202,11 @@ def build_parser() -> argparse.ArgumentParser:
     ev = sub.add_parser("evaluate", help="Run one or more use cases")
     ev.add_argument("--use-case", help="Comma-separated use cases")
     ev.add_argument("--split", default="test", choices=("smoke", "dev", "test"))
-    ev.add_argument("--systems", default="hybrid", help="hybrid,brainapi")
+    ev.add_argument(
+        "--systems",
+        default="hybrid",
+        help="Comma-separated arms: hybrid+metadata,hybrid_undated,rawlog,brainapi,brainapi_undated",
+    )
     ev.add_argument("--run", help="Run id (directory under evals/runs)")
     ev.add_argument("--answerer", default="extractive", choices=("extractive", "llm"))
     ev.add_argument("--no-tune", action="store_true")
@@ -219,7 +224,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     sm = sub.add_parser("smoke", help="Tiny local/small-scale run of all fixtures")
     sm.add_argument("--use-case")
-    sm.add_argument("--systems", default="hybrid,brainapi")
+    sm.add_argument(
+        "--systems",
+        default=None,
+        help="Default: all arms (hybrid+metadata,hybrid_undated,rawlog,brainapi,brainapi_undated)",
+    )
     sm.add_argument("--run", default="local-smoke")
     sm.add_argument("--answerer", default="extractive", choices=("extractive", "llm"))
     sm.add_argument("--skip-enrichment", action="store_true", default=True)
