@@ -9,6 +9,10 @@
 - Git SHA: 78cbbae50ac37777ce0315f85156f7812b28248c (dirty: True)
 - Samples: 1M/1
 
+## Scope of this run
+
+Narrow internal run, not a full-benchmark result: one chat (`1M/1`), 20 questions.
+
 ## Run integrity
 
 - Rows in answers.jsonl: 20

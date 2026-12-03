@@ -45,8 +45,10 @@ _LEADERBOARD_ENTRY_KEYS = (
     "git_sha",
     "report_path",
     "recorded_at",
+    "caveat",
 )
 _MIN_LEADERBOARD_N = 20
+_ANNOTATION_KEYS = ("caveat",)
 
 
 def _latest_ingest_rows(ingest_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -353,6 +355,18 @@ def _public_leaderboard_entry(row: dict[str, Any]) -> dict[str, Any]:
     return {key: row[key] for key in _LEADERBOARD_ENTRY_KEYS if key in row}
 
 
+def _retain_leaderboard_annotations(
+    previous: dict[str, Any] | None, entry: dict[str, Any]
+) -> dict[str, Any]:
+    if not previous:
+        return entry
+    merged = dict(entry)
+    for key in _ANNOTATION_KEYS:
+        if key in previous and key not in merged:
+            merged[key] = previous[key]
+    return merged
+
+
 def _sorted_leaderboard(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     leaderboard = [
         _public_leaderboard_entry(row)
@@ -418,6 +432,8 @@ def update_reports_json(report: dict[str, Any]) -> None:
         (i for i, row in enumerate(leaderboard) if row.get("run_id") == run_id),
         None,
     )
+    previous = leaderboard[lb_idx] if lb_idx is not None else None
+    entry = _retain_leaderboard_annotations(previous, entry)
     if lb_idx is not None:
         leaderboard[lb_idx] = entry
     else:
