@@ -465,9 +465,13 @@ def _normalize_reports_ledger(data: dict[str, Any]) -> dict[str, Any]:
         for suite_id, suite in raw_benchmarks.items():
             if not isinstance(suite, dict):
                 continue
+            if str(suite_id) == _BENCHMARK_ID:
+                leaderboard = _sorted_leaderboard(list(suite.get("leaderboard") or []))
+            else:
+                leaderboard = list(suite.get("leaderboard") or [])
             benchmarks[str(suite_id)] = {
                 "name": suite.get("name") or str(suite_id),
-                "leaderboard": _sorted_leaderboard(list(suite.get("leaderboard") or [])),
+                "leaderboard": leaderboard,
             }
 
     if _BENCHMARK_ID not in benchmarks:

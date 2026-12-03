@@ -85,6 +85,13 @@ Reports land in `runs/<run_id>/`:
 
 [`REPORTS.json`](REPORTS.json) is the shared BrainAPI benchmark ledger (multi-suite). LoCoMo writes the `locomo` entry; successful `evaluate` / `report` upserts automatically. See [`AGENTS.md`](AGENTS.md).
 
+## Scope of recorded runs
+
+Two headline rows in [`REPORTS.json`](REPORTS.json) are **narrow internal runs**, not full-benchmark results:
+
+- LoCoMo `locomo-compose-sota-conv26-v4d` (SOTA track): one conversation (`conv-26`), 152 questions.
+- BEAM `beam-1m-1-product-v3c-compose` (product track): one chat (`1M/1`), 20 questions.
+
 ## Commands
 
 | Command | Purpose |
