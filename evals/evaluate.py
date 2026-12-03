@@ -24,23 +24,53 @@ from evals.adapters.brainapi import (
     BrainAPIAdapter,
 )
 from evals.adapters.hybrid import HybridAdapter
+from evals.adapters.rawlog import RawLogAdapter
+from evals.arms import (
+    ALL_ARMS,
+    BRAINAPI,
+    BRAINAPI_UNDATED,
+    HYBRID_METADATA,
+    HYBRID_UNDATED,
+    RAWLOG,
+    expand_systems,
+    is_brainapi,
+)
+from evals.baseline.dates import strip_validity_corpus
 from evals.baseline.dense import make_embedder
 from evals.baseline.rerank import CrossEncoderReranker
 from evals.baseline.tune import SMOKE_GRID, SOTA_TUNE_GRID, TUNE_GRID, tune_hybrid
-from evals.config import Settings, embedding_dim_for
+from evals.config import PUBLIC_REPORTING_DEFAULT, Settings, embedding_dim_for
 from evals.preflight import preflight_brainapi_model
-from evals.datasets.loader import docs_for_run, load_judge_labels, load_use_case, pairs_for_run
+from evals.datasets.loader import (
+    docs_for_run,
+    gold_pair_records_for_run,
+    load_judge_labels,
+    load_use_case,
+    pairs_for_run,
+)
 from evals.judge import judge_answer
 from evals.metrics import (
     cohens_kappa,
     conflict_prf,
     exact_match,
+    is_abstention,
     latency_summary,
     pair_key,
     score_prediction,
+    slice_label,
+    token_cost_usd,
     wilson_ci,
 )
 from evals.prompts import ANSWER_SYSTEM, prompt_sha256
+
+NATIVE_AS_OF_MODES = {
+    "native_as_of",
+    "native_as_of+range",
+    "native_as_of+include_history",
+    "native_as_of+include_history_available",
+    "api_field",
+    "api_schema",
+}
 
 
 def ensure_run_dir(settings: Settings, run_id: str | None = None) -> tuple[str, Path]:
@@ -74,8 +104,17 @@ def _record(
     question: dict[str, Any],
     result: QueryResult,
     score: dict[str, Any],
+    *,
+    settings: Settings | None = None,
+    gold_index: dict[tuple[str, str], bool] | None = None,
 ) -> dict[str, Any]:
     degraded = _degraded_from_result(result)
+    usd = token_cost_usd(
+        result.prompt_tokens,
+        result.completion_tokens,
+        input_usd_per_1m=settings.llm_input_usd_per_1m if settings else None,
+        output_usd_per_1m=settings.llm_output_usd_per_1m if settings else None,
+    )
     return {
         "use_case": use_case,
         "system": system,
@@ -98,8 +137,15 @@ def _record(
         "total_tokens": result.total_tokens,
         "llm_calls": result.llm_calls,
         "http_calls": result.http_calls,
+        "usd": usd,
+        "slice": slice_label(question, gold_index),
+        "gold_method": question.get("gold_method"),
+        "gold_pairs": list(question.get("gold_pairs") or []),
         **score,
         "degraded": degraded or None,
+        "abstained": bool(
+            score.get("unsupported") or is_abstention(result.answer)
+        ),
     }
 
 
@@ -239,6 +285,7 @@ def _query_records(
     gold_pairs: list[tuple[str, str]],
     settings: Settings,
     use_judge: bool,
+    gold_index: dict[tuple[str, str], bool] | None = None,
 ) -> list[dict[str, Any]]:
     pending: list[tuple[dict[str, Any], QueryResult | None, Exception | None]] = []
     for question in questions:
@@ -262,7 +309,17 @@ def _query_records(
                 settings=settings,
                 use_judge=use_judge,
             )
-            records.append(_record(use_case, adapter.name, question, result, score))
+            records.append(
+                _record(
+                    use_case,
+                    adapter.name,
+                    question,
+                    result,
+                    score,
+                    settings=settings,
+                    gold_index=gold_index,
+                )
+            )
         except Exception as score_exc:
             records.append(_error_record(use_case, adapter.name, question, score_exc))
     return records
@@ -316,11 +373,26 @@ def _aggregate(
         for row in records
         if not row.get("unsupported") and (include_degraded or not row_is_degraded(row))
     ]
+    n_abstained = sum(
+        1
+        for row in records
+        if row.get("error") is None
+        and (
+            row.get("abstained")
+            or row.get("unsupported")
+            or is_abstention(str(row.get("prediction") or ""))
+        )
+    )
+    prompt_tokens = sum(int(row.get("prompt_tokens") or 0) for row in records)
+    completion_tokens = sum(int(row.get("completion_tokens") or 0) for row in records)
+    total_tokens = sum(int(row.get("total_tokens") or 0) for row in records)
     return {
         "n": n,
         "n_errors": n_errors,
         "n_unsupported": n_unsupported,
         "n_degraded": n_degraded,
+        "n_abstained": n_abstained,
+        "abstention_rate": (n_abstained / n) if n else None,
         "degraded_rate": degraded_stats["degraded_rate"],
         "max_degraded_rate": max_degraded_rate,
         "strict_accuracy": strict_stats["strict_accuracy"],
@@ -338,11 +410,25 @@ def _aggregate(
         "retrieve_latency": latency_summary(
             float(row["retrieve_ms"]) for row in scored if row.get("retrieve_ms") is not None
         ),
-        "prompt_tokens": sum(int(row.get("prompt_tokens") or 0) for row in records),
-        "completion_tokens": sum(int(row.get("completion_tokens") or 0) for row in records),
-        "total_tokens": sum(int(row.get("total_tokens") or 0) for row in records),
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
         "llm_calls": sum(int(row.get("llm_calls") or 0) for row in records),
         "http_calls": sum(int(row.get("http_calls") or 0) for row in records),
+        "seed_count": n,
+        "usd_total": (
+            sum(float(row["usd"]) for row in records if row.get("usd") is not None)
+            if any(row.get("usd") is not None for row in records)
+            else None
+        ),
+        "usd_per_query": (
+            (
+                sum(float(row["usd"]) for row in records if row.get("usd") is not None)
+                / n
+            )
+            if n and any(row.get("usd") is not None for row in records)
+            else None
+        ),
     }
 
 
@@ -461,6 +547,94 @@ def judge_agreement(settings: Settings, datasets_dir: Path | None = None) -> dic
     return payload
 
 
+def _gold_index(gold_pair_records: list[dict[str, Any]]) -> dict[tuple[str, str], bool]:
+    index: dict[tuple[str, str], bool] = {}
+    for row in gold_pair_records:
+        left = str(row.get("left") or "")
+        right = str(row.get("right") or "")
+        if left and right:
+            index[pair_key(left, right)] = bool(row.get("seeded"))
+    return index
+
+
+def _slice_records(records: list[dict[str, Any]], label: str) -> list[dict[str, Any]]:
+    if label == "combined":
+        return list(records)
+    return [row for row in records if row.get("slice") == label]
+
+
+def _conflict_slice_headlines(
+    records: list[dict[str, Any]],
+    gold_pair_records: list[dict[str, Any]],
+) -> dict[str, Any]:
+    buckets = {
+        "seeded": [row for row in gold_pair_records if row.get("seeded")],
+        "natural": [row for row in gold_pair_records if not row.get("seeded")],
+        "combined": list(gold_pair_records),
+    }
+    out: dict[str, Any] = {}
+    for label, rows in buckets.items():
+        gold = [(str(row["left"]), str(row["right"])) for row in rows if row.get("left") and row.get("right")]
+        out[label] = _conflict_headline(records, gold)
+        out[label]["n_gold_pairs"] = len(gold)
+    return out
+
+
+def _question_slice_metrics(
+    records: list[dict[str, Any]],
+    *,
+    max_degraded_rate: float,
+) -> dict[str, Any]:
+    labels = ("seeded", "natural", "mixed", "combined")
+    return {
+        label: _aggregate(
+            _slice_records(records, label) if label != "combined" else records,
+            max_degraded_rate=max_degraded_rate,
+        )
+        for label in labels
+    }
+
+
+def _run_system(
+    adapter: SystemAdapter,
+    *,
+    name: str,
+    questions: list[dict[str, Any]],
+    gold_pairs: list[tuple[str, str]],
+    gold_pair_records: list[dict[str, Any]],
+    gold_index: dict[tuple[str, str], bool],
+    settings: Settings,
+    use_judge: bool,
+    max_degraded_rate: float,
+    extra: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    records = _query_records(
+        adapter,
+        questions,
+        use_case=name,
+        gold_pairs=gold_pairs,
+        settings=settings,
+        use_judge=use_judge,
+        gold_index=gold_index,
+    )
+    headline = _aggregate(records, max_degraded_rate=max_degraded_rate)
+    if gold_pairs or gold_pair_records:
+        headline["conflict_pairs"] = _conflict_headline(records, gold_pairs)
+        headline["conflict_slices"] = _conflict_slice_headlines(records, gold_pair_records)
+        headline["question_slices"] = _question_slice_metrics(
+            records, max_degraded_rate=max_degraded_rate
+        )
+    payload = {
+        "capabilities": adapter.capabilities,
+        "ingest": getattr(adapter, "ingest_stats", {}),
+        "metrics": headline,
+        "as_of_mode": (adapter.capabilities or {}).get("as_of_mode"),
+    }
+    if extra:
+        payload.update(extra)
+    return payload, records
+
+
 def _build_hybrid(
     settings: Settings,
     docs: list[dict[str, Any]],
@@ -469,8 +643,15 @@ def _build_hybrid(
     answerer: str,
     tune: bool,
     smoke: bool,
+    validity_mode: str = "metadata",
 ) -> tuple[HybridAdapter, dict[str, Any]]:
-    adapter = HybridAdapter(settings, answerer=answerer, smoke=smoke)
+    prepared = strip_validity_corpus(docs) if validity_mode == "undated" else list(docs)
+    adapter = HybridAdapter(
+        settings,
+        answerer=answerer,
+        smoke=smoke,
+        validity_mode=validity_mode,
+    )
     tune_info: dict[str, Any] = {"tuned": False, "config": dict(adapter.config)}
     if tune and dev_questions:
         if smoke:
@@ -490,6 +671,7 @@ def _build_hybrid(
                     model=settings.embedding_model,
                     base_url=settings.embedding_base_url,
                     dim=embedding_dim_for(settings.embedding_model),
+                    region=settings.aws_region,
                 )
                 cross = None
                 if settings.reranker in {"cross-encoder", "ce", "cross_encoder"}:
@@ -497,26 +679,29 @@ def _build_hybrid(
             except ImportError as exc:
                 raise SystemExit(str(exc)) from exc
         result = tune_hybrid(
-            docs,
+            prepared,
             dev_questions,
             grid=grid,
             embedder=embedder,
             cross_encoder=cross,
+            extra_config={"apply_validity_filter": validity_mode == "metadata"},
         )
         adapter.config = dict(result["best_config"])
+        adapter.config["apply_validity_filter"] = validity_mode == "metadata"
         if smoke:
             adapter.config["dense"] = "hash"
             adapter.config["reranker"] = "lexical"
             result["best_config"] = dict(adapter.config)
         adapter.index = result["index"].with_config(adapter.config)
-        adapter.docs = list(docs)
+        adapter.docs = list(prepared)
         adapter._conflict_cache = None
         adapter.ingest_stats = {
-            "docs": len(docs),
+            "docs": len(prepared),
             "chunks": len(result["index"].chunks),
             "ingest_ms": result["index"].build_ms,
             "cost": dict(result["index"].cost),
             "config": dict(adapter.config),
+            "validity_mode": validity_mode,
         }
         tune_info = {
             "tuned": True,
@@ -528,7 +713,7 @@ def _build_hybrid(
             "grid": result["grid"],
         }
         return adapter, tune_info
-    adapter.ingest(docs)
+    adapter.ingest(prepared)
     return adapter, tune_info
 
 
@@ -553,41 +738,63 @@ def evaluate_use_case(
     smoke_run = smoke or split == "smoke"
     docs = docs_for_run(bundle["corpus"], smoke=smoke_run)
     gold_pairs = pairs_for_run(bundle["gold_pairs"], docs, smoke=smoke_run)
+    gold_pair_records = gold_pair_records_for_run(
+        bundle.get("gold_pair_rows") or [], docs, smoke=smoke_run
+    )
+    gold_index = _gold_index(gold_pair_records)
+    systems = expand_systems(systems)
     system_runs: dict[str, Any] = {}
     all_records: list[dict[str, Any]] = []
     tune_questions = (
         bundle["questions"]["smoke"] if smoke_run else bundle["questions"]["dev"]
     )
+    hybrid_tune: dict[str, Any] | None = None
 
-    if "hybrid" in systems:
-        hybrid, tune_info = _build_hybrid(
+    def _store(adapter: SystemAdapter, extra: dict[str, Any] | None = None) -> None:
+        payload, records = _run_system(
+            adapter,
+            name=name,
+            questions=questions,
+            gold_pairs=gold_pairs,
+            gold_pair_records=gold_pair_records,
+            gold_index=gold_index,
+            settings=settings,
+            use_judge=use_judge,
+            max_degraded_rate=max_degraded_rate,
+            extra=extra,
+        )
+        system_runs[adapter.name] = payload
+        all_records.extend(records)
+
+    if HYBRID_METADATA in systems:
+        hybrid, hybrid_tune = _build_hybrid(
             settings,
             docs,
             tune_questions,
             answerer=answerer,
             tune=tune,
             smoke=smoke_run,
+            validity_mode="metadata",
         )
-        records = _query_records(
-            hybrid,
-            questions,
-            use_case=name,
-            gold_pairs=gold_pairs,
-            settings=settings,
-            use_judge=use_judge,
+        _store(hybrid, {"tuning": hybrid_tune})
+    if HYBRID_UNDATED in systems:
+        hybrid_u, undated_tune = _build_hybrid(
+            settings,
+            docs,
+            tune_questions,
+            answerer=answerer,
+            tune=tune,
+            smoke=smoke_run,
+            validity_mode="undated",
         )
-        all_records.extend(records)
-        headline = _aggregate(records, max_degraded_rate=max_degraded_rate)
-        if gold_pairs:
-            headline["conflict_pairs"] = _conflict_headline(records, gold_pairs)
-        system_runs["hybrid_baseline"] = {
-            "capabilities": hybrid.capabilities,
-            "ingest": hybrid.ingest_stats,
-            "tuning": tune_info,
-            "metrics": headline,
-        }
-
-    if "brainapi" in systems and include_brainapi:
+        if hybrid_tune is None:
+            hybrid_tune = undated_tune
+        _store(hybrid_u, {"tuning": undated_tune})
+    if RAWLOG in systems:
+        raw = RawLogAdapter(settings, answerer=answerer)
+        raw.ingest(docs)
+        _store(raw)
+    if include_brainapi and BRAINAPI in systems:
         adapter = BrainAPIAdapter(
             settings,
             brain_id=settings.brain_id_for(name),
@@ -595,38 +802,97 @@ def evaluate_use_case(
             skip_enrichment=skip_enrichment,
         )
         ingest = adapter.ingest(docs)
-        records = _query_records(
+        payload, records = _run_system(
             adapter,
-            questions,
-            use_case=name,
+            name=name,
+            questions=questions,
             gold_pairs=gold_pairs,
+            gold_pair_records=gold_pair_records,
+            gold_index=gold_index,
             settings=settings,
             use_judge=use_judge,
+            max_degraded_rate=max_degraded_rate,
         )
-        all_records.extend(records)
-        headline = _aggregate(records, max_degraded_rate=max_degraded_rate)
-        if gold_pairs:
-            headline["conflict_pairs"] = _conflict_headline(records, gold_pairs)
-        system_runs["brainapi"] = {
-            "capabilities": adapter.capabilities,
-            "ingest": {
-                "docs": ingest.get("docs"),
-                "ingest_ms": ingest.get("ingest_ms"),
-                "skip_enrichment": ingest.get("skip_enrichment"),
-                "brain_id": ingest.get("brain_id"),
-                "http_calls": ingest.get("http_calls"),
-            },
-            "metrics": headline,
+        payload["ingest"] = {
+            "docs": ingest.get("docs"),
+            "ingest_ms": ingest.get("ingest_ms"),
+            "skip_enrichment": ingest.get("skip_enrichment"),
+            "brain_id": ingest.get("brain_id"),
+            "http_calls": ingest.get("http_calls"),
+            "undated_corpus": ingest.get("undated_corpus"),
         }
+        system_runs[adapter.name] = payload
+        all_records.extend(records)
+    if include_brainapi and BRAINAPI_UNDATED in systems:
+        adapter_u = BrainAPIAdapter(
+            settings,
+            brain_id=settings.brain_id_for(f"{name}_undated"),
+            answerer=answerer,
+            skip_enrichment=skip_enrichment,
+            undated=True,
+        )
+        ingest_u = adapter_u.ingest(docs)
+        payload_u, records_u = _run_system(
+            adapter_u,
+            name=name,
+            questions=questions,
+            gold_pairs=gold_pairs,
+            gold_pair_records=gold_pair_records,
+            gold_index=gold_index,
+            settings=settings,
+            use_judge=use_judge,
+            max_degraded_rate=max_degraded_rate,
+        )
+        payload_u["ingest"] = {
+            "docs": ingest_u.get("docs"),
+            "ingest_ms": ingest_u.get("ingest_ms"),
+            "skip_enrichment": ingest_u.get("skip_enrichment"),
+            "brain_id": ingest_u.get("brain_id"),
+            "http_calls": ingest_u.get("http_calls"),
+            "undated_corpus": ingest_u.get("undated_corpus"),
+        }
+        system_runs[adapter_u.name] = payload_u
+        all_records.extend(records_u)
 
+    comparison = compare_systems(
+        system_runs,
+        use_case=name,
+        records=all_records,
+    )
+    pairwise: dict[str, Any] = {}
+    names = list(system_runs)
+    for i, left in enumerate(names):
+        for right in names[i + 1 :]:
+            pairwise[f"{left}_vs_{right}"] = compare_systems(
+                system_runs,
+                use_case=name,
+                records=all_records,
+                left_name=left,
+                right_name=right,
+            )
     return {
         "use_case": name,
         "split": split,
         "n_docs": len(docs),
         "n_questions": len(questions),
+        "public_reporting": PUBLIC_REPORTING_DEFAULT.get(name, True),
+        "gold": {
+            "n_pairs": len(gold_pairs),
+            "n_seeded_pairs": sum(1 for row in gold_pair_records if row.get("seeded")),
+            "n_natural_pairs": sum(1 for row in gold_pair_records if not row.get("seeded")),
+        },
         "systems": system_runs,
+        "comparison": comparison,
+        "comparisons": pairwise,
         "records": all_records,
     }
+
+
+def _system_key(system_runs: dict[str, Any], *names: str) -> str | None:
+    for name in names:
+        if name in system_runs:
+            return name
+    return None
 
 
 REQUIRED_BRAINAPI_CAPS = {
@@ -650,14 +916,18 @@ def compare_systems(
     *,
     use_case: str | None = None,
     records: list[dict[str, Any]] | None = None,
+    left_name: str | None = None,
+    right_name: str | None = None,
 ) -> dict[str, Any]:
-    if "hybrid_baseline" not in system_runs or "brainapi" not in system_runs:
+    left_key = left_name or _system_key(system_runs, HYBRID_METADATA, "hybrid_baseline")
+    right_key = right_name or _system_key(system_runs, BRAINAPI)
+    if not left_key or not right_key or left_key not in system_runs or right_key not in system_runs:
         return {
             "verdict": "incomplete",
             "reason": "Both systems must complete the same items before a win is claimed.",
         }
-    caps = (system_runs.get("brainapi") or {}).get("capabilities") or {}
-    if not caps.get("conflict_error"):
+    caps = (system_runs.get(right_key) or {}).get("capabilities") or {}
+    if is_brainapi(right_key) and not caps.get("conflict_error"):
         for cap in REQUIRED_BRAINAPI_CAPS.get(use_case or "", ()):
             if not caps.get(cap):
                 return {
@@ -668,9 +938,9 @@ def compare_systems(
                     ),
                     "missing_capability": cap,
                 }
-    if use_case == "versioned_rules":
+    if is_brainapi(right_key) and use_case == "versioned_rules":
         mode = str(caps.get("as_of_mode") or "")
-        if mode not in {"api_field", "api_schema"}:
+        if mode not in NATIVE_AS_OF_MODES:
             return {
                 "verdict": "capability_pending",
                 "reason": (
@@ -680,7 +950,7 @@ def compare_systems(
                 "missing_capability": "as_of",
             }
         if records is not None and any(
-            row.get("system") == "brainapi"
+            row.get("system") == right_key
             and (
                 row.get("as_of_mode") == "unsupported"
                 or row.get("scoring") == "as_of_unsupported"
@@ -696,17 +966,17 @@ def compare_systems(
                 "missing_capability": "as_of",
             }
     if records is not None:
-        hybrid_ids = _system_question_ids(records, "hybrid_baseline")
-        brain_ids = _system_question_ids(records, "brainapi")
-        if hybrid_ids != brain_ids:
+        left_ids = _system_question_ids(records, left_key)
+        right_ids = _system_question_ids(records, right_key)
+        if left_ids != right_ids:
             return {
                 "verdict": "incomplete",
                 "reason": "Systems did not score the same question ids.",
-                "hybrid_n": len(hybrid_ids),
-                "brainapi_n": len(brain_ids),
+                "hybrid_n": len(left_ids),
+                "brainapi_n": len(right_ids),
             }
-    h = system_runs["hybrid_baseline"]["metrics"]
-    b = system_runs["brainapi"]["metrics"]
+    h = system_runs[left_key]["metrics"]
+    b = system_runs[right_key]["metrics"]
     h_n = (
         int(h.get("n") or 0)
         - int(h.get("n_unsupported") or 0)
@@ -734,20 +1004,75 @@ def compare_systems(
         and b_lo > h_hi
         or (b_hi is not None and h_lo is not None and h_lo > b_hi)
     )
-    if overlap:
-        return {
-            "verdict": "undecided",
-            "reason": "Wilson 95% intervals overlap; no claim.",
-            "hybrid_accuracy": h.get("accuracy"),
-            "brainapi_accuracy": b.get("accuracy"),
-        }
-    winner = "brainapi" if (b.get("accuracy") or 0) > (h.get("accuracy") or 0) else "hybrid_baseline"
-    return {
-        "verdict": winner,
-        "reason": "Wilson 95% intervals do not overlap on this split.",
+    payload: dict[str, Any] = {
+        "left": left_key,
+        "right": right_key,
+        "intervals_overlap": overlap,
         "hybrid_accuracy": h.get("accuracy"),
         "brainapi_accuracy": b.get("accuracy"),
+        "left_accuracy": h.get("accuracy"),
+        "right_accuracy": b.get("accuracy"),
+        "left_ci95": [h_lo, h_hi],
+        "right_ci95": [b_lo, b_hi],
     }
+    if overlap:
+        payload.update(
+            {
+                "verdict": "undecided",
+                "reason": "Wilson 95% intervals overlap; no claim.",
+                "win_claimed": False,
+            }
+        )
+    else:
+        winner = right_key if (b.get("accuracy") or 0) > (h.get("accuracy") or 0) else left_key
+        payload.update(
+            {
+                "verdict": winner,
+                "reason": "Wilson 95% intervals do not overlap on this split.",
+                "win_claimed": True,
+            }
+        )
+    if use_case == "policy_conflicts":
+        payload["slices"] = {}
+        for label in ("seeded", "natural", "combined"):
+            l_s = ((h.get("conflict_slices") or {}).get(label) or {})
+            r_s = ((b.get("conflict_slices") or {}).get(label) or {})
+            l_f1 = l_s.get("f1")
+            r_f1 = r_s.get("f1")
+            payload["slices"][label] = {
+                "left_f1": l_f1,
+                "right_f1": r_f1,
+                "left_n_gold": l_s.get("n_gold") or l_s.get("n_gold_pairs"),
+                "right_n_gold": r_s.get("n_gold") or r_s.get("n_gold_pairs"),
+            }
+        payload["question_slices"] = {}
+        for label in ("seeded", "natural", "combined"):
+            l_q = ((h.get("question_slices") or {}).get(label) or {})
+            r_q = ((b.get("question_slices") or {}).get(label) or {})
+            l_lo, l_hi = l_q.get("wilson_lo"), l_q.get("wilson_hi")
+            r_lo, r_hi = r_q.get("wilson_lo"), r_q.get("wilson_hi")
+            overlap_s = not (
+                l_hi is not None
+                and r_lo is not None
+                and r_lo > l_hi
+                or (r_hi is not None and l_lo is not None and l_lo > r_hi)
+            )
+            l_acc = l_q.get("accuracy")
+            r_acc = r_q.get("accuracy")
+            payload["question_slices"][label] = {
+                "left_accuracy": l_acc,
+                "right_accuracy": r_acc,
+                "intervals_overlap": overlap_s,
+                "win_claimed": (
+                    (not overlap_s)
+                    and l_acc is not None
+                    and r_acc is not None
+                    and r_acc != l_acc
+                ),
+                "left_n": l_q.get("n", 0),
+                "right_n": r_q.get("n", 0),
+            }
+    return payload
 
 
 def evaluate(
@@ -764,7 +1089,10 @@ def evaluate(
     skip_enrichment: bool,
     max_degraded_rate: float = DEFAULT_MAX_DEGRADED_RATE,
 ) -> dict[str, Any]:
-    include_brainapi = "brainapi" in systems and bool(settings.brainpat_token)
+    systems = expand_systems(systems)
+    include_brainapi = any(is_brainapi(name) for name in systems) and bool(
+        settings.brainpat_token
+    )
     smoke_run = smoke or split == "smoke"
     if include_brainapi and smoke_run:
         skip_enrichment = True
@@ -805,18 +1133,12 @@ def evaluate(
             include_brainapi=include_brainapi,
             max_degraded_rate=max_degraded_rate,
         )
-        comparison = compare_systems(
-            result["systems"],
-            use_case=name,
-            records=result["records"],
-        )
-        result["comparison"] = comparison
         rows.append({k: v for k, v in result.items() if k != "records"})
         all_records.extend(result["records"])
         write_jsonl(run_dir / f"{name}.jsonl", result["records"])
 
     agreement = judge_agreement(settings, settings.datasets_dir)
-    if use_judge and settings.llm_api_key:
+    if use_judge and settings.has_llm_credentials():
         human = []
         judged = []
         for item in load_judge_labels(settings.datasets_dir):
@@ -837,17 +1159,28 @@ def evaluate(
         "scale": settings.scale if not smoke else "local/small-scale",
         "split": split,
         "smoke": smoke,
+        "seed": settings.seed,
+        "preregistration": "evals/PREREGISTRATION.md",
+        "public_reporting": dict(PUBLIC_REPORTING_DEFAULT),
         "answerer": answerer,
         "llm_model": settings.llm_model,
         "answer_model": settings.llm_model,
         "judge_model": settings.llm_model,
+        "llm_provider": settings.llm_provider,
+        "uses_bedrock": settings.uses_bedrock,
         "prompt_budget": dict(settings.prompt_budget),
+        "rawlog": {
+            "max_steps": settings.rawlog_max_steps,
+            "max_sql_rows": settings.rawlog_max_sql_rows,
+            "max_tool_chars": settings.rawlog_max_tool_chars,
+        },
         "answer_prompt_sha256": prompt_sha256(ANSWER_SYSTEM),
         "env": settings.redacted_env(),
         "claim_policy": (
             "No claim that BrainAPI beats hybrid search unless the numbers show it "
             "on the same scored items with non-overlapping Wilson intervals. "
-            "Capability-pending cells are not losses."
+            "Capability-pending cells are not losses. policy_conflicts reports "
+            "seeded, natural, and combined slices; never combined-only."
         ),
         "use_cases": rows,
         "judge_agreement": agreement,
@@ -855,6 +1188,7 @@ def evaluate(
         "brainapi_skip_enrichment": skip_enrichment,
         "brainapi_llm_preflight": llm_preflight,
         "systems_requested": systems,
+        "arms": list(ALL_ARMS),
         "baseline_tier": "smoke_hash" if smoke_run else "strong",
         "baseline_profile": "smoke_hash" if smoke_run else settings.baseline_profile,
         "embedding_model": (

@@ -92,6 +92,37 @@ def docs_for_run(docs: list[dict[str, Any]], *, smoke: bool) -> list[dict[str, A
     return tagged or list(docs)
 
 
+def gold_pair_records_for_run(
+    rows: list[dict[str, Any]],
+    docs: list[dict[str, Any]],
+    *,
+    smoke: bool,
+) -> list[dict[str, Any]]:
+    allowed = {str(doc.get("statement_id") or doc.get("id") or "") for doc in docs}
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        left = str(row.get("left") or "")
+        right = str(row.get("right") or "")
+        if not left or not right:
+            continue
+        if smoke and (left not in allowed or right not in allowed):
+            continue
+        seeded = row.get("seeded")
+        if seeded is None:
+            seeded = left.endswith("-seed") or right.endswith("-seed")
+        out.append(
+            {
+                "left": left,
+                "right": right,
+                "seeded": bool(seeded),
+                "slice": "seeded" if seeded else "natural",
+                "topic": row.get("topic"),
+                "rationale": row.get("rationale"),
+            }
+        )
+    return out
+
+
 def pairs_for_run(
     pairs: list[tuple[str, str]],
     docs: list[dict[str, Any]],
@@ -119,6 +150,7 @@ def load_use_case(name: str, datasets_dir: Path | None = None) -> dict[str, Any]
             "test": load_questions(name, split="test", datasets_dir=datasets_dir),
         },
         "gold_pairs": load_gold_pairs(name, datasets_dir),
+        "gold_pair_rows": load_gold_pair_rows(name, datasets_dir),
     }
 
 

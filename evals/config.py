@@ -42,6 +42,17 @@ REQUIRED_USE_CASES = (
     "expert_knowhow",
 )
 OPTIONAL_USE_CASES = ("decision_precedent",)
+PUBLIC_REPORTING_DEFAULT = {
+    "versioned_rules": True,
+    "policy_conflicts": True,
+    "expert_knowhow": True,
+    "decision_precedent": False,
+}
+BEDROCK_PROVIDERS = frozenset({"bedrock", "aws", "aws-bedrock", "amazon-bedrock"})
+DEFAULT_SEED = 0
+DEFAULT_RAWLOG_MAX_STEPS = 8
+DEFAULT_RAWLOG_MAX_SQL_ROWS = 50
+DEFAULT_RAWLOG_MAX_TOOL_CHARS = 6000
 FORBIDDEN_BRAIN_PREFIXES = (
     "beam",
     "demorecsys",
@@ -118,6 +129,49 @@ def _optional_path(*names: str, default: str = "") -> str | None:
     return raw
 
 
+def _optional_int(*names: str, default: int) -> int:
+    raw = _first_env(*names)
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise SystemExit(f"{names[0]} must be an integer, got {raw!r}") from exc
+
+
+def _optional_float(*names: str) -> float | None:
+    raw = _first_env(*names)
+    if not raw:
+        return None
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise SystemExit(f"{names[0]} must be a number, got {raw!r}") from exc
+
+
+def bedrock_runtime_openai_url(region: str) -> str:
+    loc = (region or "").strip()
+    if not loc:
+        raise SystemExit(
+            "EVAL_AWS_REGION (or AWS_REGION) is required for Bedrock when "
+            "the OpenAI-compatible runtime URL is unset."
+        )
+    return f"https://bedrock-runtime.{loc}.amazonaws.com/openai/v1"
+
+
+def _has_aws_credentials() -> bool:
+    if _first_env(
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_PROFILE",
+        "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+        "AWS_WEB_IDENTITY_TOKEN_FILE",
+    ):
+        return True
+    credentials = os.path.expanduser("~/.aws/credentials")
+    return os.path.exists(credentials)
+
+
 def resolve_llm_model() -> str:
     seen: list[tuple[str, str]] = []
     for name in LLM_MODEL_ENV_KEYS:
@@ -179,8 +233,24 @@ class Settings:
     baseline_profile: str = "sota"
     llm_provider: str = ""
     expected_brainapi_model: str = ""
+    aws_region: str = ""
+    seed: int = DEFAULT_SEED
+    rawlog_max_steps: int = DEFAULT_RAWLOG_MAX_STEPS
+    rawlog_max_sql_rows: int = DEFAULT_RAWLOG_MAX_SQL_ROWS
+    rawlog_max_tool_chars: int = DEFAULT_RAWLOG_MAX_TOOL_CHARS
+    llm_input_usd_per_1m: float | None = None
+    llm_output_usd_per_1m: float | None = None
+    embedding_usd_per_1m: float | None = None
     prompt_budget: dict[str, int | float] = field(default_factory=lambda: dict(PROMPT_BUDGET))
     schema_version: str = SCHEMA_VERSION
+
+    @property
+    def uses_bedrock(self) -> bool:
+        return (self.llm_provider or "").strip().lower() in BEDROCK_PROVIDERS
+
+    @property
+    def embeddings_use_bedrock(self) -> bool:
+        return (self.embedding_provider or "").strip().lower() in BEDROCK_PROVIDERS
 
     @property
     def answer_model(self) -> str:
@@ -228,14 +298,24 @@ class Settings:
                 "uses one shared chat client for answering and judging."
             )
 
-        embedding_key = _first_env(
-            "EVAL_EMBEDDING_API_KEY",
-            "OPENAI_API_KEY",
-            "AZURE_EMBEDDING_KEY",
-        )
         expected_brainapi_model = _first_env("EVAL_EXPECTED_BRAINAPI_MODEL")
         baseline_profile = resolve_baseline_profile()
         default_st, default_ce = models_for_baseline_profile(baseline_profile)
+        embedding_provider = _first_env(
+            "EVAL_EMBEDDING_PROVIDER", default="sentence-transformers"
+        ).lower()
+        if embedding_provider in BEDROCK_PROVIDERS:
+            embedding_key = _first_env(
+                "EVAL_EMBEDDING_API_KEY",
+                "AWS_BEARER_TOKEN_BEDROCK",
+                "EVAL_LLM_API_KEY",
+            )
+        else:
+            embedding_key = _first_env(
+                "EVAL_EMBEDDING_API_KEY",
+                "OPENAI_API_KEY",
+                "AZURE_EMBEDDING_KEY",
+            )
         return cls(
             brainapi_url=_first_env(
                 "EVAL_BRAINAPI_URL", "BRAINAPI_URL", default="http://localhost:8000"
@@ -243,13 +323,15 @@ class Settings:
             brainpat_token=_first_env(
                 "EVAL_API_KEY", "BRAINPAT_TOKEN", "EVAL_BRAINPAT_TOKEN"
             ),
-            llm_api_key=_first_env("EVAL_LLM_API_KEY", "ANTHROPIC_API_KEY"),
+            llm_api_key=_first_env(
+                "EVAL_LLM_API_KEY",
+                "AWS_BEARER_TOKEN_BEDROCK",
+                "ANTHROPIC_API_KEY",
+            ),
             llm_base_url=llm_base_url,
             llm_model=llm_model,
             llm_provider=llm_provider,
-            embedding_provider=_first_env(
-                "EVAL_EMBEDDING_PROVIDER", default="sentence-transformers"
-            ).lower(),
+            embedding_provider=embedding_provider,
             embedding_api_key=embedding_key,
             embedding_base_url=_first_env(
                 "EVAL_EMBEDDING_BASE_URL", "OPENAI_BASE_URL"
@@ -258,12 +340,13 @@ class Settings:
             embedding_model=_first_env(
                 "EVAL_EMBEDDING_MODEL",
                 default=(
-                    DEFAULT_EMBEDDING_MODEL
-                    if _first_env(
-                        "EVAL_EMBEDDING_PROVIDER", default="sentence-transformers"
-                    ).lower()
-                    in {"openai", "azure"}
-                    else default_st
+                    ""
+                    if embedding_provider in BEDROCK_PROVIDERS
+                    else (
+                        DEFAULT_EMBEDDING_MODEL
+                        if embedding_provider in {"openai", "azure"}
+                        else default_st
+                    )
                 ),
             ),
             reranker=_first_env("EVAL_RERANKER", default="cross-encoder").lower(),
@@ -288,6 +371,22 @@ class Settings:
             ),
             baseline_profile=baseline_profile,
             expected_brainapi_model=expected_brainapi_model,
+            aws_region=_first_env(
+                "EVAL_AWS_REGION", "AWS_REGION", "AWS_DEFAULT_REGION"
+            ),
+            seed=_optional_int("EVAL_SEED", default=DEFAULT_SEED),
+            rawlog_max_steps=_optional_int(
+                "EVAL_RAWLOG_MAX_STEPS", default=DEFAULT_RAWLOG_MAX_STEPS
+            ),
+            rawlog_max_sql_rows=_optional_int(
+                "EVAL_RAWLOG_MAX_SQL_ROWS", default=DEFAULT_RAWLOG_MAX_SQL_ROWS
+            ),
+            rawlog_max_tool_chars=_optional_int(
+                "EVAL_RAWLOG_MAX_TOOL_CHARS", default=DEFAULT_RAWLOG_MAX_TOOL_CHARS
+            ),
+            llm_input_usd_per_1m=_optional_float("EVAL_LLM_INPUT_USD_PER_1M"),
+            llm_output_usd_per_1m=_optional_float("EVAL_LLM_OUTPUT_USD_PER_1M"),
+            embedding_usd_per_1m=_optional_float("EVAL_EMBEDDING_USD_PER_1M"),
         )
 
     def require_brainapi(self) -> None:
@@ -298,17 +397,31 @@ class Settings:
                 "Do not commit secrets."
             )
 
+    def has_llm_credentials(self) -> bool:
+        if self.llm_api_key:
+            return True
+        if self.uses_bedrock:
+            return _has_aws_credentials()
+        return False
+
     def require_llm(self) -> None:
         if not (self.llm_model or "").strip():
             raise SystemExit(
                 "EVAL_LLM_MODEL is required for LLM answering and judging. "
-                "Local smoke can run with --answerer extractive (no LLM)."
+                "Set it in env/config. Local smoke can run with --answerer extractive."
             )
-        if not self.llm_api_key:
+        if self.has_llm_credentials():
+            return
+        if self.uses_bedrock:
             raise SystemExit(
-                "EVAL_LLM_API_KEY is required for LLM answering and judging. "
-                "Local smoke can run with --answerer extractive (no LLM)."
+                "Bedrock chat needs credentials via EVAL_LLM_API_KEY, "
+                "AWS_BEARER_TOKEN_BEDROCK, or the default AWS credential chain. "
+                "Local smoke can run with --answerer extractive."
             )
+        raise SystemExit(
+            "EVAL_LLM_API_KEY is required for LLM answering and judging. "
+            "Local smoke can run with --answerer extractive (no LLM)."
+        )
 
     def require_judge_llm(self) -> None:
         self.require_llm()
@@ -345,4 +458,11 @@ class Settings:
             "llm_key_present": "yes" if self.llm_api_key else "no",
             "embedding_key_present": "yes" if self.embedding_api_key else "no",
             "expected_brainapi_model": self.expected_brainapi_model,
+            "aws_region": self.aws_region,
+            "llm_provider_is_bedrock": "yes" if self.uses_bedrock else "no",
+            "embedding_provider_is_bedrock": "yes"
+            if self.embeddings_use_bedrock
+            else "no",
+            "seed": str(self.seed),
+            "rawlog_max_steps": str(self.rawlog_max_steps),
         }

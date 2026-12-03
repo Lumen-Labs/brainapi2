@@ -10,6 +10,8 @@ The scored corpus is built from **GitHub Docs** (CC-BY-4.0 help center) and the 
 
 Every committed gold pair was produced by this script; a sample is reviewed in this file.
 
+Reports must show **seeded**, **natural**, and **combined** slices for pair P/R/F1 (and question accuracy when questions are labeled). Never combined-only. Seeded pairs are the synthetic one-token mutations (`seeded: true` in `gold_pairs.jsonl`). Natural pairs are unmodified same-topic clashes (`seeded: false`).
+
 False-positive natural pairs called out in review (2FA vs refunds; $1 hold vs 10 business days; mixed-unit plan prices) were removed. Seeded `CC0`→`5` mutations are rejected.
 
 ## Spot-check sample

@@ -43,6 +43,11 @@ _LLM_ENV = (
     "EVAL_EMBEDDING_PROVIDER",
     "EVAL_CONFLICT_PATH",
     "EVAL_CONFLICT_SCAN_PATH",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "EVAL_AWS_REGION",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+    "EVAL_SEED",
 )
 
 
@@ -148,6 +153,36 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as ctx:
             settings.require_llm()
         self.assertIn("EVAL_LLM_API_KEY", str(ctx.exception))
+
+    def test_bedrock_provider_uses_aws_chain(self) -> None:
+        with isolated_env(
+            EVAL_LLM_PROVIDER="bedrock",
+            EVAL_LLM_MODEL="from-env",
+            EVAL_AWS_REGION="us-east-1",
+        ):
+            settings = Settings.load()
+            settings.llm_api_key = ""
+            with patch("evals.config._has_aws_credentials", return_value=True):
+                settings.require_llm()
+            self.assertTrue(settings.uses_bedrock)
+            self.assertEqual(settings.aws_region, "us-east-1")
+
+    def test_bedrock_embeddings_have_no_default_model(self) -> None:
+        with isolated_env(EVAL_EMBEDDING_PROVIDER="bedrock"):
+            settings = Settings.load()
+        self.assertEqual(settings.embedding_model, "")
+        self.assertTrue(settings.embeddings_use_bedrock)
+
+    def test_bedrock_embeddings_ignore_openai_key(self) -> None:
+        with isolated_env(
+            EVAL_EMBEDDING_PROVIDER="bedrock",
+            OPENAI_API_KEY="sk-openai",
+            AWS_BEARER_TOKEN_BEDROCK="bedrock-bearer",
+            EVAL_AWS_REGION="us-east-1",
+        ):
+            settings = Settings.load()
+        self.assertEqual(settings.embedding_api_key, "bedrock-bearer")
+        self.assertNotEqual(settings.embedding_api_key, "sk-openai")
 
     def test_default_baseline_is_bge_sota(self) -> None:
         with isolated_env():

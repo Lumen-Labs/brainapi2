@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import math
-from typing import Protocol
+from typing import Any, Protocol
 
 from evals.baseline.textlib import tokenize
 from evals.config import (
+    BEDROCK_PROVIDERS,
     DEFAULT_ST_EMBEDDING_MODEL,
+    bedrock_runtime_openai_url,
     query_prefix_for_embedding_model,
 )
 
@@ -102,6 +104,149 @@ class OpenAIEmbedder:
         }
 
 
+class BedrockEmbedder:
+    name = "bedrock"
+
+    def __init__(
+        self,
+        model: str,
+        *,
+        api_key: str = "",
+        base_url: str | None = None,
+        region: str = "",
+    ) -> None:
+        if not (model or "").strip():
+            raise SystemExit(
+                "EVAL_EMBEDDING_MODEL is required when EVAL_EMBEDDING_PROVIDER "
+                "is bedrock. There is no default embedding model id."
+            )
+        self.model = model.strip()
+        self.model_name = self.model
+        self.api_key = api_key
+        self.base_url = base_url
+        self.region = region
+        self._openai = None
+        self._runtime_client = None
+        token = (api_key or "").strip()
+        if base_url:
+            from openai import OpenAI
+
+            self._openai = OpenAI(api_key=token or "none", base_url=base_url)
+        elif token:
+            from openai import OpenAI
+
+            self._openai = OpenAI(
+                api_key=token,
+                base_url=bedrock_runtime_openai_url(region),
+            )
+
+    def embed(
+        self, texts: list[str], *, is_query: bool = False
+    ) -> tuple[list[list[float]], dict[str, int]]:
+        if not texts:
+            return [], {
+                "embedding_calls": 0,
+                "embedding_tokens": 0,
+                "embedding_backend": 0,
+            }
+        if self._openai is not None:
+            response = self._openai.embeddings.create(model=self.model, input=texts)
+            vectors = [item.embedding for item in response.data]
+            usage = getattr(response, "usage", None)
+            tokens = int(getattr(usage, "total_tokens", 0) or 0)
+            return vectors, {
+                "embedding_calls": 1,
+                "embedding_tokens": tokens,
+                "embedding_backend": 1,
+            }
+        return self._invoke(texts, is_query=is_query)
+
+    def _client(self):
+        if self._runtime_client is None:
+            try:
+                import boto3
+            except ImportError as exc:
+                raise SystemExit(
+                    "boto3 is required for Bedrock embeddings unless "
+                    "EVAL_EMBEDDING_BASE_URL and EVAL_EMBEDDING_API_KEY "
+                    "(or AWS_BEARER_TOKEN_BEDROCK) are set."
+                ) from exc
+            kwargs = {}
+            if self.region:
+                kwargs["region_name"] = self.region
+            self._runtime_client = boto3.client("bedrock-runtime", **kwargs)
+        return self._runtime_client
+
+    def _invoke(
+        self, texts: list[str], *, is_query: bool
+    ) -> tuple[list[list[float]], dict[str, int]]:
+        import json
+
+        runtime = self._client()
+        vectors: list[list[float]] = []
+        tokens = 0
+        calls = 0
+        input_type = "search_query" if is_query else "search_document"
+        for text in texts:
+            vector, used = _invoke_one_embedding(
+                runtime, self.model, text, input_type=input_type
+            )
+            vectors.append(vector)
+            tokens += used
+            calls += 1
+        return vectors, {
+            "embedding_calls": calls,
+            "embedding_tokens": tokens,
+            "embedding_backend": calls,
+        }
+
+
+def _invoke_one_embedding(
+    runtime: Any, model: str, text: str, *, input_type: str
+) -> tuple[list[float], int]:
+    import json
+
+    payloads = (
+        {"inputText": text},
+        {"texts": [text], "input_type": input_type},
+        {"inputText": text, "embeddingTypes": ["float"]},
+    )
+    last_error: Exception | None = None
+    for payload in payloads:
+        try:
+            response = runtime.invoke_model(
+                modelId=model,
+                body=json.dumps(payload),
+                contentType="application/json",
+                accept="application/json",
+            )
+            body = json.loads(response["body"].read())
+            vector = _vector_from_embedding_body(body)
+            if vector:
+                chars = max(1, len(text) // 4)
+                return vector, chars
+        except Exception as exc:
+            last_error = exc
+            continue
+    raise SystemExit(
+        "Bedrock embedding invoke_model failed for EVAL_EMBEDDING_MODEL. "
+        f"Last error: {last_error}"
+    )
+
+
+def _vector_from_embedding_body(body: dict[str, Any]) -> list[float]:
+    if isinstance(body.get("embedding"), list):
+        return [float(x) for x in body["embedding"]]
+    embeddings = body.get("embeddings")
+    if isinstance(embeddings, list) and embeddings:
+        first = embeddings[0]
+        if isinstance(first, list):
+            return [float(x) for x in first]
+        if isinstance(first, dict) and isinstance(first.get("embedding"), list):
+            return [float(x) for x in first["embedding"]]
+    return []
+
+
 class SentenceTransformerEmbedder:
     name = "sentence-transformers"
 
@@ -152,10 +297,18 @@ def make_embedder(
     model: str = "",
     base_url: str | None = None,
     dim: int = 256,
+    region: str = "",
 ) -> Embedder:
     name = (provider or "sentence-transformers").strip().lower()
     if name in {"hash", "hashed", "ngram"}:
         return HashEmbedder(dim=dim)
+    if name in BEDROCK_PROVIDERS:
+        return BedrockEmbedder(
+            model,
+            api_key=api_key,
+            base_url=base_url,
+            region=region,
+        )
     if name in {"openai", "azure"}:
         if not api_key:
             raise SystemExit(
@@ -166,5 +319,6 @@ def make_embedder(
         return SentenceTransformerEmbedder(model=model or DEFAULT_ST_EMBEDDING_MODEL)
     raise SystemExit(
         f"Unknown embedding provider {provider!r}. "
-        "Use sentence-transformers (default), openai, or hash (CI smoke only)."
+        "Use sentence-transformers (local open models), bedrock, openai, "
+        "or hash (CI smoke only)."
     )
