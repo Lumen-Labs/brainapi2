@@ -35,3 +35,5 @@ PYTHONPATH=. .venv/bin/python -m benchmarks.conflict_scan --tiers 1000,10000,500
 ```
 
 Writes `RESULTS.md` and `results.json` next to this file.
+
+Draft technical write-up from those numbers: [`WRITEUP.md`](WRITEUP.md) (not for publication).
