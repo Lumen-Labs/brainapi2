@@ -187,10 +187,10 @@ class AnthropicConfig:
     def __init__(self):
         self.api_key = os.getenv("ANTHROPIC_API_KEY")
         self.small_llm_model = os.getenv(
-            "ANTHROPIC_SMALL_LLM_MODEL", "claude-3-5-haiku-latest"
+            "ANTHROPIC_SMALL_LLM_MODEL", "claude-haiku-4-5"
         )
         self.large_llm_model = os.getenv(
-            "ANTHROPIC_LARGE_LLM_MODEL", "claude-sonnet-4-20250514"
+            "ANTHROPIC_LARGE_LLM_MODEL", "claude-sonnet-4-6"
         )
 
     def validate_llm(self, require_large: bool):

@@ -26,8 +26,8 @@ export const AZURE_DEFAULT_EMBEDDING_MODEL = "text-embedding-3-large";
 export const OPENAI_DEFAULT_SMALL_MODEL = "gpt-4o-mini";
 export const OPENAI_DEFAULT_LARGE_MODEL = "gpt-4o";
 export const OPENAI_DEFAULT_EMBEDDING_MODEL = "text-embedding-3-large";
-export const ANTHROPIC_DEFAULT_SMALL_MODEL = "claude-3-5-haiku-latest";
-export const ANTHROPIC_DEFAULT_LARGE_MODEL = "claude-sonnet-4-20250514";
+export const ANTHROPIC_DEFAULT_SMALL_MODEL = "claude-haiku-4-5";
+export const ANTHROPIC_DEFAULT_LARGE_MODEL = "claude-sonnet-4-6";
 export const DEEPSEEK_DEFAULT_SMALL_MODEL = "deepseek-v4-flash";
 export const DEEPSEEK_DEFAULT_LARGE_MODEL = "deepseek-v4-pro";
 
