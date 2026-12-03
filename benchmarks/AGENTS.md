@@ -9,8 +9,18 @@
 | **BEAM** | `benchmarks/beam/` | `./beam.sh` | `benchmarks.beam` |
 | **RecSys** | `benchmarks/recsys/` | `./recsys.sh` | `benchmarks.recsys` |
 | **Search** | `benchmarks/search/` | `./search.sh` | `benchmarks.search` |
+| **MemDerive** | `benchmarks/memderive/` | `./memderive.sh` | not on the public ledger until a live scored run exists |
+| **Conflict-scan** | `benchmarks/conflict_scan/` | `python -m benchmarks.conflict_scan` | local scale notes in `WRITEUP.md` (draft) |
 
-All harnesses talk to a running BrainAPI over HTTP only (no `src/` imports, except Search `mapping.py` re-exporting the product catalog mapper). RecSys uses `POST /ingest/structured` (KB write) + **train-free** `GET /retrieve/recommend` on brain **`demorecsys` only** — never LoCoMo/BEAM brains. Optional: `plugins/features-rec` for attribute prefs; `plugins/recsys-gnn` LightGCN via `--backend lightgcn`. Search uses `POST /ingest/` + `POST /retrieve/search` on **`searchbench*` only** — never LoCoMo/BEAM/recsys brains, never `/retrieve/context` as the metric path.
+### MemDerive
+
+Download-at-runtime adapter for the DeriveMem release (Apache-2.0 code, CC BY 4.0 synthetic data; see `benchmarks/memderive/README.md`). Arms: BM25 event-level, raw-log FTS5+SQL, hybrid (reuses `evals/baseline`), BrainAPI (`source_timestamp` + `as_of`), BrainAPI+raw-log. Paper scoring is deterministic exact match. Live LLM steps require `MEMDERIVE_LLM_PROVIDER=bedrock` and an env model id (none shipped). `./memderive.sh dry-run` is the only path that has been executed here; do not write mock numbers to `REPORTS.json`.
+
+### Conflict-scan
+
+Local Neo4j scale harness. Draft write-up: `benchmarks/conflict_scan/WRITEUP.md`. Do not treat it as a publication.
+
+All harnesses talk to a running BrainAPI over HTTP only (no `src/` imports, except Search `mapping.py` re-exporting the product catalog mapper, and the conflict-scan scale harness which imports product conflict code against local Neo4j). RecSys uses `POST /ingest/structured` (KB write) + **train-free** `GET /retrieve/recommend` on brain **`demorecsys` only** — never LoCoMo/BEAM brains. Optional: `plugins/features-rec` for attribute prefs; `plugins/recsys-gnn` LightGCN via `--backend lightgcn`. Search uses `POST /ingest/` + `POST /retrieve/search` on **`searchbench*` only** — never LoCoMo/BEAM/recsys brains, never `/retrieve/context` as the metric path.
 
 ### LoCoMo
 
