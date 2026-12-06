@@ -1,3 +1,4 @@
+import contextlib
 import os
 import sys
 import threading
@@ -51,6 +52,21 @@ from src.core.verification.facts import UNVERIFIED
 from src.core.verification.service import FactNotFound, apply_verification_action
 from src.services.mcp.intent_tools import intent_tool_descriptions, intent_tool_token_count
 from src.services.mcp.prompt import MCP_TOOL_SPECS, build_mcp_tools_instructions
+
+
+# Unit tests supply their own graph/data. Never call installation embedding
+# services or sockets while exercising the intent API against these fakes.
+_unit_adapters = contextlib.ExitStack()
+
+
+def setUpModule():
+    for helper in ("_seed_nodes_for_text", "_retrieve_passages"):
+        stub = patch(f"src.services.api.controllers.retrieve.{helper}", return_value=[])
+        _unit_adapters.enter_context(stub)
+
+
+def tearDownModule():
+    _unit_adapters.close()
 
 
 class FakeBrain:
@@ -798,6 +814,13 @@ class IntentMemoryTests(unittest.TestCase):
         self.assertFalse(recalled.matched)
         self.assertIn("No matching facts", recalled.text)
 
+    def test_paraphrase_without_a_vector_index(self):
+        self.data.chunks.append(TextChunk(text="Mira catalogued 48,213 amber pebbles at Kestrel Point."))
+        result = recall_facts(question="Who counted 48213 amber pebbles at Kestrel Point?",
+                              brain_id=self.brain_id, graph=self.graph, data=self.data)
+        self.assertIs(result.no_match, False)
+        self.assertIn("Mira catalogued 48,213", result.text)
+
     def test_recall_does_not_depend_on_verification_scan_cap(self):
         remembered = self._remember("Alice lives in Paris")
 
@@ -989,6 +1012,58 @@ class IntentMcpSchemaTests(unittest.TestCase):
 
 
 class IntentMcpToolE2ETests(unittest.IsolatedAsyncioTestCase):
+    async def test_grounded_paraphrase_and_no_match_over_mcp_and_http(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from src.services.api.dependencies import get_brain_id
+        from src.services.api.routes.retrieve import retrieve_router
+        from src.services.mcp import intent_tools as tools
+
+        graph, data = FakeGraph(), FakeData([FakeBrain("alpha", "pat-alpha")])
+        note = TextChunk(text="Mira catalogued 48,213 amber pebbles at Kestrel Point.",
+                         metadata={"source_doc": "field-ledger.txt"})
+        other = TextChunk(text="The picnic starts at noon at Elm Park.", metadata={})
+        passages = [(str(c.id), 0.1, "stale index text") for c in (other, note)]
+        passages.append(("missing-id", 0.01, "must never be cited"))
+
+        def scoped_fetch(ids, with_observations, brain_id):
+            self.assertEqual(brain_id, "alpha")
+            self.assertIn(str(note.id), ids)
+            return [other, note], []
+
+        data.get_text_chunks_by_ids = scoped_fetch
+        app = FastAPI()
+        app.include_router(retrieve_router)
+        app.dependency_overrides[get_brain_id] = lambda: "alpha"
+
+        with TestClient(app) as client, patch.object(tools, "_graph_and_data", return_value=(graph, data)), \
+                patch.object(tools, "_auth_token", return_value="pat-alpha"), \
+                patch.object(tools, "guard_brainpat", _guard), \
+                patch("src.core.instances.data_adapter", data), patch("src.core.instances.graph_adapter", graph), \
+                patch("src.services.api.controllers.retrieve._retrieve_passages", return_value=passages):
+            question = "Who counted 48,213 amber pebbles at Kestrel Point?"
+            for query, no_match in [(question, False), (question.replace("48,213", "51,842"), True),
+                                    ("Which telescope detected the distant galaxy?", True)]:
+                result = await tools.brainapi_recall(question=query)
+                response = client.get("/retrieve/recall", params={"question": query})
+                self.assertEqual(response.status_code, 200)
+                rest = response.json()
+                mcp = result.structuredContent
+                self.assertEqual(rest["facts"], mcp["facts"])
+                self.assertIs(rest["no_match"], no_match)
+                self.assertIs(mcp["no_match"], no_match)
+                self.assertEqual(mcp["matched"], not no_match)
+                if no_match:
+                    self.assertEqual(rest["facts"], [])
+                else:
+                    self.assertEqual([f["fact_id"] for f in rest["facts"]], [str(note.id)])
+                    self.assertIn("Mira catalogued 48,213 amber pebbles", result.content[0].text)
+                    self.assertIn("field-ledger.txt", result.content[0].text)
+            page = client.get("/retrieve/recall", params={"question": question, "skip": 8}).json()
+            self.assertEqual(page["facts"], [])
+            self.assertIs(page["no_match"], False)
+            self.assertEqual(client.get("/retrieve/recall", params={"question": question, "as_of": "xxx"}).status_code, 400)
+
     async def test_mcp_tools_brainpat_without_brain_id_or_query_language(self):
         from src.services.mcp import intent_tools as tools
 

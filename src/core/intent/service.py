@@ -336,6 +336,7 @@ def recall_facts(
         data=data,
         as_of=instant,
         include_rejected=include_rejected,
+        recall=True,
     )
     matched = bool(scored)
     page_items = scored[offset : offset + page]
@@ -343,6 +344,8 @@ def recall_facts(
     if instant is not None:
         heading = f"{heading} (as of {format_instant(instant)})"
     text = render_facts(page_items, response_format=response_format, heading=heading)
+    if matched and not page_items:
+        text = f"{heading}\nNo more facts on this page."
     next_skip = offset + page if offset + page < len(scored) else None
     return RecallResult(
         text=text,
@@ -350,6 +353,7 @@ def recall_facts(
         brain_id=brain_id,
         facts=page_items,
         matched=matched,
+        no_match=not matched,
         total=len(scored),
         skip=offset,
         limit=page,

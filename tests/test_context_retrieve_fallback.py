@@ -554,6 +554,24 @@ class ContextFallbackHttpTests(unittest.TestCase):
     def tearDown(self):
         reset_prototype_cache()
 
+    def test_empty_raw_and_context_responses_distinguish_empty_from_partial_outage(self):
+        from src.services.api.controllers import retrieve as retrieve_mod
+
+        client = _client()
+        with _stubbed_adapters(retrieve_mod, []) as (_, vectors, graph, data):
+            vectors.search_nodes.return_value = []
+            vectors.search_triplets.return_value = []
+            graph.get_nodes_by_uuid.return_value = []
+            data.search.return_value = SimpleNamespace(text_chunks=[], observations=[])
+            raw = client.get("/retrieve/", params={"text": "absent"}).json()
+            empty = client.get("/retrieve/context", params={"text": "absent", "include_history": False}).json()
+            self.assertIs(raw["no_match"], True)
+            self.assertIs(empty["no_match"], True)
+            data.search.side_effect = ConnectionError("keyword unavailable")
+            partial = client.get("/retrieve/context", params={"text": "absent", "include_history": False}).json()
+            self.assertTrue(partial["degraded"])
+            self.assertIsNone(partial["no_match"])
+
     def test_seed_timeout_get_context_is_200(self):
         from src.services.api.controllers import retrieve as retrieve_mod
 
@@ -571,6 +589,7 @@ class ContextFallbackHttpTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertIn("vector.search_nodes", body.get("degraded") or [])
+        self.assertIs(body["no_match"], False)
         self.assertTrue(
             any("keyword search" in item for item in body.get("source_passages") or [])
             or "keyword search" in (body.get("text_context") or "")
