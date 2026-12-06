@@ -49,6 +49,11 @@ class LoginInfoResponse(BaseModel):
     brain_id: str
 
 
+class BrainPatRotationResponse(BaseModel):
+    pat: str
+    rotated_at: str
+
+
 class BrainLifecycleResponse(BaseModel):
     success: bool
     brain_id: str

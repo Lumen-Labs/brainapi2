@@ -24,11 +24,12 @@ def guard_brainpat(pat: str = None, target_brain: str = None) -> bool | str:
     if pat_matches(pat, config.brainpat_token):
         return True
 
-    brains = data_adapter.get_brains_list()
-    for brain in brains:
-        if pat_matches(pat, brain.pat):
-            if target_brain and brain.name_key != target_brain:
-                return False
-            return brain.name_key
+    if not pat:
+        return False
 
-    return False
+    brain = data_adapter.get_brain_by_pat(pat)
+    if not brain or not pat_matches(pat, brain.pat):
+        return False
+    if target_brain and brain.name_key != target_brain:
+        return False
+    return brain.name_key

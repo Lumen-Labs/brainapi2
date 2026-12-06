@@ -5,6 +5,8 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 import logging
+import secrets
+from datetime import datetime, timezone
 from typing import Any, Iterator, Protocol
 
 
@@ -27,6 +29,10 @@ class BrainLifecycleBusyError(BrainLifecycleError):
     """Raised when another lifecycle operation already owns the brain lock."""
 
 
+class BrainPatRotationUnavailable(BrainLifecycleError):
+    """Raised when the registry or lock is not ready to rotate safely."""
+
+
 class BrainCleanupError(BrainLifecycleError):
     """Raised after one or more storage backends fail to clear."""
 
@@ -45,6 +51,8 @@ class DataLifecycleClient(Protocol):
     def clear_brain_data(self, brain_id: str) -> Any: ...
 
     def delete_brain_registry(self, brain_id: str) -> bool: ...
+
+    def rotate_brain_pat(self, name_key: str, new_pat: str) -> bool: ...
 
 
 class StorageLifecycleClient(Protocol):
@@ -156,6 +164,29 @@ class BrainLifecycleService:
         if failed:
             raise BrainCleanupError(brain_id, failed)
         return cleared
+
+    def rotate_primary_pat(self, brain_id: str) -> dict[str, str]:
+        brain_id = validate_brain_id(brain_id)
+        if not callable(getattr(getattr(self._cache, "client", None), "lock", None)):
+            raise BrainPatRotationUnavailable("Brain lifecycle lock is unavailable")
+        with self._lock(brain_id):
+            update = getattr(self._data, "rotate_brain_pat", None)
+            if not callable(update):
+                raise BrainPatRotationUnavailable("Registry does not support rotation")
+            # Remove historical plaintext cache data first. None of the new
+            # auth paths depends on it. If Redis fails, no mutation took place.
+            try:
+                self._cache.clear_brain_registry_cache(brain_id)
+            except Exception:
+                raise BrainPatRotationUnavailable("Legacy credential cache unavailable") from None
+            pat = secrets.token_urlsafe(36)
+            try:
+                rotated = update(brain_id, pat)
+            except NotImplementedError:
+                raise BrainPatRotationUnavailable("Registry constraints are not ready") from None
+            if not rotated:
+                raise BrainNotFoundError("Brain was not found")
+            return {"pat": pat, "rotated_at": datetime.now(timezone.utc).isoformat()}
 
     def clear(self, brain_id: str) -> BrainLifecycleResult:
         brain_id = validate_brain_id(brain_id)

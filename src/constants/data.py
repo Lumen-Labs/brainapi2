@@ -227,12 +227,9 @@ class Brain(BaseModel):
 
     @staticmethod
     def _random_pat() -> str:
-        import random
+        import secrets
 
-        chars = []
-        for _ in range(48):
-            chars.append(random.choice("abcdefghijklmnopqrstuvwxyz0123456789"))
-        return "".join(chars)
+        return secrets.token_urlsafe(36)
 
     pat: str = Field(
         description="The personal access token for the brain.",

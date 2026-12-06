@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 
 from src.services.brain_lifecycle import (
@@ -7,6 +10,8 @@ from src.services.brain_lifecycle import (
     BrainLifecycleResult,
     BrainLifecycleService,
     BrainNotFoundError,
+    BrainPatRotationUnavailable,
+    BrainLifecycleBusyError,
     InvalidBrainIdError,
     validate_brain_id,
 )
@@ -137,3 +142,26 @@ def test_partial_cleanup_keeps_registry_for_a_safe_retry():
 def test_lifecycle_rejects_invalid_or_reserved_brain_ids(brain_id: str):
     with pytest.raises(InvalidBrainIdError):
         validate_brain_id(brain_id)
+
+
+def test_rotate_brain_key_requires_lock_and_never_touches_other_data():
+    lifecycle, data = service([])
+    data.rotate_brain_pat = Mock(return_value=True)
+    with pytest.raises(BrainPatRotationUnavailable, match="lock"):
+        lifecycle.rotate_primary_pat("demo")
+    data.rotate_brain_pat.assert_not_called()
+
+    lock = Mock()
+    lifecycle._cache.client = SimpleNamespace(lock=Mock(return_value=lock))
+    lock.acquire.return_value = False
+    with pytest.raises(BrainLifecycleBusyError):
+        lifecycle.rotate_primary_pat("demo")
+    data.rotate_brain_pat.assert_not_called()
+
+    lock.acquire.return_value = True
+    result = lifecycle.rotate_primary_pat("demo")
+    data.rotate_brain_pat.assert_called_once_with("demo", result["pat"])
+    assert len(result["pat"]) >= 43
+    assert result["rotated_at"].endswith("+00:00")
+    lock.release.assert_called_once()
+    assert data.events == ["registry-cache:clear:demo"]
