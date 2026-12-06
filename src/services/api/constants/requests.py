@@ -457,7 +457,7 @@ class RetrieveRequestResponse(BaseModel):
     data: List[TextChunk]
     observations: List[Observation]
     relationships: List[dict]
-    no_match: Optional[bool] = Field(None, description="True when no candidates survive filtering; see /retrieve/recall for ranked evidence.")
+    no_match: bool | None = Field(None, description="True when no candidates survive filtering; see /retrieve/recall for ranked evidence.")
     validity_unknown_count: Optional[int] = None
     validity_unknown: Optional[List[dict[str, Any]]] = None
 
@@ -781,7 +781,7 @@ class GetContextResponse(BaseModel):
     triples: List[GetContextTriple]
     historical_context: List[str] = []
     source_passages: List[str] = []
-    no_match: Optional[bool] = Field(None, description="True when retrieval found no context; null if an incomplete search found none.")
+    no_match: bool | None = Field(None, description="True when retrieval found no context; null if an incomplete search found none.")
     graph_session_ids: Optional[List[str]] = None
     temporal_conflicts: Optional[List[dict[str, Any]]] = None
     paths: Optional[List[dict[str, Any]]] = None

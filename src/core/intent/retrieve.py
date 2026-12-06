@@ -422,14 +422,8 @@ def _passage_facts(
         for anchor in anchors:
             chunks, _ = getter(brain_id=brain_id, limit=25, skip=0, query_text=anchor)
             chunks_by_id.update({str(c.id): c for c in chunks})
-    # Not every storage backend implements BM25.
-    lexical = getattr(data, "search_bm25", None)
-    if callable(lexical):
-        try:
-            for chunk, _ in lexical(query, brain_id, limit=40):
-                chunks_by_id[str(chunk.id)] = chunk
-        except (AttributeError, NotImplementedError):
-            pass
+    # Use the configured retrieval pipeline for dense/BM25; don't call a
+    # Postgres-only index separately on installations where it's disabled.
     try:
         from src.services.api.controllers import retrieve as retrieve_mod
 
@@ -542,7 +536,7 @@ def collect_intent_facts(
         }
         kept = []
         for fact in filtered:
-            words = _anchors(" ".join((fact.text, fact.subject, fact.predicate, fact.object)))
+            words = _anchors(f"{fact.text} {fact.subject} {fact.predicate} {fact.object}")
             if quantities - words:
                 # A similar sentence about a different quantity isn't evidence
                 # of the specific quantity in the question.

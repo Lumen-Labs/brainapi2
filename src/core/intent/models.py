@@ -49,7 +49,7 @@ class RecallResult(BaseModel):
     brain_id: str = ""
     facts: list[IntentFact] = Field(default_factory=list)
     matched: bool = False
-    no_match: Optional[bool] = Field(None, description="True for a successful lookup without matching evidence; null on error.")
+    no_match: bool | None = Field(None, description="True for a successful lookup without matching evidence; null on error.")
     total: int = 0
     skip: int = 0
     limit: int = 8

@@ -129,7 +129,7 @@ retrieve_router.include_router(explore_router)
 @retrieve_router.get("/recall", response_model=RecallResult)
 def recall(
     question: str = Query(..., min_length=1, max_length=4000),
-    as_of: Optional[str] = Query(None),
+    as_of: str | None = Query(None),
     response_format: Literal["concise", "detailed"] = Query("concise"),
     include_rejected: bool = Query(False),
     limit: int = Query(8, ge=1, le=50),

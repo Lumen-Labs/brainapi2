@@ -40,6 +40,7 @@ from src.services.api.constants.requests import SearchRequestBody
 class SearchApiTests(unittest.IsolatedAsyncioTestCase):
     def test_openapi_only_advertises_search_if_enabled(self):
         from fastapi import FastAPI
+
         from src.config import config
         from src.services.api.routes.retrieve import retrieve_router
 

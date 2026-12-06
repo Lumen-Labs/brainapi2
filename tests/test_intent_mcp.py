@@ -1015,6 +1015,7 @@ class IntentMcpToolE2ETests(unittest.IsolatedAsyncioTestCase):
     async def test_grounded_paraphrase_and_no_match_over_mcp_and_http(self):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
+
         from src.services.api.dependencies import get_brain_id
         from src.services.api.routes.retrieve import retrieve_router
         from src.services.mcp import intent_tools as tools
