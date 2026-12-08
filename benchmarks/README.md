@@ -9,6 +9,8 @@ Standalone HTTP-only harnesses (no `src/` imports):
 | [BEAM](https://github.com/mohammadtavakoli78/BEAM) | `beam/` | `./beam.sh` |
 | RecSys (train-free `/retrieve/recommend`) | `recsys/` | `./recsys.sh` |
 | Search | `search/` | `./search.sh` |
+| [MemDerive](https://arxiv.org/abs/2610.25373) | `memderive/` | `./memderive.sh` |
+| Conflict-scan (draft write-up) | `conflict_scan/` | `python -m benchmarks.conflict_scan` |
 
 Shared setup: `requirements.txt`, `.env` (`BRAINPAT_TOKEN`, LLM keys). Results ledger: [`REPORTS.json`](REPORTS.json). Agent notes: [`AGENTS.md`](AGENTS.md).
 

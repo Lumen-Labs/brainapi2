@@ -1,0 +1,58 @@
+{
+  "protocol": "memderive-v1",
+  "status": "pre-registered; no live scores claimed",
+  "paper": "https://arxiv.org/abs/2610.25373",
+  "dataset_source": "https://anonymous.4open.science/r/DeriveMem-67C6",
+  "deriv_eval_source": "https://anonymous.4open.science/r/DerivEval-6799",
+  "arms": [
+    "bm25_event",
+    "rawlog_agentic",
+    "hybrid",
+    "brainapi",
+    "brainapi_rawlog"
+  ],
+  "shared": {
+    "answer_model": "same env-configured chat model for every arm",
+    "prompt_budget": "same k, max_chars, max_answer_tokens, temperature for every arm",
+    "live_llm_provider": "bedrock"
+  },
+  "k": 15,
+  "prompt_budget": {
+    "max_passages": 15,
+    "max_chars": 12000,
+    "max_answer_tokens": 256,
+    "temperature": 0.0,
+    "agentic_tool_steps": 4
+  },
+  "scoring": {
+    "headline": "paper_deterministic_exact",
+    "ans_acc": "answer matches gold y_q for answerable/justified-zero; unknown label otherwise",
+    "ansbl_acc": "answerability label only",
+    "citation_precision": "p_E = |cited ∩ support| / |cited|",
+    "citation_recall": "r_W = max_W |cited ∩ W| / |W| over witnesses",
+    "citation_f1": "harmonic mean of p_E and r_W",
+    "wit_acc": "ans_acc and p_E >= 0.5 and r_W >= 0.5",
+    "refresh_explicit": "changed transitions whose new answer is asserted by an arriving event in a witness",
+    "refresh_implicit": "changed transitions that propagate through dependencies with no record stating the new state",
+    "preservation": "unchanged transitions that stay correct",
+    "wilson_ci": "95% Wilson interval on binary accuracy",
+    "strict_accuracy": "degraded retrieval rows count as wrong",
+    "latency": "p50/p95 retrieve+answer ms",
+    "tokens": "prompt/completion/total",
+    "usd_per_query": "optional; requires MEMDERIVE_INPUT_USD_PER_1M and MEMDERIVE_OUTPUT_USD_PER_1M"
+  },
+  "llm_judge": {
+    "paper_memderive": "deterministic type-specific exact match; no LLM judge",
+    "optional_overlay": "MEMDERIVE_ENABLE_LLM_JUDGE=1 plus MEMDERIVE_JUDGE_MODEL (Bedrock for live runs)",
+    "paper_deviation": "the paper's reported answer/judge chat model is not Bedrock; live runs in this harness use Bedrock only"
+  },
+  "embeddings": {
+    "live": "MEMDERIVE_EMBEDDING_PROVIDER=bedrock or local; model id from env, no shipped default",
+    "dry_run": "hash + lexical rerank"
+  },
+  "dry_run": {
+    "dataset": "bundled mock world (not DeriveMem release data)",
+    "llm": "extractive/mock; no provider calls",
+    "claims": "forbidden"
+  }
+}
