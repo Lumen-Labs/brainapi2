@@ -103,7 +103,7 @@
 ### Checkpoint B / Task 3 — **met 2026-08-03**
 
 - [x] BEAM 1M product evaluate on `beam1m1clean`
-- [x] Baseline `beam-1m-1-clean-product` **55.2%** → **`beam-1m-1-product-v2` 70.14%** → compose **`beam-1m-1-product-v3c-compose` 78.97%** (n=20; ≥74% band)
+- [x] Baseline `beam-1m-1-clean-product` **55.2%** → **`beam-1m-1-product-v2` 70.14%** → compose **`beam-1m-1-product-v3c-compose` 78.97%** (n=20; ≥74% band). **Narrow internal run, not a full-benchmark result** (one chat `1M/1`, 20 questions).
 - [x] EO gold present in retrieve (no re-ingest); see `benchmarks/runs/beam-1m-1-product-v3-DONE.md`
 - [x] Ingest 622/625; multiplier median 58.3× / mean 103.4×
 

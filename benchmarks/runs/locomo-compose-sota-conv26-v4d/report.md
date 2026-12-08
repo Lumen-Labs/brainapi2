@@ -11,6 +11,10 @@
 - Dataset sha256: 79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4
 - Samples: conv-26
 
+## Scope of this run
+
+Narrow internal run, not a full-benchmark result: one conversation (`conv-26`), 152 questions.
+
 ## Run integrity
 
 - Rows in answers.jsonl: 152

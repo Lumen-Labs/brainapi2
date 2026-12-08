@@ -83,7 +83,8 @@ Typical flow: `download` → `ingest` → `evaluate` → `report` via `./beam.sh
 - If you write or patch `runs/<id>/report.json` manually, update `REPORTS.json` yourself (same schema; upsert by `run_id` under the suite).
 - When adding a new suite, add a `benchmarks.<suite_id>` key (`name` + `leaderboard`) and upsert the same way.
 - Skip failed/junk runs (`status: failed`, 0% judge, nonsense scores) — they do not belong on the leaderboard.
-- Research caveats and checkpoint narrative live in `runs/CHECKPOINT_NOTES.md` (local), not in `REPORTS.json`.
+- Optional per-run `caveat` labels a ledger row as a narrow internal run (not a full-benchmark result). Do not change recorded scores to add it. LoCoMo/BEAM `report` upserts keep an existing `caveat`.
+- Research caveats and checkpoint narrative live in `runs/CHECKPOINT_NOTES.md` (local), not in `REPORTS.json`, aside from that optional `caveat` field.
 
 ## Tracks (LoCoMo)
 
