@@ -51,15 +51,15 @@ class AdapterTests(unittest.TestCase):
             field=None,
             schema_fields=set(),
         )
-        self.assertEqual(mode, "unsupported")
-        self.assertEqual(body, {})
+        self.assertEqual(mode, "native_as_of")
+        self.assertEqual(body["as_of"], "2021-06-15")
         body, mode = default_as_of_plugin(
             {},
             {"as_of": "2021-06-15"},
             field="as_of",
             schema_fields={"as_of", "text"},
         )
-        self.assertEqual(mode, "api_field")
+        self.assertEqual(mode, "native_as_of")
         self.assertEqual(body["as_of"], "2021-06-15")
 
     def test_as_of_plugin_uses_include_history_when_no_as_of_field(self) -> None:
@@ -69,15 +69,16 @@ class AdapterTests(unittest.TestCase):
             field=None,
             schema_fields={"text", "brain_id", "include_history"},
         )
-        self.assertEqual(mode, "include_history")
-        self.assertTrue(body["include_history"])
+        self.assertEqual(mode, "native_as_of")
+        self.assertEqual(body["as_of"], "2021-06-15")
+        self.assertNotIn("include_history", body)
         body, mode = default_as_of_plugin(
             {},
             {"as_of": "2021-06-15", "task": "as_of"},
             field="as_of",
             schema_fields={"as_of", "include_history", "text"},
         )
-        self.assertEqual(mode, "api_field")
+        self.assertEqual(mode, "native_as_of")
         self.assertEqual(body["as_of"], "2021-06-15")
         self.assertNotIn("include_history", body)
 
@@ -114,8 +115,8 @@ class AdapterTests(unittest.TestCase):
         )
         adapter.client = client
         caps = adapter.probe()
-        self.assertFalse(caps["as_of"])
-        self.assertEqual(caps["as_of_mode"], "unsupported_on_this_deployment")
+        self.assertTrue(caps["as_of"])
+        self.assertEqual(caps["as_of_mode"], "native_as_of")
         self.assertTrue(caps["pluggable"])
         self.assertTrue(caps["temporal_conflicts_sidecar"])
         self.assertFalse(caps["conflict_pairs"])
@@ -149,7 +150,7 @@ class AdapterTests(unittest.TestCase):
         adapter.client = client
         caps = adapter.probe()
         self.assertTrue(caps["as_of"])
-        self.assertEqual(caps["as_of_mode"], "include_history")
+        self.assertEqual(caps["as_of_mode"], "native_as_of+include_history_available")
         self.assertTrue(caps["include_history"])
 
     def test_ingest_rejects_failed_task(self) -> None:
@@ -261,9 +262,10 @@ class AdapterTests(unittest.TestCase):
             }
         )
         extra = adapter.client.retrieve_context.call_args.kwargs["extra_body"]
-        self.assertTrue(extra["include_history"])
-        self.assertEqual(result.raw["as_of_mode"], "include_history")
-        self.assertIn("as_of_mode=include_history", result.notes)
+        self.assertEqual(extra["as_of"], "2021-06-15")
+        self.assertNotIn("include_history", extra)
+        self.assertEqual(result.raw["as_of_mode"], "native_as_of")
+        self.assertIn("as_of_mode=native_as_of", result.notes)
 
     def test_query_prefers_as_of_api_field_over_include_history(self) -> None:
         adapter = _adapter_with_client()
@@ -280,7 +282,7 @@ class AdapterTests(unittest.TestCase):
         extra = adapter.client.retrieve_context.call_args.kwargs["extra_body"]
         self.assertEqual(extra["as_of"], "2019-07-05")
         self.assertNotIn("include_history", extra)
-        self.assertEqual(result.raw["as_of_mode"], "api_field")
+        self.assertEqual(result.raw["as_of_mode"], "native_as_of")
 
     def test_conflict_pairs_map_graph_ids_to_statement_ids(self) -> None:
         adapter = _adapter_with_client()
@@ -679,9 +681,9 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(len(result.passages), 8)
         self.assertTrue(any(p.get("title") == "historical_context" for p in result.passages))
         extra = adapter.client.retrieve_context.call_args.kwargs["extra_body"]
-        self.assertTrue(extra["include_history"])
-        self.assertNotIn("as_of", extra)
-        self.assertEqual(result.raw["as_of_mode"], "include_history")
+        self.assertEqual(extra["as_of"], "2021-06-15")
+        self.assertNotIn("include_history", extra)
+        self.assertEqual(result.raw["as_of_mode"], "native_as_of")
 
     def test_as_of_plugin_keeps_history_for_date_range(self) -> None:
         body, mode = default_as_of_plugin(
@@ -690,8 +692,8 @@ class AdapterTests(unittest.TestCase):
             field="as_of",
             schema_fields={"as_of", "include_history", "text"},
         )
-        self.assertEqual(mode, "include_history")
-        self.assertNotIn("as_of", body)
+        self.assertEqual(mode, "native_as_of+include_history")
+        self.assertEqual(body["as_of"], "2019-01-01")
         self.assertTrue(body["include_history"])
         body, mode = default_as_of_plugin(
             {},
@@ -699,9 +701,9 @@ class AdapterTests(unittest.TestCase):
             field="as_of",
             schema_fields={"as_of", "date_to", "text"},
         )
-        self.assertEqual(mode, "api_schema")
+        self.assertEqual(mode, "native_as_of+range")
         self.assertEqual(body["date_to"], "2024-01-01")
-        self.assertNotIn("as_of", body)
+        self.assertEqual(body["as_of"], "2019-01-01")
         self.assertNotIn("include_history", body)
         body, mode = default_as_of_plugin(
             {},
@@ -709,7 +711,8 @@ class AdapterTests(unittest.TestCase):
             field="valid_at",
             schema_fields={"valid_at", "text"},
         )
-        self.assertEqual(mode, "unsupported")
+        self.assertEqual(mode, "native_as_of")
+        self.assertEqual(body["valid_at"], "2019-01-01")
 
     def test_empty_conflict_producer_is_scoreable(self) -> None:
         adapter = _adapter_with_client()
@@ -873,7 +876,80 @@ class AdapterTests(unittest.TestCase):
         adapter.client = client
         caps = adapter.probe()
         self.assertTrue(caps["as_of"])
-        self.assertEqual(caps["as_of_mode"], "api_schema")
+        self.assertEqual(caps["as_of_mode"], "native_as_of")
+
+    def test_hybrid_undated_strips_validity_and_keeps_name(self) -> None:
+        docs = [
+            {
+                "id": "old",
+                "clause_id": "FAMR 12.4",
+                "text": "Net 30 days",
+                "valid_from": "2018-04-01",
+                "valid_to": "2021-12-31",
+            },
+            {
+                "id": "new",
+                "clause_id": "FAMR 12.4",
+                "text": "Net 45 days",
+                "valid_from": "2023-04-01",
+            },
+        ]
+        dated = HybridAdapter(_settings(), answerer="extractive", smoke=True)
+        undated = HybridAdapter(
+            _settings(), answerer="extractive", smoke=True, validity_mode="undated"
+        )
+        dated.ingest(docs)
+        undated.ingest(docs)
+        self.assertEqual(dated.name, "hybrid+metadata")
+        self.assertEqual(undated.name, "hybrid_undated")
+        self.assertTrue(any(doc.get("valid_from") for doc in dated.docs))
+        self.assertFalse(any(doc.get("valid_from") for doc in undated.docs))
+        question = {
+            "task": "as_of",
+            "as_of": "2021-06-15",
+            "question": "FAMR 12.4 Net payment",
+        }
+        dated_text = " ".join(p.get("text") or "" for p in dated.query(question).passages)
+        undated_text = " ".join(
+            p.get("text") or "" for p in undated.query(question).passages
+        )
+        self.assertIn("30", dated_text)
+        self.assertNotIn("45", dated_text)
+        self.assertIn("45", undated_text)
+
+    def test_undated_brainapi_ingest_omits_timestamps(self) -> None:
+        settings = _settings()
+        settings.brainpat_token = "test-token"
+        adapter = BrainAPIAdapter(
+            settings, brain_id="evaluctestundated", undated=True
+        )
+        adapter.client = MagicMock()
+        adapter._probed = True
+        adapter.client.ingest_text.return_value = MagicMock(
+            data={"task_id": "task-1"},
+            latency_ms=1.0,
+        )
+        adapter.client.wait_for_task.return_value = MagicMock(
+            data={"status": "completed"},
+            latency_ms=2.0,
+        )
+        adapter.ingest(
+            [
+                {
+                    "id": "famr-12-4-v1",
+                    "clause_id": "FAMR 12.4",
+                    "version": "2018.4",
+                    "valid_from": "2018-04-01",
+                    "valid_to": "2021-12-31",
+                    "text": "Net 30 days",
+                }
+            ]
+        )
+        kwargs = adapter.client.ingest_text.call_args.kwargs
+        self.assertIsNone(kwargs["source_timestamp"])
+        body = adapter.client.ingest_text.call_args.args[0]
+        self.assertNotIn("Valid from:", body)
+        self.assertEqual(adapter.name, "brainapi_undated")
 
 
 def _adapter_with_client() -> BrainAPIAdapter:

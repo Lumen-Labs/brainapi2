@@ -103,7 +103,13 @@ def evaluate_config(
     for question in questions:
         as_of = question.get("as_of")
         query = str(question.get("question") or "")
-        hits = index.search(query, k=int(merged.get("retrieve_k") or 20), as_of=as_of)
+        apply_filter = bool(merged.get("apply_validity_filter", True))
+        hits = index.search(
+            query,
+            k=int(merged.get("retrieve_k") or 20),
+            as_of=as_of if apply_filter else None,
+            apply_validity_filter=apply_filter,
+        )
         prediction = (answer_fn or extractive_answer)(question, hits)
         scores.append(_score_answer(question, prediction))
     mean_score = sum(scores) / len(scores) if scores else 0.0
@@ -124,8 +130,11 @@ def tune_hybrid(
     embedder=None,
     cross_encoder: CrossEncoderReranker | None = None,
     answer_fn: Callable[[dict[str, Any], list[dict[str, Any]]], str] | None = None,
+    extra_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     base = dict(DEFAULT_HYBRID_CONFIG)
+    if extra_config:
+        base.update(extra_config)
     if embedder is not None:
         model_name = getattr(embedder, "model_name", None) or getattr(embedder, "model", None)
         if getattr(embedder, "name", "") == "hash":

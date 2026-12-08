@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import json
 import re
-import time
 from dataclasses import dataclass
 from typing import Any
 
 from evals.config import Settings
-from evals.llm import chat_client, chat_model
+from evals.llm import complete
 from evals.prompts import CONFLICT_JUDGE_SYSTEM, build_judge_messages
 
 
@@ -62,29 +61,18 @@ def judge_answer(
     gold: str,
     prediction: str,
 ) -> JudgeResult:
-    client = chat_client(settings)
-    model = chat_model(settings)
     messages = build_judge_messages(question, gold, prediction)
-    started = time.perf_counter()
-    response = client.chat.completions.create(
-        model=model,
-        messages=messages,
-        temperature=0,
-        response_format={"type": "json_object"},
-    )
-    latency_ms = (time.perf_counter() - started) * 1000
-    raw = (response.choices[0].message.content or "").strip()
-    correct, reason = _parse_bool_payload(raw, "correct")
-    usage = response.usage
+    result = complete(settings, messages, temperature=0, json_object=True)
+    correct, reason = _parse_bool_payload(result.text, "correct")
     return JudgeResult(
         correct=correct,
         reason=reason,
-        raw=raw,
-        model=getattr(response, "model", None) or model,
-        latency_ms=latency_ms,
-        prompt_tokens=int(getattr(usage, "prompt_tokens", 0) or 0) if usage else 0,
-        completion_tokens=int(getattr(usage, "completion_tokens", 0) or 0) if usage else 0,
-        total_tokens=int(getattr(usage, "total_tokens", 0) or 0) if usage else 0,
+        raw=result.text,
+        model=result.model,
+        latency_ms=result.latency_ms,
+        prompt_tokens=result.prompt_tokens,
+        completion_tokens=result.completion_tokens,
+        total_tokens=result.total_tokens,
     )
 
 
@@ -93,8 +81,6 @@ def judge_conflict_pair(
     left: str,
     right: str,
 ) -> JudgeResult:
-    client = chat_client(settings)
-    model = chat_model(settings)
     messages = [
         {"role": "system", "content": CONFLICT_JUDGE_SYSTEM},
         {
@@ -102,24 +88,15 @@ def judge_conflict_pair(
             "content": f"Statement A:\n{left}\n\nStatement B:\n{right}",
         },
     ]
-    started = time.perf_counter()
-    response = client.chat.completions.create(
-        model=model,
-        messages=messages,
-        temperature=0,
-        response_format={"type": "json_object"},
-    )
-    latency_ms = (time.perf_counter() - started) * 1000
-    raw = (response.choices[0].message.content or "").strip()
-    correct, reason = _parse_bool_payload(raw, "contradicts")
-    usage = response.usage
+    result = complete(settings, messages, temperature=0, json_object=True)
+    correct, reason = _parse_bool_payload(result.text, "contradicts")
     return JudgeResult(
         correct=correct,
         reason=reason,
-        raw=raw,
-        model=getattr(response, "model", None) or model,
-        latency_ms=latency_ms,
-        prompt_tokens=int(getattr(usage, "prompt_tokens", 0) or 0) if usage else 0,
-        completion_tokens=int(getattr(usage, "completion_tokens", 0) or 0) if usage else 0,
-        total_tokens=int(getattr(usage, "total_tokens", 0) or 0) if usage else 0,
+        raw=result.text,
+        model=result.model,
+        latency_ms=result.latency_ms,
+        prompt_tokens=result.prompt_tokens,
+        completion_tokens=result.completion_tokens,
+        total_tokens=result.total_tokens,
     )

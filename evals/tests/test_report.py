@@ -30,7 +30,7 @@ class ReportTests(unittest.TestCase):
                         "reason": "Both systems must complete the same items before a win is claimed.",
                     },
                     "systems": {
-                        "hybrid_baseline": {
+                        "hybrid+metadata": {
                             "metrics": {
                                 "accuracy": 1.0,
                                 "wilson_lo": 0.3,

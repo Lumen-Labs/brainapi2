@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass
 from typing import Any
 
 from evals.config import Settings
-from evals.llm import chat_client, chat_model
+from evals.llm import complete
 from evals.prompts import build_answer_messages, format_passages
 
 
@@ -34,27 +33,16 @@ def llm_answer(
     question: str,
     passages: list[dict[str, Any]],
 ) -> AnswerResult:
-    client = chat_client(settings)
-    model = chat_model(settings)
     context = pack_context(passages, settings)
     messages = build_answer_messages(question, context)
-    started = time.perf_counter()
-    response = client.chat.completions.create(
-        model=model,
-        messages=messages,
-        temperature=float(settings.prompt_budget["temperature"]),
-        max_tokens=int(settings.prompt_budget["max_answer_tokens"]),
-    )
-    latency_ms = (time.perf_counter() - started) * 1000
-    text = (response.choices[0].message.content or "").strip()
-    usage = response.usage
+    result = complete(settings, messages)
     return AnswerResult(
-        text=text,
-        latency_ms=latency_ms,
-        prompt_tokens=int(getattr(usage, "prompt_tokens", 0) or 0) if usage else 0,
-        completion_tokens=int(getattr(usage, "completion_tokens", 0) or 0) if usage else 0,
-        total_tokens=int(getattr(usage, "total_tokens", 0) or 0) if usage else 0,
-        model=getattr(response, "model", None) or model,
+        text=result.text,
+        latency_ms=result.latency_ms,
+        prompt_tokens=result.prompt_tokens,
+        completion_tokens=result.completion_tokens,
+        total_tokens=result.total_tokens,
+        model=result.model,
         calls=1,
     )
 

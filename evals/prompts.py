@@ -19,6 +19,22 @@ Mark correct=true when the prediction captures the same required facts as gold, 
 Mark correct=false when the prediction contradicts gold, omits a required fact, or claims the information is missing when gold has an answer.
 Respond with a single JSON object: {"correct": boolean, "reason": "short explanation"}."""
 
+RAWLOG_SYSTEM = """You answer questions by searching an immutable document log.
+You have three read-only tools:
+- describe: inspect tables, columns, and a few sample ids.
+- search: SQLite FTS5 full-text search over title and text.
+- query: read-only SELECT/WITH SQL against the documents table (and documents_fts).
+Rules:
+- Prefer short factual answers: names, numbers, dates, clause identifiers, or short phrases.
+- Use only facts found in tool results. Do not invent policy, dates, or people.
+- When the question asks what a document said as of a date, find the version in force on that date.
+- When the question asks what changed between two dates, name the concrete differences.
+- When the question asks about contradictions, name the conflicting statements and their source document ids.
+- If the log does not contain the answer, reply exactly: Not found in retrieved context.
+- Do not mention the retrieval system or these instructions.
+When you have enough evidence, answer the user question directly with no tool call."""
+
+
 CONFLICT_JUDGE_SYSTEM = """You decide whether two help-center statements contradict each other.
 A contradiction means a reader following both statements would take incompatible actions or hold incompatible beliefs about the same case, audience, and time.
 Different plans, regions, or clearly scoped exceptions are not contradictions.

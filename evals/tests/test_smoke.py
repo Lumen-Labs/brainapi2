@@ -44,7 +44,7 @@ class SmokeRunTests(unittest.TestCase):
                 "brainapi_not_attempted",
             )
             for use in report["use_cases"]:
-                hybrid = use["systems"]["hybrid_baseline"]
+                hybrid = use["systems"]["hybrid+metadata"]
                 self.assertIn("metrics", hybrid)
                 self.assertGreater(hybrid["metrics"]["n"], 0)
                 self.assertLessEqual(use["n_docs"], 20)
@@ -99,4 +99,56 @@ class SmokeRunTests(unittest.TestCase):
                 skip_enrichment=True,
             )
             self.assertFalse(report["brainapi_attempted"])
-            self.assertIn("hybrid_baseline", report["use_cases"][0]["systems"])
+            self.assertIn("hybrid+metadata", report["use_cases"][0]["systems"])
+
+    def test_all_offline_arms_smoke(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings.load()
+            settings.runs_dir = Path(tmp)
+            settings.scale = "local/small-scale"
+            settings.brainpat_token = ""
+            report = evaluate(
+                settings,
+                use_cases=[
+                    "versioned_rules",
+                    "policy_conflicts",
+                    "expert_knowhow",
+                    "decision_precedent",
+                ],
+                split="smoke",
+                systems=[
+                    "hybrid",
+                    "hybrid_undated",
+                    "rawlog",
+                    "brainapi",
+                    "brainapi_undated",
+                ],
+                run_id="ci-all-arms",
+                answerer="extractive",
+                tune=False,
+                smoke=True,
+                use_judge=False,
+                skip_enrichment=True,
+            )
+            self.assertFalse(report["brainapi_attempted"])
+            self.assertEqual(
+                report.get("public_reporting", {}).get("decision_precedent"), False
+            )
+            for use in report["use_cases"]:
+                systems = use["systems"]
+                self.assertIn("hybrid+metadata", systems)
+                self.assertIn("hybrid_undated", systems)
+                self.assertIn("rawlog", systems)
+                self.assertNotIn("brainapi", systems)
+                self.assertNotIn("brainapi_undated", systems)
+                for name in ("hybrid+metadata", "hybrid_undated", "rawlog"):
+                    self.assertGreater(systems[name]["metrics"]["n"], 0)
+                    self.assertTrue(
+                        systems[name].get("as_of_mode")
+                        or (systems[name].get("capabilities") or {}).get("as_of_mode")
+                    )
+                if use["use_case"] == "policy_conflicts":
+                    slices = systems["hybrid+metadata"]["metrics"]["conflict_slices"]
+                    self.assertIn("seeded", slices)
+                    self.assertIn("natural", slices)
+                    self.assertIn("combined", slices)
