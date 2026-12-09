@@ -1003,12 +1003,30 @@ def _payload_from_commit_snapshot(snapshot, brain_id):
     )
 
 
+def _source_revision_time(source_timestamp, metadata):
+    from src.core.saving.effective_dates import enabled
+
+    # A proven effective day outranks publication timing for closing and
+    # ordering revisions, but the original source timestamp remains provenance.
+    meta = metadata or {}
+    if (
+        enabled()
+        and source_timestamp
+        and meta.get("valid_at_source") == "extracted"
+        and meta.get("valid_at_precision") == "day"
+    ):
+        return meta.get("valid_from") or source_timestamp
+    return source_timestamp
+
+
 def _commit_successful_ingest(payload, superseded_ids=None, new_chunk_id=None):
     from src.core.saving.validity import format_instant, parse_instant, utc_now
 
     ids = [str(item) for item in (superseded_ids or []) if item]
     if ids:
-        close_at = getattr(payload, "source_timestamp", None) or format_instant(utc_now())
+        close_at = _source_revision_time(
+            getattr(payload, "source_timestamp", None), getattr(payload, "meta_keys", None),
+        ) or format_instant(utc_now())
         data_adapter.mark_text_chunks_superseded(
             ids,
             close_at,
@@ -1191,12 +1209,38 @@ def _ingest_data(self, args, *, staged=False):
             source_text,
             brain_id=payload.brain_id,
         )
+        effective_context = None
+        if effective_dates:
+            source_metadata = {
+                k: original_validity[k]
+                for k in ("document_date", "session_date")
+                if k in original_validity
+            }
+            effective_context = {
+                "text": source_text,
+                "metadata": source_metadata,
+                "recorded_at": recorded_at,
+                "source_timestamp": original_source_timestamp,
+                "document_valid_at": (
+                    original_validity.get("valid_at") or original_validity.get("valid_from")
+                ),
+            }
+            evidence = EffectiveEvidence(source_text, source_metadata)
+            payload.meta_keys = apply_effective_stamp(
+                payload.meta_keys,
+                source_timestamp=original_source_timestamp,
+                recorded_at=recorded_at,
+                extracted=evidence.for_passage(),
+            )
+            if source_instant is not None:
+                payload.meta_keys["source_timestamp"] = payload.source_timestamp
+
         revision = prepare_source_revision(
             data_adapter,
             brain_id=payload.brain_id,
             source_text=source_text,
             meta_keys=payload.meta_keys,
-            source_timestamp=payload.source_timestamp,
+            source_timestamp=_source_revision_time(payload.source_timestamp, payload.meta_keys),
             recorded_at=recorded_at,
             out_superseded=superseded_ids,
         )
@@ -1214,37 +1258,7 @@ def _ingest_data(self, args, *, staged=False):
             )
             return self.request.id
 
-        if payload.meta_keys is None:
-            payload.meta_keys = {}
-        effective_context = None
-        if effective_dates:
-            from src.core.saving.effective_dates import START_KEYS
-
-            source_metadata = {
-                k: original_validity[k]
-                for k in ("document_date", "session_date")
-                if k in original_validity
-            }
-            effective_context = {
-                "text": source_text,
-                "metadata": source_metadata,
-                "recorded_at": recorded_at,
-                "source_timestamp": original_source_timestamp,
-                "document_valid_at": (
-                    original_validity.get("valid_at") or original_validity.get("valid_from")
-                ),
-            }
-            evidence = EffectiveEvidence(source_text, source_metadata)
-            payload.meta_keys = apply_effective_stamp(
-                {
-                    **{k: v for k, v in payload.meta_keys.items() if k not in START_KEYS},
-                    **{k: original_validity[k] for k in START_KEYS if k in original_validity},
-                },
-                source_timestamp=original_source_timestamp,
-                recorded_at=recorded_at,
-                extracted=evidence.for_passage(),
-            )
-        else:
+        if not effective_dates:
             payload.meta_keys = stamp_valid_from(
                 payload.meta_keys, payload.source_timestamp, recorded_at=recorded_at
             )

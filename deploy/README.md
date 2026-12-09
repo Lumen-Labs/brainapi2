@@ -195,8 +195,10 @@ together. The flag defaults to off. This affects new ingests only, not a
 migration or a change to the meaning of older undated rows.
 
 - Precedence: explicit `valid_at` (or canonical `valid_from` when no
-  `valid_at` is supplied), then `source_timestamp`, then dates grounded in
-  the incoming source text, then the original ingestion reference.
+  `valid_at` is supplied) wins. An unambiguous exact day from an explicit
+  effective-date cue can override `source_timestamp` (which remains source
+  provenance). Otherwise, prefer `source_timestamp`, then a grounded
+  weaker/coarser date, then the original ingestion reference.
 - Deterministic English cues include “effective on/from/in”, “takes effect”,
   and common dated events such as “joined ... on”. Relative phrases such as
   “yesterday” or “next month” require an unambiguous `document_date` or

@@ -130,8 +130,84 @@ def test_precedence_and_no_ingest_fallback_backdating():
     assert props["valid_at"] == "2021-08-03"
     assert props["valid_at_source"] == "explicit"
     assert props["recorded_at"] == INGEST
-    assert stamp(text, source="2023-02-04")["valid_at"] == "2023-02-04"
-    assert stamp(text, source="2023-02-04")["valid_at_source"] == "source_timestamp"
+    assert stamp(text, source="2023-02-04")["valid_at"] == "2024-05-01"
+    assert stamp(text, source="2023-02-04")["valid_at_source"] == "extracted"
+    assert (
+        stamp(text, props={"valid_from": "2021-08-03"}, source="2023-02-04")[
+            "valid_at_source"
+        ]
+        == "explicit"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "day"),
+    [
+        ("Policy takes effect on May 1, 2027.", "2027-05-01"),
+        ("Policy is effective on 5 May 2024.", "2024-05-05"),
+        ("Policy is effective on may 1, 2027.", "2027-05-01"),
+        ("As of May 1, 2027, Policy A applies.", "2027-05-01"),
+        ("Effective date: May 1, 2027\nPolicy A applies.", "2027-05-01"),
+        (
+            "Notice published May 5, 2026, but the rule takes effect on July 2, 2026.",
+            "2026-07-02",
+        ),
+    ],
+)
+def test_unambiguous_calendar_has_priority_over_source_timestamp(text, day):
+    props = stamp(text, source="2026-01-01")
+    assert props["valid_at"] == day
+    assert props["valid_at_source"] == "extracted"
+    assert props["valid_at_precision"] == "day"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The policy may take effect on May 1, 2027.",
+        "May this policy take effect on may 1, 2027?",
+        "Ava joined Lumen on 5 May 2024.",
+        "Published as of May 1, 2027.",
+        "Policy is effective in May 2027.",
+        "Policy is effective on May 1, 2027 or May 2, 2027.",
+        "Policy is effective on May 1, 2027 or on May 2, 2027.",
+        "Policy is effective on May 1, 2027 and May 2, 2027.",
+        "Policy is effective on May 1, 2027 or effective on June 1, 2027.",
+        "Policy is effective tomorrow.",
+    ],
+)
+def test_uncertain_coarse_or_weak_dates_do_not_override_source_timestamp(text):
+    props = stamp(text, source="2026-01-01")
+    assert props["valid_at"] == "2026-01-01"
+    assert props["valid_at_source"] == "source_timestamp"
+
+
+def test_same_day_fact_prefers_strong_evidence_regardless_of_clause_order():
+    text = "Ava joined Lumen on May 1, 2027; Ava and Lumen agreement takes effect on May 1, 2027."
+    match = EffectiveEvidence(text).for_fact(fact("Ava", "Lumen"))
+    stamped = apply_effective_stamp(
+        None, extracted=match, source_timestamp="2027-01-01", recorded_at=INGEST
+    )
+    assert stamped["valid_at_source"] == "extracted"
+    assert stamped["valid_at"] == "2027-05-01"
+
+
+def test_revision_uses_proven_effective_day_only_when_enabled(monkeypatch):
+    from src.workers.tasks.ingestion import _source_revision_time
+
+    text = "Policy is effective on May 1, 2027."
+    source = "2026-01-01"
+    props = stamp(text, source=source)
+    monkeypatch.delenv("INGEST_EFFECTIVE_DATES_ENABLED", raising=False)
+    assert _source_revision_time(source, props) == source
+    monkeypatch.setenv("INGEST_EFFECTIVE_DATES_ENABLED", "1")
+    assert _source_revision_time(source, props) == "2027-05-01T00:00:00Z"
+    assert (
+        _source_revision_time(
+            source, stamp("Policy is effective in May 2027.", source=source)
+        )
+        == source
+    )
 
 
 def test_dispatch_preserves_internal_reference_and_flag_default(monkeypatch):
