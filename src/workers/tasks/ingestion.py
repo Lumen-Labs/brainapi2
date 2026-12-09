@@ -198,6 +198,14 @@ def set_ingestion_task_status(
                 payload.pop(extra_key, None)
             else:
                 payload[extra_key] = value
+    if status == "started":
+        from src.core.saving.effective_dates import INGEST_REFERENCE, enabled
+
+        if enabled():
+            payload.setdefault(
+                INGEST_REFERENCE,
+                existing.get(INGEST_REFERENCE) or payload.get("started_at_ms") or now_ms(),
+            )
     stamp_started_at(payload, status)
     if cost is not None:
         payload = merge_cost_into_status_payload(
@@ -305,6 +313,7 @@ def _resolve_relationship_entities(
     source_chunk_id: Optional[str] = None,
     source_timestamp: Optional[str] = None,
     source_key: Optional[str] = None,
+    effective_context: Optional[dict] = None,
 ) -> None:
     unique_entities = {}
     for relationship in relationships:
@@ -312,6 +321,20 @@ def _resolve_relationship_entities(
             unique_entities.setdefault(_entity_key(entity), entity)
 
     from src.core.saving.numeric_literals import retain_numeric_on_relationship
+
+    if effective_context is not None:
+        from src.core.saving.effective_dates import EffectiveEvidence, apply_effective_stamp
+
+        evidence = EffectiveEvidence(effective_context["text"], effective_context["metadata"])
+        for relationship in relationships:
+            props = relationship.properties or {}
+            relationship.properties = apply_effective_stamp(
+                props,
+                source_timestamp=props.get("source_timestamp") or source_timestamp,
+                recorded_at=effective_context["recorded_at"],
+                extracted=evidence.for_fact(relationship),
+                document_valid_at=effective_context["document_valid_at"],
+            )
 
     for relationship in relationships:
         retain_numeric_on_relationship(relationship)
@@ -545,19 +568,20 @@ def _resolve_relationship_entities(
             source_timestamp=source_timestamp,
             source_key=source_key,
         )
-        if (
-            parse_instant(source_timestamp) is not None
-            and not (relationship.properties or {}).get("valid_at")
-        ):
-            relationship.properties = {
-                **(relationship.properties or {}),
-                "valid_at": source_timestamp,
-            }
-        relationship.properties = stamp_valid_from(
-            relationship.properties,
-            source_timestamp,
-            recorded_at=format_instant(utc_now()),
-        )
+        if effective_context is None:
+            if (
+                parse_instant(source_timestamp) is not None
+                and not (relationship.properties or {}).get("valid_at")
+            ):
+                relationship.properties = {
+                    **(relationship.properties or {}),
+                    "valid_at": source_timestamp,
+                }
+            relationship.properties = stamp_valid_from(
+                relationship.properties,
+                source_timestamp,
+                recorded_at=format_instant(utc_now()),
+            )
         for entity in (relationship.tail, relationship.tip):
             entity.properties = stamp_provenance(
                 entity.properties,
@@ -708,10 +732,19 @@ def _assign_relationship_interval(
         relationship.uuid = open_match.uuid or base
         existing = getattr(open_match, "properties", None) or {}
         if existing.get(VALID_FROM):
-            relationship.properties = {
-                **(relationship.properties or {}),
-                VALID_FROM: existing[VALID_FROM],
-            }
+            props = dict(relationship.properties or {})
+            if props.get("valid_at_source"):
+                from src.core.saving.effective_dates import START_KEYS
+
+                # The open interval already exists. Never label its preserved
+                # start using a later observation's date/precision/provenance.
+                for key in START_KEYS:
+                    if key in existing:
+                        props[key] = existing[key]
+                    else:
+                        props.pop(key, None)
+            props[VALID_FROM] = existing[VALID_FROM]
+            relationship.properties = props
         return
     if closed_ids:
         start = (relationship.properties or {}).get(VALID_FROM) or (
@@ -761,6 +794,8 @@ def _invalidate_superseded_relationships(
     valid_at = (relationship.properties or {}).get("valid_at") or (
         relationship.properties or {}
     ).get("source_timestamp")
+    if (relationship.properties or {}).get("valid_at_source"):
+        valid_at = (relationship.properties or {}).get("valid_from")
     incoming_amount = _relationship_amount(relationship)
     for predicate, neighbor in pairs:
         if not predicate or not neighbor:
@@ -1065,6 +1100,17 @@ def ingest_data(self, args: dict):
     return _ingest_data(self, args)
 
 
+def _effective_ingest_started_at(args, status, fallback_ms):
+    from src.core.saving.effective_dates import INGEST_REFERENCE
+    from src.core.saving.validity import format_instant, parse_instant
+
+    # New tasks carry a broker-/staging-persisted reference. In-flight messages
+    # without it use their first worker start from existing task status.
+    accepted = parse_instant(args.get(INGEST_REFERENCE))
+    first_ms = (status or {}).get(INGEST_REFERENCE) or fallback_ms
+    return format_instant(accepted or parse_instant(first_ms / 1000))
+
+
 def _ingest_data(self, args, *, staged=False):
     if not staged and os.getenv("PROGRESSIVE_INGESTION_ENABLED") == "1":
         from src.core.saving.ingest_manifest import claim_section_execution
@@ -1081,7 +1127,7 @@ def _ingest_data(self, args, *, staged=False):
         validate_pipeline_mode(config.pipeline_mode)
         source_text = source_text_from_payload(payload)
 
-        set_ingestion_task_status(
+        initial_status = set_ingestion_task_status(
             self.request.id,
             payload.brain_id,
             "started",
@@ -1123,8 +1169,18 @@ def _ingest_data(self, args, *, staged=False):
         )
         from src.core.saving.validity import format_instant, parse_instant, stamp_valid_from, utc_now
 
+        from src.core.saving.effective_dates import (
+            EffectiveEvidence, apply_effective_stamp, enabled as effective_dates_enabled,
+        )
+
         superseded_ids: list[str] = []
-        recorded_at = format_instant(utc_now())
+        effective_dates = effective_dates_enabled()
+        recorded_at = (
+            _effective_ingest_started_at(args, initial_status, started_at_ms)
+            if effective_dates else format_instant(utc_now())
+        )
+        original_validity = dict(payload.meta_keys or {})
+        original_source_timestamp = payload.source_timestamp
         source_instant = parse_instant(payload.source_timestamp)
         if source_instant is not None:
             payload.source_timestamp = format_instant(source_instant)
@@ -1160,9 +1216,38 @@ def _ingest_data(self, args, *, staged=False):
 
         if payload.meta_keys is None:
             payload.meta_keys = {}
-        payload.meta_keys = stamp_valid_from(
-            payload.meta_keys, payload.source_timestamp, recorded_at=recorded_at
-        )
+        effective_context = None
+        if effective_dates:
+            from src.core.saving.effective_dates import START_KEYS
+
+            source_metadata = {
+                k: original_validity[k]
+                for k in ("document_date", "session_date")
+                if k in original_validity
+            }
+            effective_context = {
+                "text": source_text,
+                "metadata": source_metadata,
+                "recorded_at": recorded_at,
+                "source_timestamp": original_source_timestamp,
+                "document_valid_at": (
+                    original_validity.get("valid_at") or original_validity.get("valid_from")
+                ),
+            }
+            evidence = EffectiveEvidence(source_text, source_metadata)
+            payload.meta_keys = apply_effective_stamp(
+                {
+                    **{k: v for k, v in payload.meta_keys.items() if k not in START_KEYS},
+                    **{k: original_validity[k] for k in START_KEYS if k in original_validity},
+                },
+                source_timestamp=original_source_timestamp,
+                recorded_at=recorded_at,
+                extracted=evidence.for_passage(),
+            )
+        else:
+            payload.meta_keys = stamp_valid_from(
+                payload.meta_keys, payload.source_timestamp, recorded_at=recorded_at
+            )
 
         checkpoint()
         text_chunk = _save_source(payload, source_text, self.request.id)
@@ -1267,6 +1352,8 @@ def _ingest_data(self, args, *, staged=False):
                         "session_id": enrich_result.session_id,
                         "parent_task_id": parent_task_id,
                         "superseded_chunk_ids": superseded_ids,
+                        **({"effective_context": effective_context}
+                           if effective_context is not None else {}),
                     }
                 )
             )
@@ -1438,12 +1525,15 @@ def process_architect_relationships(self, args: dict):
         relationships = [
             ArchitectAgentRelationship(**rel_data) for rel_data in relationships_data
         ]
-        reference_time = None
+        from src.core.saving.effective_dates import enabled as effective_dates_enabled
+
+        effective_context = args.get("effective_context") if effective_dates_enabled() else None
+        reference_time = effective_context["source_timestamp"] if effective_context is not None else None
         source_chunk_id = None
         source_key = None
         for rel in relationships:
             props = rel.properties or {}
-            if not reference_time:
+            if effective_context is None and not reference_time:
                 reference_time = props.get("source_timestamp") or props.get("valid_at")
             if not source_chunk_id:
                 ids = props.get("source_chunk_ids") or []
@@ -1460,6 +1550,7 @@ def process_architect_relationships(self, args: dict):
             source_chunk_id=source_chunk_id,
             source_timestamp=reference_time,
             source_key=source_key,
+            **({"effective_context": effective_context} if effective_context is not None else {}),
         )
         from src.core.saving.ingest_effects import stamp_task_ids
 
@@ -1917,7 +2008,7 @@ def _ingest_structured_data(self, args, *, staged=False):
         mode = payload.resolved_mode()
         source_chars = len(payload.text or "")
 
-        set_ingestion_task_status(
+        initial_status = set_ingestion_task_status(
             self.request.id,
             payload.brain_id,
             "started",
@@ -2179,6 +2270,18 @@ def _ingest_structured_data(self, args, *, staged=False):
                 rel.model_dump(mode="json") for rel in enrichment
             )
 
+        from src.core.saving.effective_dates import enabled as effective_dates_enabled
+
+        effective_context = (
+            {
+                "text": payload.text or "",
+                "metadata": {},
+                "recorded_at": _effective_ingest_started_at(args, initial_status, started_at_ms),
+                "source_timestamp": None,
+                "document_valid_at": None,
+            }
+            if effective_dates_enabled() else None
+        )
         parent_task_id = self.request.id
         steps = []
         if persistence_batches:
@@ -2196,6 +2299,8 @@ def _ingest_structured_data(self, args, *, staged=False):
                         "brain_id": payload.brain_id,
                         "session_id": session_id,
                         "parent_task_id": parent_task_id,
+                        **({"effective_context": effective_context}
+                           if effective_context is not None else {}),
                     }
                 )
             )
@@ -2524,7 +2629,9 @@ def build_url_page_ingest_payload(
     key = normalize_group_tracking(group_tracking, strict=False)
     if key:
         payload["group_tracking"] = key
-    return payload
+    from src.core.saving.effective_dates import with_ingest_reference
+
+    return with_ingest_reference(payload)
 
 
 
@@ -2738,7 +2845,9 @@ def build_file_page_ingest_payload(
             source_id=supplied,
         )
         payload["meta_keys"] = meta_keys
-    return payload
+    from src.core.saving.effective_dates import with_ingest_reference
+
+    return with_ingest_reference(payload)
 
 
 

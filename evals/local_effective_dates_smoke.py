@@ -1,0 +1,311 @@
+"""Offline brainapi_undated arm against the real ASGI API and a disposable worker.
+
+Use ONLY with disposable loopback PostgreSQL/pgvector and Redis. No API keys,
+network model calls, graph enrichment, production settings, or claims.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import runpy
+import sys
+import time
+from pathlib import Path
+from uuid import uuid4
+
+from evals.adapters.brainapi import BrainAPIAdapter
+from evals.client import BrainAPIClient, TimedResult
+from evals.config import Settings
+from evals.datasets.loader import load_corpus, load_questions
+from evals.metrics import score_prediction
+
+
+class LocalEmbeddings:
+    def embed_text(self, text):
+        vector = [0.0] * 64
+        for word in re.findall(r"\w+", text.lower()):
+            vector[hashlib.sha256(word.encode()).digest()[0] % 64] += 1
+        norm = math.sqrt(sum(x * x for x in vector)) or 1.0
+        return [x / norm for x in vector]
+
+    def embed_texts(self, texts):
+        return [self.embed_text(text) for text in texts]
+
+
+class LocalClient(BrainAPIClient):
+    def __init__(self, http, headers, recover):
+        self.http = http
+        self.headers = headers
+        self.recover = recover
+
+    def _request(self, method, path, *, json=None, params=None, allow_http_error=False):
+        for _ in range(20):
+            start = time.perf_counter()
+            response = self.http.request(
+                method, path, json=json, params=params, headers=self.headers
+            )
+            if response.status_code != 503:
+                if not allow_http_error:
+                    response.raise_for_status()
+                return TimedResult(
+                    response.json() if response.content else None,
+                    (time.perf_counter() - start) * 1000,
+                    response.status_code,
+                )
+            self.recover()
+            time.sleep(0.1)
+        raise RuntimeError(f"Local API remained unavailable: {path}")
+
+    def wait_for_task(self, task_id, brain_id, **_):
+        for _ in range(240):
+            self.recover()  # drive the production reconciler without waiting for its scheduler
+            result = self.get_task(task_id, brain_id)
+            if result.data.get("status") in {"completed", "failed", "partial_failed"}:
+                return result
+            time.sleep(0.25)
+        raise TimeoutError(f"Local task did not finish: {task_id}")
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in {"0", "1"}:
+        raise SystemExit("usage: python -m evals.local_effective_dates_smoke 0|1")
+    if any(
+        os.getenv(service) not in {"localhost", "127.0.0.1"}
+        for service in ("POSTGRES_HOST", "REDIS_HOST")
+    ):
+        raise SystemExit("provide disposable PostgreSQL and Redis on loopback only")
+    for secret in (
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SESSION_TOKEN",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "EVAL_LLM_API_KEY",
+    ):
+        if os.getenv(secret):
+            raise SystemExit(f"Do not run with a configured {secret}")
+    runpy.run_path("tests/conftest.py")
+    lock_dir = Path(os.environ["INGEST_PUBLICATION_LOCK_DIR"])
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    enabled = sys.argv[1]
+    os.environ.update(
+        DATA_DB="postgresql",
+        VECTOR_DB="postgresql",
+        GRAPH_DB="networkx",
+        BRAINPAT_TOKEN="qa-disposable-system",
+        DEFAULT_BRAIN_FALLBACK="false",
+        BRAIN_CREATION_ALLOWED="false",
+        CELERY_BACKEND="redis",
+        STAGED_INGESTION_ENABLED="1",
+        STAGED_ENRICHMENT_ENABLED="1",
+        INGEST_EFFECTIVE_DATES_ENABLED=enabled,
+        EVAL_EMBEDDING_PROVIDER="hash",
+        EVAL_RERANKER="lexical",
+        **{
+            f"EMBEDDING_{store}_DIMENSION": "64"
+            for store in ("NODES", "TRIPLETS", "OBSERVATIONS", "DATA", "RELATIONSHIPS")
+        },
+    )
+    from celery.contrib.testing.worker import start_worker
+    from fastapi.testclient import TestClient
+
+    from src.core.instances import (
+        data_adapter,
+        embeddings_adapter,
+        graph_adapter,
+        vector_store_adapter,
+    )
+    from src.core.saving.ingest_runtime import recover_brain
+    from src.services.api.app import app
+    from src.workers.app import ingestion_app
+    from src.workers.queues import CORE_WORKER_QUEUE_NAMES
+
+    embeddings_adapter.add_client(LocalEmbeddings())
+    docs = [doc for doc in load_corpus("versioned_rules") if doc.get("ci_smoke")]
+    queries = load_questions("versioned_rules", split="smoke")
+
+    with (
+        start_worker(
+            ingestion_app,
+            pool="solo",
+            concurrency=1,
+            perform_ping_check=False,
+            queues=CORE_WORKER_QUEUE_NAMES,
+            loglevel="WARNING",
+        ),
+        TestClient(app) as http,
+    ):
+
+        def new_brain():
+            brain = f"qae{uuid4().hex[:8]}"
+            create = http.post(
+                "/system/brains",
+                headers={"BrainPAT": os.environ["BRAINPAT_TOKEN"]},
+                json={"brain_id": brain},
+            )
+            create.raise_for_status()
+            headers = {"BrainPAT": create.json()["pat"], "X-Brain-ID": brain}
+
+            def recover():
+                recover_brain(
+                    brain,
+                    data_adapter.data,
+                    vector_store_adapter.vector_store,
+                    graph_adapter.graph,
+                )
+
+            return brain, LocalClient(http, headers, recover)
+
+        brain, local = new_brain()
+        arm = BrainAPIAdapter(
+            Settings.load(),
+            brain_id=brain,
+            client=local,
+            skip_enrichment=True,
+            undated=True,
+            answerer="extractive",
+        )
+        stats = arm.ingest(docs)
+        scores = []
+        for question in queries:
+            result = arm.query(question)
+            scores.append(
+                {
+                    "id": question["id"],
+                    "correct": score_prediction(result.answer, question)["correct"],
+                    "passages": len(result.passages),
+                    "degraded": result.raw.get("degraded"),
+                }
+            )
+        print(
+            "OFFLINE_ARM",
+            json.dumps(
+                {
+                    "flag": enabled,
+                    "arm": arm.name,
+                    "corpus_docs": len(docs),
+                    "correct": sum(bool(row["correct"]) for row in scores),
+                    "queries": scores,
+                    "ingest": stats,
+                },
+                default=str,
+            ),
+        )
+
+        # Second, synthetic path for the real as_of endpoint: exact, month,
+        # anchored relative and fallback. Query a unique name per source.
+        cases = [
+            (
+                "Heliotrope",
+                "Heliotrope fee applies from 2024-06-02.",
+                {},
+                "2024-06-01",
+                "2024-06-02",
+            ),
+            (
+                "Pepperwood",
+                "Pepperwood fee applies from March 2024.",
+                {},
+                "2024-03-31",
+                "2024-04-01",
+            ),
+            (
+                "Chive",
+                "Chive fee applies from yesterday.",
+                {"document_date": "2024-03-01"},
+                "2024-02-28",
+                "2024-02-29",
+            ),
+            (
+                "Blackthorn",
+                "Blackthorn policy lists 731 tickets.",
+                {},
+                "2024-06-02",
+                "2099-01-01",
+            ),
+            (
+                "Rue",
+                "Rue fee applies from 2024-06-02.",
+                {"valid_at": "2023-01-01"},
+                "2022-12-31",
+                "2023-01-01",
+            ),
+        ]
+        for name, line, meta, before, after in cases:
+            brain, local = new_brain()
+            accepted = local.ingest_text(
+                line,
+                brain,
+                skip_enrichment=True,
+                meta_keys=meta,
+                source_timestamp="2024-01-01" if name == "Rue" else None,
+            )
+            assert accepted.status_code == 202
+            assert (
+                local.wait_for_task(accepted.data["task_id"], brain).data["status"]
+                == "completed"
+            )
+            outcomes = []
+            for as_of in (before, after):
+                response = local.retrieve_context(
+                    name, brain, extra_body={"as_of": as_of}
+                )
+                outcomes.append(line in (response.data.get("source_passages") or []))
+            assert outcomes == ([False, True] if enabled == "1" else [False, False]), (
+                name,
+                outcomes,
+            )
+            print("OFFLINE_SYNTHETIC", enabled, name, outcomes)
+
+        brain, local = new_brain()
+        triple = lambda actor, org: {
+            "subject": {"name": actor, "type": "PERSON"},
+            "subj_event": {"name": "JOINED"},
+            "object": {"name": org, "type": "ORGANIZATION"},
+        }
+        accepted = local._request(
+            "POST",
+            "/ingest/structured",
+            json={
+                "mode": "deterministic",
+                "text": "Ava joined Lumen on 2022-01-01; Bo joined Mercury on 2025-01-01.",
+                "data": [triple("Ava", "Lumen"), triple("Bo", "Mercury")],
+            },
+        )
+        assert (
+            local.wait_for_task(accepted.data["task_id"], brain).data["status"]
+            == "completed"
+        )
+        from src.constants.kg import IdentificationParams
+        from src.core.saving.validity import is_valid_at, parse_instant
+
+        for actor, org, date, is_early in (
+            ("Ava", "Lumen", "2022-01-01", True),
+            ("Bo", "Mercury", "2025-01-01", False),
+        ):
+            left, right = [
+                graph_adapter.get_by_identification_params(
+                    IdentificationParams(name=name, entity_types=[label]),
+                    brain_id=brain,
+                )
+                for name, label in ((actor, "PERSON"), (org, "ORGANIZATION"))
+            ]
+            rows = graph_adapter.list_relationships(
+                left.uuid, right.uuid, brain_id=brain
+            )
+            assert len(rows) == 1, (actor, org, rows)
+            props = rows[0][1].properties
+            if enabled == "1":
+                assert props["valid_at_source"] == "extracted"
+                assert props["valid_at"] == date
+                assert props["valid_at_precision"] == "day"
+            observed = is_valid_at(props, parse_instant("2023-01-01"))
+            assert observed == (enabled == "1" and is_early), (actor, props)
+            print("OFFLINE_FACT", enabled, actor, observed)
+
+
+if __name__ == "__main__":
+    main()

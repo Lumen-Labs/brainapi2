@@ -8,7 +8,9 @@ Readers still accept historical ``invalid_at`` / ``superseded_at`` /
 may report those omitted copies via ``validity_unknown_count`` and, when
 opted in, a separate ``validity_unknown`` list flagged
 ``validity: "unknown"``. Ingest/transaction time (``recorded_at`` /
-``inserted_at``) is not a valid-time start. Default retrieve (no
+``inserted_at``) is not a valid-time start unless the opt-in ingestion step
+explicitly copies its ingestion reference into ``valid_from`` and records its
+origin as ``ingest_fallback``. Default retrieve (no
 ``as_of``) still hides superseded and invalidated copies unless
 ``include_history`` is on, and still returns undated live copies.
 """
@@ -122,7 +124,14 @@ def _mapping(value: Any) -> dict[str, Any]:
 def validity_props_from_mapping(mapping: Mapping[str, Any] | None) -> dict[str, Any]:
     props: dict[str, Any] = {}
     source = _mapping(mapping)
-    for key in VALIDITY_PROPERTY_KEYS:
+    keys = VALIDITY_PROPERTY_KEYS
+    if source.get("valid_at_source") in (
+        "explicit", "source_timestamp", "extracted", "ingest_fallback",
+    ):
+        # Keep the canonical timestamp and its precision/provenance adjacent
+        # on both graph backends; do not change shape for legacy edges.
+        keys += ("valid_at", "valid_at_precision", "valid_at_source", RECORDED_AT)
+    for key in keys:
         if source.get(key) not in (None, ""):
             props[key] = source[key]
     return props

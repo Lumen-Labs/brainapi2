@@ -187,3 +187,32 @@ Expose the API origin as `api.brain-api.dev`, with TLS, and put the Cloudflare
 gateway in front of root-domain `/api/*`. The application itself deliberately
 does not implement client rate limiting; the checked-in gateway owns the
 30-request/60-second demo limit.
+
+### Effective dates at ingest (CTO-128, opt-in)
+
+Set `INGEST_EFFECTIVE_DATES_ENABLED=1` on API and ingestion-worker processes
+together. The flag defaults to off. This affects new ingests only, not a
+migration or a change to the meaning of older undated rows.
+
+- Precedence: explicit `valid_at` (or canonical `valid_from` when no
+  `valid_at` is supplied), then `source_timestamp`, then dates grounded in
+  the incoming source text, then the original ingestion reference.
+- Deterministic English cues include “effective on/from/in”, “takes effect”,
+  and common dated events such as “joined ... on”. Relative phrases such as
+  “yesterday” or “next month” require an unambiguous `document_date` or
+  `session_date` in text-ingest `meta_keys`, or a `Document date:` /
+  `Session date:` header. The worker does not resolve them against wall time.
+  It does not interpret publication dates, version numbers, or date mentions
+  without an effective/event cue as effective dates.
+- The worker writes `valid_at`, `valid_at_precision` and `valid_at_source`
+  onto fact edges and passage metadata. A month/year is preserved as written
+  (`2024-03` / `2024`); the `valid_from` filter only admits it after that
+  period ends, so it does not fabricate a day within that period. The
+  `ingest_fallback` label records observed-since-ingest, not historical
+  validity. New dispatched tasks carry the same reference on retries.
+- Different dates in one source can be attached to separately grounded facts.
+  A multi-clause passage is not backdated to one sentence's effective date;
+  a standalone document-level `Effective date:` header can govern the
+  passage if no competing dates are recognized. This feature does not infer
+  retirement dates or reconstruct historical effective periods without
+  source evidence.
