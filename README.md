@@ -18,6 +18,7 @@
   <a href="https://brainapi.lumen-labs.ai/">BrainAPI Cloud</a> •
   <a href="#-quickstart-fastest-way-to-run-it">Quickstart</a> •
   <a href="#-what-is-brainapi">What it is</a> •
+  <a href="#-whats-new-in-v3">What's new in v3</a> •
   <a href="#️-how-it-works-the-agent-swarm">How it works</a> •
   <a href="#-where-you-can-use-it">Use cases</a> •
   <a href="https://brainapi.lumen-labs.ai/docs/v2">Docs ↗</a>
@@ -58,6 +59,26 @@ result = client.retrieveContext("Who organized AI events in London in Q1 2024?")
 That trace is the difference. Not a nearest-neighbour guess — a **reasoned, walkable path through a graph it built for you.**
 
 > **[▶ Watch the full demo →](https://youtu.be/ECOleTRjl64?si=fBUALoYvsiUl-BPC)**
+
+---
+
+## ✨ What's new in v3
+
+**v3 is the current event-centric generation of this product** — the `main` line of this repository (package 2.x). It is not a separate `3.0` tag; public API docs still live under [`/docs/v2`](https://brainapi.lumen-labs.ai/docs/v2). Earlier BrainAPI (**v1**) was a conversational memory store: save messages, query a context blob. v3 still keeps those passages, but the primary model is a knowledge graph whose **actions are first-class event hubs**.
+
+### What that actually changes
+
+- **Who did what, to whom, when, and where.** The Architect maps actions as `actor —rel→ EVENT —rel→ target` with optional context (`:MADE` / `:TARGETED` / `:OCCURRED_WITHIN` — the Triangle of Attribution below). Stable attributes can still be direct edges such as `HAS` or `PREFERS`. You can write the same shapes yourself with `POST /ingest/structured` (no LLM required in `deterministic` mode).
+- **Answers you can walk.** `POST /retrieve/context` returns `text_context`, `triples`, `source_passages`, and optional `graph_session_ids`. Graph facts carry `source_chunk_ids`. Retrieval expands seeds as event-centric neighbors — both hops of a hub share a `flow_key`, so you get the event triangle rather than a flat “A is related to B.”
+- **History stays in the graph.** EVENT nodes are never merged (Janitor instance protection). Event-hub legs are not closed as if they were single-valued attributes. New actions append; older copies remain, which is what `as_of` retrieve, changelogs (`GET /retrieve/changelogs`), and `list_source_versions` rely on. `as_of` is **fail-closed**: a fact with no valid-time start is omitted and counted in `validity_unknown_count` unless you set `include_validity_unknown=true`.
+- **Review and agent tools.** Facts can be `unverified` / `verified` / `rejected` (`GET`/`POST /model/facts…`; MCP `verify_fact` / `reject_fact`). Writes need the `verification` token scope (not granted by default). MCP also ships agent-first `brainapi_recall` / `brainapi_check` / `brainapi_remember` / `brainapi_correct`, with optional `as_of`.
+- **One brain, purpose-built reads.** Context is the memory pack. Ranked Search (`GET|POST /retrieve/search`) and spreadsheet import exist but stay **off** until you enable them. Recommendations and synergies are Preview.
+
+### Off by default — not automatic
+
+Contradiction detection **exists** (`POST /retrieve/conflicts/scan`, per-brain `conflict_detect` on `GET`/`PUT /retrieve/settings`) but ingest-time detection is **off** unless you turn it on. BrainAPI does not flag contradictions automatically. Search (`SEARCH_ENABLED`), observations (`RUN_OBSERVATIONS`), and graph consolidation (`RUN_GRAPH_CONSOLIDATOR`) are likewise off until you opt in.
+
+Still to do by the owner: a replacement overview video (the block at the bottom of this README is marked for that swap).
 
 ---
 
@@ -151,7 +172,11 @@ The PostgreSQL graph driver also supports [progressive Explore](docs/explore-atl
 The Console is a web UI for exploring everything inside your brain: the **graph**, **text chunks**, **vectors**, **observations**, **tasks**, and an **ingest** page to push new data. It's served on the same port as the API at `http://localhost:8000/console` and you log in with your `BRAINPAT_TOKEN`.
 
 <p align="center">
-  <img src=".github/assets/console-sh.png" width="100%" alt="BrainAPI Console (screenshot coming soon)" />
+  <img src=".github/assets/console-login.png" width="100%" alt="BrainAPI Console — connect a local or remote instance with a BrainPAT" />
+</p>
+
+<p align="center">
+  <img src=".github/assets/console-sh.png" width="100%" alt="BrainAPI graph explorer — entities, relationships, and the live event graph" />
 </p>
 
 > Set `CONSOLE_ENABLED=false` to disable static serving in environments where you don't want the UI exposed.
@@ -367,6 +392,11 @@ print(result.triples)        # the graph path used to derive it
 
 ---
 
+<!--
+  OWNER: swap this overview video when the new recording is ready.
+  Replace the YouTube id in BOTH the href and the thumbnail URL.
+  Current id (keep until then): wWwTFU5-qeA
+-->
 <p align="center">
   <a href="https://www.youtube.com/watch?v=wWwTFU5-qeA">
     <img src="https://img.youtube.com/vi/wWwTFU5-qeA/0.jpg" alt="BrainAPI Overview Video" width="100%" style="aspect-ratio: 16/9;object-fit: cover;border-radius:4px;box-shadow:0 2px 12px rgba(0,0,0,0.09);margin-bottom:16px;"/>
