@@ -6,7 +6,7 @@ import calendar
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 
 from src.core.saving.validity import (
@@ -34,10 +34,24 @@ _END = r"(?=$|[\s,.)])"
 _CUE = (
     r"\b(?:effective(?:\s+date)?|"
     r"valid\s+from|appl(?:ies|y)\s+(?:from|starting)|"
+    r"(?:is\s+in\s+force|is\s+valid|appl(?:ies|y))\s+as\s+of|"
     r"(?:takes?|took)\s+effect)"
     r"\s*[:=]?\s*(?:(?:from|on|in|as\s+of)\s+)?"
 )
-_EFFECTIVE = re.compile(rf"{_CUE}(?P<date>{_DATE}){_END}", re.IGNORECASE)
+_EFFECTIVE = re.compile(
+    rf"(?:{_CUE}(?P<date>{_DATE}){_END}|"
+    rf"^\s*as\s+of\s+(?P<lead_date>{_DATE})(?=\s*,))",
+    re.IGNORECASE,
+)
+_ABSOLUTE_MONTH_DATE = re.compile(
+    # Remove only the calendar use of May from modal-uncertainty analysis.
+    rf"\b(?:May +(?:\d{{1,2}},? +{_YEAR}|{_YEAR})|\d{{1,2}} +May +{_YEAR}){_END}",
+    re.IGNORECASE,
+)
+_DATE_ALTERNATIVE = re.compile(
+    rf"\s*(?:(?:\bor|\band)(?:\s+(?:on|in))?\b|[-–—]|\bto\b)\s*({_DATE}){_END}",
+    re.IGNORECASE,
+)
 _EVENT = re.compile(
     rf"\b(?:occurred|happened|launched|joined|left|moved|began|started|ended|closed|signed|released)"
     rf"\b[^;:!]{{0,150}}?\b(?:on|in)\s+(?P<date>{_DATE}){_END}",
@@ -66,6 +80,7 @@ class EffectiveDate:
     # For coarse evidence the public validity filter only admits the fact
     # when the entire stated time period has elapsed. Do not invent its start.
     safe_from: datetime
+    clear_effective_cue: bool = field(default=False, compare=False)
 
 
 def enabled() -> bool:
@@ -182,6 +197,16 @@ def _contains(clause: str, label: str) -> bool:
     return bool(needle and f" {needle} " in f" {clause} ")
 
 
+def _unique_date(dates) -> EffectiveDate | None:
+    chosen = None
+    for date in dates:
+        if chosen is not None and date != chosen:
+            return None
+        if chosen is None or date.clear_effective_cue:
+            chosen = date
+    return chosen
+
+
 class EffectiveEvidence:
     def __init__(self, text: str, metadata: Mapping | None = None) -> None:
         anchor = reference_date(text, metadata)
@@ -189,6 +214,8 @@ class EffectiveEvidence:
         self.scope = (
             _parsed_date(header_dates[0], anchor) if len(header_dates) == 1 else None
         )
+        if self.scope:
+            self.scope = replace(self.scope, clear_effective_cue=True)
         self.clauses = []
         self.source_normalized = _normalized(text)
         for clause in _CLAUSE.split(text):
@@ -200,12 +227,17 @@ class EffectiveEvidence:
                 continue
             candidates: set[EffectiveDate] = set()
             matches = list(_EFFECTIVE.finditer(clause))
+            clear_cue = bool(matches)
             if not matches:
                 matches = list(_EVENT.finditer(clause))
-            if not _UNCERTAIN.search(clause):
-                candidates.update(
-                    f for m in matches if (f := _parsed_date(m["date"], anchor))
-                )
+            uncertainty_text = _ABSOLUTE_MONTH_DATE.sub(" ", clause)
+            if not _UNCERTAIN.search(uncertainty_text) and not any(
+                _DATE_ALTERNATIVE.match(clause, m.end()) for m in matches
+            ):
+                for match in matches:
+                    raw = match["date"] or match.groupdict().get("lead_date")
+                    if parsed := _parsed_date(raw, anchor):
+                        candidates.add(replace(parsed, clear_effective_cue=clear_cue))
             self.clauses.append((_normalized(clause), candidates))
 
     def for_passage(self) -> EffectiveDate | None:
@@ -229,22 +261,22 @@ class EffectiveEvidence:
             # Architect offsets can be scoped to a planner segment, not the
             # original document. Require the supplied verbatim span in that
             # original source before treating it as evidence.
-            bound = {
+            bound = [
                 date
                 for clause, dates in self.clauses
                 if _contains(clause, quote)
                 for date in dates
-            }
+            ]
             if bound:
-                return next(iter(bound)) if len(bound) == 1 else None
-        candidates = set()
+                return _unique_date(bound)
+        candidates = []
         for clause, dates in self.clauses:
             if all(_contains(clause, name) for name in names) or (
                 len(_normalized(description)) >= 15 and _contains(clause, description)
             ):
-                candidates.update(dates)
+                candidates.extend(dates)
         if candidates:
-            return next(iter(candidates)) if len(candidates) == 1 else None
+            return _unique_date(candidates)
         # A document-wide, standalone effective header only applies if no
         # separate effective date contradicts its scope.
         return self.scope if self.scope and self.for_passage() == self.scope else None
@@ -262,11 +294,14 @@ def apply_effective_stamp(
     old_attrs = {key: props.pop(key, None) for key in START_KEYS}
     # These provenance labels are engine-owned. Caller-provided labels cannot
     # turn an explicit stamp into an "extracted" or observed-at-ingest stamp.
+    before_source = (
+        extracted and extracted.precision == "day" and extracted.clear_effective_cue
+    )
     for raw, source in (
         (old_attrs["valid_at"], "explicit"),
         (old_attrs[VALID_FROM], "explicit"),
         (document_valid_at, "explicit"),
-        (source_timestamp, "source_timestamp"),
+        (None if before_source else source_timestamp, "source_timestamp"),
     ):
         parsed = _parsed_date(raw, None) if isinstance(raw, str) else None
         dt = parsed.safe_from if parsed else parse_instant(raw)

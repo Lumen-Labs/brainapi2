@@ -71,8 +71,15 @@ class LocalClient(BrainAPIClient):
 
 
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in {"0", "1"}:
-        raise SystemExit("usage: python -m evals.local_effective_dates_smoke 0|1")
+    if (
+        len(sys.argv) not in {2, 3}
+        or sys.argv[1] not in {"0", "1"}
+        or (len(sys.argv) == 3 and sys.argv[2] != "--legacy-precedence")
+    ):
+        raise SystemExit(
+            "usage: python -m evals.local_effective_dates_smoke 0|1 [--legacy-precedence]"
+        )
+    legacy_precedence = len(sys.argv) == 3
     if any(
         os.getenv(service) not in {"localhost", "127.0.0.1"}
         for service in ("POSTGRES_HOST", "REDIS_HOST")
@@ -259,6 +266,200 @@ def main():
                 outcomes,
             )
             print("OFFLINE_SYNTHETIC", enabled, name, outcomes)
+
+        # Identical dated mismatch on old main, candidate and flag-off API.
+        for term, text, stated in (
+            (
+                "Kumquat",
+                "Effective on May 1, 2027, Kumquat reports amber status.",
+                "2027-05-01",
+            ),
+            ("Rhubarb", "Rhubarb takes effect on 5 may 2027.", "2027-05-05"),
+        ):
+            brain, local = new_brain()
+            publication = "2027-01-01"
+            accepted = local.ingest_text(
+                text, brain, source_timestamp=publication, skip_enrichment=True
+            )
+            assert (
+                local.wait_for_task(accepted.data["task_id"], brain).data["status"]
+                == "completed"
+            )
+            test_dates = ("2026-12-31", publication, "2027-04-30", stated)
+            observed = [
+                text
+                in (
+                    local.retrieve_context(
+                        term, brain, extra_body={"as_of": date}
+                    ).data.get("source_passages")
+                    or []
+                )
+                for date in test_dates
+            ]
+            chunks, count = data_adapter.get_text_chunks(
+                brain_id=brain, query_text=term
+            )
+            assert count == len(chunks) == 1
+            metadata = chunks[0].metadata
+            if enabled == "1" and not legacy_precedence:
+                assert observed == [False, False, False, True]
+                assert metadata["source_timestamp"] == publication + "T00:00:00Z"
+                assert metadata["valid_at_source"] == "extracted"
+                assert metadata["valid_at"] == stated
+            else:
+                assert observed == [False, True, True, True]
+                assert metadata.get("valid_at_source") == (
+                    "source_timestamp" if enabled == "1" else None
+                )
+            print(
+                "OFFLINE_DATED_MISMATCH",
+                enabled,
+                legacy_precedence,
+                term,
+                test_dates,
+                observed,
+                metadata.get("valid_from"),
+                metadata.get("valid_at_source"),
+            )
+
+        # Publication order intentionally disagrees with effective order
+        # on one revision stream; no old/new passage or fact overlap.
+        if enabled == "1" and not legacy_precedence:
+            from unittest.mock import patch
+
+            from src.constants.agents import (
+                ArchitectAgentEntity,
+                ArchitectAgentRelationship,
+            )
+            from src.constants.kg import IdentificationParams
+            from src.core.saving.auto_kg import EnrichmentOrchestrationResult
+            from src.core.saving.identity import stable_node_id, stamp_provenance
+            from src.core.saving.validity import is_valid_at, parse_instant
+            from src.workers.tasks import ingestion
+
+            brain, local = new_brain()
+            revisions = (
+                (
+                    "Purslane policy sets Tier 1, effective on 1 April 2027.",
+                    "2027-04-21",
+                ),
+                (
+                    "Purslane policy sets Tier 2, effective on May 1, 2027.",
+                    "2027-04-20",
+                ),
+            )
+            arrivals = (
+                *revisions,
+                (
+                    "Purslane policy sets Tier 3, effective on 2 March 2027.",
+                    "2027-08-01",
+                ),
+                revisions[1],
+            )
+
+            def enrich_fixture(
+                text, *, brain_id, source_chunk_id, source_timestamp, source_key, **_
+            ):
+                # Stub only model extraction, not the HTTP worker, stamping,
+                # persistence, publication, supersession, or retrieval path.
+                tier = re.search(r"Tier [123]", text)[0]
+                actor = ArchitectAgentEntity(
+                    uuid=stable_node_id("Purslane", "POLICY"),
+                    name="Purslane",
+                    type="POLICY",
+                )
+                target = ArchitectAgentEntity(
+                    uuid=stable_node_id(tier, "TIER"), name=tier, type="TIER"
+                )
+                edge = ArchitectAgentRelationship(
+                    tail=actor,
+                    tip=target,
+                    name="HAS_STATUS",
+                    flow_key="purslane",
+                    description=text,
+                    properties=stamp_provenance(
+                        {},
+                        source_chunk_id=source_chunk_id,
+                        source_timestamp=source_timestamp,
+                        source_key=source_key,
+                    ),
+                )
+                return EnrichmentOrchestrationResult(
+                    session_id=None,
+                    ingestion_session_id="offline-policy-test",
+                    brain_id=brain_id,
+                    enrichment_relationships=[edge.model_dump(mode="json")],
+                )
+
+            with (
+                patch.object(ingestion.observations_agent, "observe", return_value=[]),
+                patch.object(
+                    ingestion, "enrich_kg_from_input", side_effect=enrich_fixture
+                ),
+            ):
+                for line, published in arrivals:
+                    accepted = local.ingest_text(
+                        line,
+                        brain,
+                        source_timestamp=published,
+                        skip_enrichment=False,
+                        meta_keys={"source_id": "purslane-memo"},
+                    )
+                    assert (
+                        local.wait_for_task(accepted.data["task_id"], brain).data[
+                            "status"
+                        ]
+                        == "completed"
+                    )
+
+            subject = graph_adapter.get_by_identification_params(
+                IdentificationParams(name="Purslane", entity_types=["POLICY"]),
+                brain_id=brain,
+            )
+            edges = {}
+            for tier in ("Tier 1", "Tier 2"):
+                target = graph_adapter.get_by_identification_params(
+                    IdentificationParams(name=tier, entity_types=["TIER"]),
+                    brain_id=brain,
+                )
+                rows = graph_adapter.list_relationships(
+                    subject.uuid, target.uuid, brain_id=brain
+                )
+                assert len(rows) == 1, (tier, rows)
+                edges[tier] = rows[0][1].properties
+            assert not graph_adapter.get_by_identification_params(
+                IdentificationParams(name="Tier 3", entity_types=["TIER"]),
+                brain_id=brain,
+            )
+            for index, date in enumerate(("2027-04-30", "2027-05-01")):
+                out = local.retrieve_context(
+                    "Purslane", brain, extra_body={"as_of": date}
+                ).data
+                passages = out.get("source_passages") or []
+                assert (
+                    revisions[index][0] in passages
+                    and revisions[1 - index][0] not in passages
+                ), (date, passages)
+                assert arrivals[2][0] not in passages, (date, passages)
+                graph_tiers = [
+                    tier
+                    for tier, props in edges.items()
+                    if is_valid_at(props, parse_instant(date))
+                ]
+                assert graph_tiers == [f"Tier {index + 1}"], (date, graph_tiers, edges)
+                print("OFFLINE_DATED_REVISION", date, passages, graph_tiers)
+            chunks, count = data_adapter.get_text_chunks(
+                brain_id=brain, query_text="Purslane"
+            )
+            assert (
+                count == len(chunks) == 2
+            )  # neither late historical source nor replay duplicated a row
+            old = next(chunk for chunk in chunks if chunk.text == revisions[0][0])
+            assert (
+                old.metadata["valid_to"]
+                == edges["Tier 1"]["valid_to"]
+                == "2027-05-01T00:00:00Z"
+            )
 
         brain, local = new_brain()
         triple = lambda actor, org: {

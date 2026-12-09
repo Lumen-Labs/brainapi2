@@ -191,3 +191,12 @@ skip-enrichment, then exercises grounded date boundaries through the API on
 additional synthetic cases. It cannot measure production model quality,
 graph recall on real sources, or historical coverage of documents that do
 not state dates in their text.
+
+
+The smoke also probes date/source-timestamp mismatches and same-source
+revisions whose publication order differs from effective order (with a late
+older revision and replay). To compare to the pre-follow-up engine, run
+the candidate's script as a path from the previous checkout, with
+`PYTHONPATH` set to that previous checkout and arguments
+`1 --legacy-precedence`. The inputs and timestamps are identical; only the
+expected output changes.
