@@ -13,7 +13,10 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from src.config import config
 from src.core.auth.scopes import has_verification_scope
+from src.core.intent.models import RecallResult
+from src.core.intent.service import recall_facts
 from src.services.api.dependencies import (
     get_auth_principal,
     get_auth_scopes,
@@ -121,6 +124,27 @@ from src.services.api.routes.explore import explore_router
 
 retrieve_router = APIRouter(prefix="/retrieve", tags=["retrieve"])
 retrieve_router.include_router(explore_router)
+
+
+@retrieve_router.get("/recall", response_model=RecallResult)
+def recall(
+    question: str = Query(..., min_length=1, max_length=4000),
+    as_of: str | None = Query(None),
+    response_format: Literal["concise", "detailed"] = Query("concise"),
+    include_rejected: bool = Query(False),
+    limit: int = Query(8, ge=1, le=50),
+    skip: int = Query(0, ge=0),
+    brain_id: str = Depends(get_brain_id),
+):
+    """Recall evidence with the same ranking, as-of semantics and no_match signal as MCP."""
+    from src.core.instances import data_adapter, graph_adapter
+
+    try:
+        return recall_facts(question=question, brain_id=brain_id, as_of=as_of,
+                            response_format=response_format, include_rejected=include_rejected,
+                            limit=limit, skip=skip, graph=graph_adapter, data=data_adapter)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @retrieve_router.get("/", response_model=RetrieveRequestResponse)
@@ -910,7 +934,7 @@ async def post_recommend(
     )
 
 
-@retrieve_router.get(path="/search", response_model=SearchResponse)
+@retrieve_router.get(path="/search", response_model=SearchResponse, include_in_schema=config.search_enabled)
 async def get_search(
     query: str = Query(..., description="The search query."),
     k: int = Query(10, ge=1, le=200, description="Number of hits to return."),
@@ -988,7 +1012,7 @@ async def get_search(
     return await search_controller(request)
 
 
-@retrieve_router.post(path="/search", response_model=SearchResponse)
+@retrieve_router.post(path="/search", response_model=SearchResponse, include_in_schema=config.search_enabled)
 async def post_search(
     body: SearchRequestBody,
     brain_id: str = Depends(get_brain_id),

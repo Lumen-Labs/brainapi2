@@ -949,6 +949,7 @@ async def retrieve_data(
             envelope["validity_unknown"] = unknown_items
 
     return RetrieveRequestResponse(
+        no_match=not (ts_text_chunks or v_text_chunks or ts_observations or v_observations or nodes),
         data=[*ts_text_chunks, *v_text_chunks],
         observations=[*ts_observations, *v_observations],
         relationships=nodes,
@@ -2545,6 +2546,8 @@ async def get_context(
             )
         if health.failed_stages:
             response.degraded = health.failed_stages
+            if response.no_match:
+                response.no_match = None
         return response
     finally:
         _health_var.reset(token)
@@ -3332,6 +3335,7 @@ async def _build_context(
             envelope["validity_unknown"] = unknown_items
 
     return GetContextResponse(
+        no_match=not (text_context or historical_context),
         text_context=text_context,
         triples=triples,
         historical_context=historical_context,

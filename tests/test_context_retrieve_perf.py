@@ -53,6 +53,7 @@ RESPONSE_FIELDS = {
     "triples",
     "historical_context",
     "source_passages",
+    "no_match",
     "graph_session_ids",
     "temporal_conflicts",
     "paths",
@@ -166,6 +167,8 @@ class ContextResponseShapeTests(unittest.IsolatedAsyncioTestCase):
 
         dumped = response.model_dump()
         self.assertEqual(set(dumped), RESPONSE_FIELDS)
+        self.assertTrue(dumped["triples"])  # the stub found graph evidence
+        self.assertIs(dumped["no_match"], False)
         self.assertIsInstance(response.text_context, str)
         self.assertIsInstance(response.triples, list)
         self.assertIsInstance(response.historical_context, list)

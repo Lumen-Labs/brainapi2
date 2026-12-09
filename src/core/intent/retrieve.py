@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Iterable
 
 from src.core.intent.models import IntentFact
-from src.core.intent.parse import lexical_score, tokenize
+from src.core.intent.parse import lexical_score
 from src.core.intent.status import intent_fact_from_chunk, intent_fact_from_row
-from src.core.saving.validity import VALID_FROM, VALID_TO, SUPERSEDED_BY, is_valid_at
-from src.core.verification.facts import verification_scope, verified_rank_boost
+from src.core.saving.validity import VALID_FROM, VALID_TO, SUPERSEDED_BY, chunk_is_valid_at, is_valid_at
+from src.core.verification.facts import chunk_ids_with_only_rejected_support, verification_scope, verified_rank_boost
 
 _QUERY_STOPWORDS = frozenset(
     {
@@ -50,7 +51,9 @@ _QUERY_STOPWORDS = frozenset(
 def query_terms(text: str) -> list[str]:
     terms: list[str] = []
     seen: set[str] = set()
-    for token in tokenize(text):
+    for token in dict.fromkeys(re.findall(r"[^\W_]+", text.casefold())):
+        if len(token) < 2 and not token.isdecimal():
+            continue
         variants = [token]
         if len(token) > 3 and token.endswith("s"):
             variants.append(token[:-1])
@@ -172,6 +175,17 @@ def rank_key(fact: IntentFact, query: str, distances: dict[str, float] | None = 
     current = 0 if fact.status in {"verified", "unverified"} else 1
     distance = (distances or {}).get(fact.fact_id, 1.0)
     return (distance, -(score + boost), current, fact.fact_id)
+
+
+def _anchors(text: str) -> set[str]:
+    # Preserve grouped quantities as a single piece of evidence rather than
+    # matching two unrelated numbers; normalize conservative plural variants.
+    text = re.sub(r"(?<=\d)[,\u202f](?=\d{3}(?:\D|$))", "", text.casefold())
+    text = re.sub(r"\bas of \d{4}-\d{2}-\d{2}\b", "", text)
+    text = re.sub(r"(\w)[’']s\b", r"\1", text)
+    terms = re.findall(r"[^\W_]+", text)
+    return {t[:-1] if len(t) > 3 and t.endswith("s") else t for t in terms
+            if t not in _QUERY_STOPWORDS and (len(t) > 1 or t.isdecimal())}
 
 
 def _keyword_queries(query: str) -> list[str]:
@@ -380,11 +394,6 @@ def _hydrate_rows(graph: Any, brain_id: str, rows: Iterable[dict[str, Any]]) -> 
         if callable(getter):
             try:
                 full = getter(fact_id, brain_id)
-            except TypeError:
-                try:
-                    full = getter(fact_id)
-                except Exception:
-                    full = None
             except Exception:
                 full = None
         hydrated.append(full or row)
@@ -393,59 +402,55 @@ def _hydrate_rows(graph: Any, brain_id: str, rows: Iterable[dict[str, Any]]) -> 
 
 def _passage_facts(
     data: Any,
+    graph: Any,
     brain_id: str,
     query: str,
     *,
     include_rejected: bool,
     as_of: datetime | None,
 ) -> list[IntentFact]:
-    facts: list[IntentFact] = []
+    # A vector index supplies candidates, never authoritative text or validity.
+    # Hydrate using the resolved brain, including candidates the exact-string
+    # lookup misses when a question paraphrases the source.
+    chunks_by_id: dict[str, Any] = {}
+    getter = getattr(data, "get_text_chunks", None)
+    if callable(getter):
+        # Both ILIKE and regex-backed adapters accept these literals. Search
+        # individual anchors: a full question almost never occurs verbatim.
+        # Cap lookups and candidates even on an installation without embeddings.
+        anchors = sorted(query_terms(query), key=lambda t: (-len(t), t))[:3]
+        for anchor in anchors:
+            chunks, _ = getter(brain_id=brain_id, limit=25, skip=0, query_text=anchor)
+            chunks_by_id.update({str(c.id): c for c in chunks})
+    # Use the configured retrieval pipeline for dense/BM25; don't call a
+    # Postgres-only index separately on installations where it's disabled.
     try:
         from src.services.api.controllers import retrieve as retrieve_mod
 
         hits = retrieve_mod._retrieve_passages(query, brain_id, limit=40)
     except Exception:
+        # Keep the independent, brain-scoped lexical channel if dense lookup fails.
         hits = []
-    getter = getattr(data, "get_text_chunks", None) if data is not None else None
-    chunks_by_id: dict[str, Any] = {}
-    if callable(getter):
-        try:
-            chunks, _total = getter(
-                brain_id=brain_id,
-                limit=80,
-                skip=0,
-                query_text=query or None,
-            )
-        except TypeError:
-            try:
-                chunks, _total = getter(brain_id=brain_id, limit=80, skip=0)
-            except Exception:
-                chunks = []
-        except Exception:
-            chunks = []
-        for chunk in chunks or []:
-            chunks_by_id[str(getattr(chunk, "id", "") or "")] = chunk
-            fact = intent_fact_from_chunk(chunk, as_of=as_of)
-            if fact.status == "rejected" and not include_rejected:
-                continue
-            facts.append(fact)
-    for chunk_id, _score, body in hits or []:
-        chunk = chunks_by_id.get(str(chunk_id))
-        if chunk is None and data is not None:
-            fact = IntentFact(
-                fact_id=str(chunk_id),
-                text=str(body or ""),
-                status="unverified",
-                kind="passage",
-            )
-            facts.append(fact)
-            continue
-        if chunk is None:
+    missing = list(dict.fromkeys(str(cid) for cid, _, _ in hits if str(cid) not in chunks_by_id))
+    fetch = getattr(data, "get_text_chunks_by_ids", None)
+    if missing and callable(fetch):
+        chunks, _ = fetch(missing, False, brain_id)
+        wanted = set(missing)
+        chunks_by_id.update({str(c.id): c for c in chunks if str(c.id) in wanted})
+
+    rejected = set()
+    lookup = getattr(graph, "nodes_and_edges_citing", None)
+    if chunks_by_id and not include_rejected and callable(lookup):
+        support = lookup(brain_id, list(chunks_by_id), [])
+        if isinstance(support, (tuple, list)) and len(support) >= 2:
+            rejected = chunk_ids_with_only_rejected_support(support[0], support[1])
+    facts = []
+    for cid, chunk in chunks_by_id.items():
+        if cid in rejected or not chunk_is_valid_at(chunk, as_of):
             continue
         fact = intent_fact_from_chunk(chunk, as_of=as_of)
-        if fact.status == "rejected" and not include_rejected:
-            continue
-        facts.append(fact)
+        if fact.status != "rejected" or include_rejected:
+            facts.append(fact)
     return facts
 
 
@@ -468,6 +473,7 @@ def collect_intent_facts(
     data: Any | None = None,
     as_of: datetime | None = None,
     include_rejected: bool = False,
+    recall: bool = False,
 ) -> tuple[list[IntentFact], dict[str, float]]:
     """Hybrid recall/check retrieval: keyword + vector + neighbor expand as available."""
     with verification_scope(include_rejected=True):
@@ -496,13 +502,14 @@ def collect_intent_facts(
         ]
         passages = _passage_facts(
             data,
+            graph,
             brain_id,
             query,
             include_rejected=include_rejected,
             as_of=as_of,
         ) if data is not None else []
     merged = _merge_facts(graph_facts, passages)
-    rejected_ids = {fact.fact_id for fact in merged if fact.status == "rejected"}
+    rejected_ids = {fact.fact_id for fact in [*graph_facts, *passages] if fact.status == "rejected"}
     filtered = [
         fact
         for fact in merged
@@ -512,14 +519,34 @@ def collect_intent_facts(
     ]
     _annotate_conflicts(filtered, data, brain_id)
     distances = dict(keyword_distances)
-    for fact in filtered:
-        subject = fact.subject
-        if fact.fact_id in vector_distances:
-            distances[fact.fact_id] = vector_distances[fact.fact_id]
-        else:
-            for seed, dist in vector_distances.items():
-                if seed and seed in {fact.fact_id}:
-                    distances[fact.fact_id] = dist
+    distances.update({f.fact_id: vector_distances[f.fact_id] for f in filtered if f.fact_id in vector_distances})
+    if recall:
+        # Neighbours nominate candidates; a graph hop by itself is not evidence
+        # of relevance. Only a genuinely close vector seed may stand in for
+        # missing lexical anchors. Rank source coverage before graph distance.
+        terms = _anchors(query)
+        quantities = {t for t in terms if t.isdecimal()}
+        directly_close = {
+            str(row.get("uuid"))
+            for row in rows
+            if any(
+                vector_distances.get(str(row.get(key)), 1.0) <= 0.12
+                for key in ("subject_uuid", "object_uuid")
+            )
+        }
+        kept = []
+        for fact in filtered:
+            words = _anchors(f"{fact.text} {fact.subject} {fact.predicate} {fact.object}")
+            if quantities - words:
+                # A similar sentence about a different quantity isn't evidence
+                # of the specific quantity in the question.
+                continue
+            coverage = len(terms & words) / max(len(terms), 1)
+            if coverage >= 0.45 or fact.fact_id in directly_close:
+                boost = verified_rank_boost() if fact.status == "verified" else 0.0
+                kept.append((coverage + boost, fact))
+        kept.sort(key=lambda item: (-item[0], distances.get(item[1].fact_id, 1.0), item[1].fact_id))
+        return [f for _, f in kept], distances
     relevant = [
         fact
         for fact in filtered

@@ -38,6 +38,20 @@ from src.services.api.constants.requests import SearchRequestBody
 
 
 class SearchApiTests(unittest.IsolatedAsyncioTestCase):
+    def test_openapi_only_advertises_search_if_enabled(self):
+        from fastapi import FastAPI
+
+        from src.config import config
+        from src.services.api.routes.retrieve import retrieve_router
+
+        app = FastAPI()
+        app.include_router(retrieve_router)
+        paths = app.openapi()["paths"]
+        self.assertIn("/retrieve/recall", paths)
+        self.assertEqual("/retrieve/search" in paths, bool(config.search_enabled))
+        if config.search_enabled:
+            self.assertEqual(set(paths["/retrieve/search"]), {"get", "post"})
+
     async def test_404_when_search_disabled(self):
         from src.services.api.controllers import search as search_mod
 

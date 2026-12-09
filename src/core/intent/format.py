@@ -60,7 +60,12 @@ def render_facts(
         return "\n".join(lines)
     for fact in items:
         if response_format == "concise":
-            lines.append(f"- {fact.natural_id()} ({_status_note(fact)})")
+            label = fact.natural_id()
+            lines.append(f"- {label[:480]}{'…' if len(label) > 480 else ''} ({_status_note(fact)})")
+            if fact.text and fact.text != fact.natural_id():
+                lines.append(f"  evidence: {fact.text[:480]}")
+            source_line = _source_line(fact)
+            lines.append(f"  source: {source_line[:240] or fact.fact_id}")
             continue
         lines.append(f"- {fact.natural_id()}")
         lines.append(f"  fact_id: {fact.fact_id}")
