@@ -1550,3 +1550,85 @@ def test_small_ocr_deadline_starts_on_first_page(run, monkeypatch):
     after = cancellation._runs("brain").find_one({"_id": "ocr"})
     assert after["callback_deadline"] == 1300 + staging.SMALL_REMOTE_OCR_DEADLINE_SECONDS
     assert not after.get("sealed")
+
+
+def test_text_batch_request_limits_and_document_errors(run, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from src.services.api.dependencies import get_brain_id
+    from src.services.api.routes import ingest, ingest_batch, tasks
+
+    app = FastAPI()
+    app.include_router(ingest.ingest_router)
+    app.include_router(tasks.tasks_router)
+    app.dependency_overrides[get_brain_id] = lambda: "brain"
+    monkeypatch.setattr(tasks.cache_adapter, "get_task", lambda *a, **k: None)
+    api = TestClient(app)
+    doc = {"source_id": "doc1", "text": "é"}
+    path = "/ingest/batch"
+
+    monkeypatch.delenv("STAGED_INGESTION_ENABLED", raising=False)
+    assert api.post(path, json={"documents": [doc]}).status_code == 404
+    monkeypatch.setenv("STAGED_INGESTION_ENABLED", "1")
+    monkeypatch.delenv("STAGED_ENRICHMENT_ENABLED", raising=False)
+    assert api.post(path, json={"documents": [doc]}).status_code == 409
+    monkeypatch.setenv("STAGED_ENRICHMENT_ENABLED", "1")
+
+    assert api.post(path, json={"documents": []}).status_code == 422
+    assert api.post(path, json={"documents": [doc] * 65}).status_code == 422
+    assert api.post(path, content=b"{bad").status_code == 422
+    assert api.post(path, json={"documents": [doc], "callback": "forbidden"}).status_code == 422
+    monkeypatch.setenv("STAGED_UPLOAD_MAX_BYTES", "20")
+    assert api.post(path, json={"documents": [doc]}).status_code == 413
+    monkeypatch.delenv("STAGED_UPLOAD_MAX_BYTES")
+    assert api.post(path, content=b" " * (ingest_batch.MAX_BODY_BYTES + 1)).status_code == 413
+
+    docs = [doc, {**doc, "source_id": "two", "text": "é" * (ingest_batch.MAX_TEXT_BYTES // 2 + 1)},
+            doc, {"text": "missing source_id"}, {"source_id": "nul", "text": "a\x00b"},
+            {"source_id": "blank", "text": " "}, {"source_id": "bad-date", "text": "x", "source_timestamp": "not a date"}]
+    accepted = api.post(path, json={"documents": docs})
+    assert accepted.status_code == 202
+    status = api.get("/tasks/" + accepted.json()["task_id"]).json()
+    assert [item.get("error") for item in status["items"]] == [
+        None, "document_too_large", "duplicate_source_id", *["invalid_document"] * 4]
+    assert [i["index"] for i in status["items"]] == list(range(len(docs)))
+    assert status["items"][0]["status"] == "pending"
+    assert "doc1" not in str(status)
+    schema = app.openapi()["paths"][path]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    assert schema["properties"]["documents"]["maxItems"] == 64
+
+
+def test_text_batch_all_failed_and_settlement_uncertainty(run):
+    from src.core.saving import ingest_staging as staging
+    from src.core.saving.ingest_batch import public_items
+
+    staging.create_batch_run("brain", "none", [{"error": "invalid_document"}], text_batch=True)
+    assert staging.pending_dispatches("brain", "none") == []
+    closed = staging.close_staging("brain", "none")
+    assert closed["status"] == "failed"
+    assert closed["pending_cleanup"]
+    assert staging.next_publication_unit("brain", "none") is None
+    assert public_items(closed) == [{"index": 0, "status": "failed", "error": "invalid_document"}]
+    sample = {"units": {"x": {"ordinal": 0, "state": "complete"}}}
+    for status in ("publish_partial", "rollback_failed"):
+        assert public_items({**sample, "status": status})[0]["status"] == "publication_unconfirmed"
+    assert public_items({**sample, "status": "failed"})[0]["status"] == "not_published"
+
+
+def test_text_batch_immutable_output_failure_exhausts_only_one_item(run, monkeypatch):
+    from src.core.saving import ingest_staging as staging
+    from src.core.saving import ingest_worker
+
+    staging.create_batch_run("brain", "batch", [{"payload": {}}] * 2, text_batch=True)
+    first, second = [u for u, _ in staging.pending_dispatches("brain", "batch")]
+    monkeypatch.setattr(ingest_worker, "commit_output", Mock(side_effect=RuntimeError("storage error")))
+    for _ in range(staging.MAX_UNIT_FAILURES):
+        with pytest.raises(RuntimeError, match="storage error"):
+            ingest_worker.execute_staged_unit("brain", "batch", first, lambda: None)
+    assert staging.claim_unit("brain", "batch", first) is None
+    assert staging.reserve_dispatch("brain", "batch", first) is None
+    assert [u for u, _ in staging.pending_dispatches("brain", "batch")] == [second]
+    token = staging.claim_unit("brain", "batch", second)
+    assert staging.complete_unit("brain", "batch", second, token, "ok")
+    assert staging.close_staging("brain", "batch")["status"] == "publishing"
