@@ -167,3 +167,27 @@ Anything produced without staging URL + LLM keys is labeled **`scale: local/smal
 - No product behavior or feature-flag default changes.
 - No deployment or CI credential changes.
 - Native `as_of` is always sent; conflict scan/list is still probed. Missing conflict APIs stay capability-pending. Hybrid+metadata still produces numbers.
+
+### Local effective-date reader smoke
+
+On a **disposable** PostgreSQL database with pgvector and Redis on loopback,
+with the normal engine and eval Python dependencies installed, run:
+
+```bash
+export POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=<disposable PostgreSQL port>
+export POSTGRES_USERNAME=<disposable PG user> POSTGRES_PASSWORD=<disposable PG password>
+export POSTGRES_DATABASE=postgres POSTGRES_SYSTEM_DATABASE=postgres POSTGRES_MAINTENANCE_DATABASE=postgres
+export REDIS_HOST=127.0.0.1 REDIS_PORT=<disposable Redis port>
+export INGEST_PUBLICATION_LOCK_DIR=<writable local test directory>
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 AWS_EC2_METADATA_DISABLED=true
+python -m evals.local_effective_dates_smoke 0
+python -m evals.local_effective_dates_smoke 1
+```
+
+This runs the actual `brainapi_undated` adapter on the 13 frozen
+`ci_smoke` versioned-rules documents and two smoke questions via the product
+API and an isolated worker. It uses deterministic hash embeddings and
+skip-enrichment, then exercises grounded date boundaries through the API on
+additional synthetic cases. It cannot measure production model quality,
+graph recall on real sources, or historical coverage of documents that do
+not state dates in their text.

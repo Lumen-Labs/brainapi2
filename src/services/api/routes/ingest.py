@@ -319,6 +319,9 @@ async def _queue_text_ingest(
     brain_id, task_id, payload, context, group_tracking=None, extra=None,
     status="queued", stage="queued",
 ):
+    from src.core.saving.effective_dates import with_ingest_reference
+
+    payload = with_ingest_reference(payload)
     set_ingestion_task_status(
         task_id,
         brain_id,
@@ -692,7 +695,9 @@ async def _queue_ingest_payload(data, brain_id, task_id, context, flow_task_iden
         group_tracking=data.group_tracking,
         extra=extra,
     )
-    payload = _ingest_task_payload(data)
+    from src.core.saving.effective_dates import with_ingest_reference
+
+    payload = with_ingest_reference(_ingest_task_payload(data))
     if flow_task_identifier:
         payload = _attach_cached_source_id(
             payload, _cached_source_fields(brain_id, task_id)
@@ -772,10 +777,13 @@ async def ingest_structured_data(
     if context:
         headers["pipeline_operation"] = context
 
+    from src.core.saving.effective_dates import with_ingest_reference
+
+    payload = with_ingest_reference(data.model_dump())
     for attempt in range(MAX_TASK_RETRIES):
         try:
             ingest_structured_data_task.apply_async(
-                args=[data.model_dump()],
+                args=[payload],
                 task_id=task_id,
                 **({"headers": headers} if headers else {}),
             )

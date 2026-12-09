@@ -5,6 +5,7 @@ from time import time
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from src.core.saving import ingest_cancellation
+from src.core.saving.effective_dates import stamp_dispatch
 
 CLAIM_SECONDS = 120
 DISPATCH_RETRY_SECONDS = 30
@@ -38,7 +39,7 @@ def create_run(
     if message is not None:
         key = "discovery" if discovery else "source"
         unit_id = uuid5(NAMESPACE_URL, f"brainapi:ingest:{root_id}:{key}").hex
-        units[unit_id] = {"state": "pending", "ordinal": 0, "message": message}
+        units[unit_id] = {"state": "pending", "ordinal": 0, "message": stamp_dispatch(message)}
     inserted = {
         "status": "staging",
         "staged": True,
@@ -72,6 +73,8 @@ def expire_file_upload(brain_id, root_id):
 def register_unit(brain_id, root_id, key, message, *, seal=False, task_id=None):
     """Persist a dispatch intent before sending its broker message."""
     unit_id = task_id or uuid5(NAMESPACE_URL, f"brainapi:ingest:{root_id}:{key}").hex
+
+    message = stamp_dispatch(message)
 
     def transition(run):
         if run["status"] != "staging" or run.get("sealed") or unit_id in run["units"]:
@@ -714,6 +717,8 @@ def mark_cleanup_complete(brain_id, root_id):
 
 def complete_discovery(brain_id, root_id, unit_id, token, messages, *, wait_for_sections=False):
     """Atomically register discovered source units and seal the run."""
+    messages = [stamp_dispatch(message) for message in messages]
+
     def transition(run):
         if run["status"] != "staging" or run.get("sealed"):
             return None
@@ -950,7 +955,7 @@ def create_batch_run(brain_id, root_id, messages, *, text_batch=False):
                 message = {**message, "headers": {**headers, "pipeline_operation": {
                     **context, "task_id": unit_id, "section_id": unit_id,
                 }}}
-            unit = {"state": "pending", "message": message}
+            unit = {"state": "pending", "message": stamp_dispatch(message)}
         units[unit_id] = {"ordinal": index, **unit}
     ingest_cancellation._runs(brain_id).update_one(
         {"_id": root_id},
