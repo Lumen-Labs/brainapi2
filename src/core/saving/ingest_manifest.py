@@ -167,6 +167,7 @@ def update_section(brain_id, task_id, status, stage=None, cost=None, error=None)
 
 
 def _dispatch_sections_locked(brain_id, import_id, section_ids, routing=None):
+    from src.core.saving.effective_dates import with_ingest_reference
     from src.workers.tasks.ingestion import ingest_data
     manifest = collection(brain_id).find_one({"_id": import_id})
     if not manifest:
@@ -203,6 +204,9 @@ def _dispatch_sections_locked(brain_id, import_id, section_ids, routing=None):
                 "section_title": row["title"], "heading_path": " / ".join(row.get("heading_path") or []),
                 "import_id": import_id, "section_id": row["_id"]},
             "group_tracking": manifest["group_tracking"], "skip_enrichment": manifest["skip_enrichment"]}
+        # Non-staged operator retries can assign a new Celery task ID.
+        # Keep the original durably stored import acceptance reference.
+        payload = with_ingest_reference(payload, manifest.get("created_at"))
         try:
             context = {"brain_id":brain_id, "import_id":import_id, "section_id":row["_id"], "task_id":row["task_id"], "attempt":row.get("attempt", 1), "configuration":configuration}
             if manifest.get("staged"):

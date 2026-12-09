@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -152,3 +152,47 @@ def test_dispatch_preserves_internal_reference_and_flag_default(monkeypatch):
         _effective_ingest_started_at(first["payload"], {INGEST_REFERENCE: 777}, 7)
         == INGEST
     )
+
+
+def test_progressive_dispatch_payload_reuses_import_reference_across_new_task_ids(
+    monkeypatch,
+):
+    from src.core.saving.ingest_manifest import _dispatch_sections_locked
+    from src.workers.tasks import ingestion
+
+    monkeypatch.setenv("INGEST_EFFECTIVE_DATES_ENABLED", "1")
+    root, sections = MagicMock(), MagicMock()
+    root.find_one.return_value = {
+        "group_tracking": "report",
+        "skip_enrichment": True,
+        "created_at": INGEST,
+    }
+    sections.count_documents.return_value = 0
+    row = {
+        "_id": "same-section",
+        "title": "Title",
+        "url": "https://example.test",
+        "text": "No date",
+    }
+    sections.find_one_and_update.side_effect = [
+        {**row, "task_id": "initial"},
+        {**row, "task_id": "retry"},
+    ]
+    with (
+        patch("src.core.saving.ingest_manifest.collection", return_value=root),
+        patch(
+            "src.core.saving.ingest_manifest.sections_collection", return_value=sections
+        ),
+        patch.object(ingestion.ingest_data, "apply_async") as queue,
+    ):
+        for _ in range(2):
+            assert _dispatch_sections_locked("brain", "import", ["same-section"]) == [
+                "same-section"
+            ]
+    assert [call.kwargs["task_id"] for call in queue.call_args_list] == [
+        "initial",
+        "retry",
+    ]
+    assert [
+        call.kwargs["args"][0][INGEST_REFERENCE] for call in queue.call_args_list
+    ] == [INGEST, INGEST]

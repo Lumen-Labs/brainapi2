@@ -75,11 +75,12 @@ def enabled() -> bool:
 INGEST_REFERENCE = "_effective_ingest_reference"
 
 
-def with_ingest_reference(payload: dict) -> dict:
+def with_ingest_reference(payload: dict, reference: str | None = None) -> dict:
     """Assign once, when an internal dispatch intent or task is created."""
     if not enabled() or payload.get(INGEST_REFERENCE):
         return payload
-    return {**payload, INGEST_REFERENCE: format_instant(utc_now())}
+    accepted = parse_instant(reference) or utc_now()
+    return {**payload, INGEST_REFERENCE: format_instant(accepted)}
 
 
 def stamp_dispatch(message: dict) -> dict:
