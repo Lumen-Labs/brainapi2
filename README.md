@@ -447,3 +447,6 @@ Contact [hello@lumen-labs.ai](mailto:hello@lumen-labs.ai) for a commercial licen
 <p align="center">
   <sub>Built with ❤️ by <a href="https://github.com/lumen-labs">Lumen Labs</a></sub>
 </p>
+
+For large text seed loads on a staged engine, see
+[Batch text ingestion: limits, status, and selective retries](docs/api/batch-text-ingestion.md).

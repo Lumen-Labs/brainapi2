@@ -26,6 +26,7 @@ from starlette.responses import JSONResponse
 from typing_extensions import Annotated
 
 from src.config import config
+from src.services.api.routes.ingest_batch import batch_router
 from src.services.api.dependencies import get_brain_id
 from src.services.api.constants.requests import (
     CrawlSpecRequestBody,
@@ -593,6 +594,7 @@ async def _try_spreadsheet_import(file, brain_id, task, group_key):
 
 
 ingest_router = APIRouter(prefix="/ingest", tags=["ingest"])
+ingest_router.include_router(batch_router)
 
 
 def _staged_ocr_unit(staging, brain_id, task_id, message, page_index, total_pages):

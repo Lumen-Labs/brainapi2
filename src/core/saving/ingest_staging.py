@@ -311,7 +311,7 @@ def claim_unit(brain_id, root_id, unit_id):
 
     def claim(unit):
         now = time()
-        if unit["state"] == "complete" or unit.get("expires_at", 0) > now:
+        if unit["state"] in {"complete", "failed"} or unit.get("expires_at", 0) > now:
             return None
         return {**unit, "state": "running", "token": token, "expires_at": now + CLAIM_SECONDS}
 
@@ -362,6 +362,9 @@ def record_unit_failure(brain_id, root_id, unit_id, token):
             return None
         failures = unit.get("failures", 0) + 1
         if failures >= MAX_UNIT_FAILURES:
+            if run.get("text_batch"):
+                failed = {"state": "failed", "ordinal": unit["ordinal"], "error": "processing_failed"}
+                return {"units": {**run["units"], unit_id: failed}}
             return {"status": "discarding", "discard_result": "failed"}
         retry = {
             **unit,
@@ -382,7 +385,7 @@ def reserve_dispatch(brain_id, root_id, unit_id):
     def reserve(unit):
         now = time()
         if (
-            unit["state"] == "complete"
+            unit["state"] in {"complete", "failed"}
             or unit.get("expires_at", 0) > now
             or unit.get("dispatch_after", 0) > now
         ):
@@ -407,7 +410,7 @@ def pending_dispatches(brain_id, root_id):
     return [
         (unit_id, unit["message"])
         for unit_id, unit in run["units"].items()
-        if unit["state"] != "complete"
+        if unit["state"] not in {"complete", "failed"}
         and unit.get("expires_at", 0) <= now
         and unit.get("dispatch_after", 0) <= now
     ]
@@ -421,12 +424,16 @@ def close_staging(brain_id, root_id, mode=None):
     def transition(run):
         if run["status"] != "staging":
             return None
+        terminal_units = {"complete", "failed"} if run.get("text_batch") else {"complete"}
         if mode is None and (
             not run.get("sealed")
             or (not run["units"] and "discovered" not in run)
-            or any(unit["state"] != "complete" for unit in run["units"].values())
+            or any(unit["state"] not in terminal_units for unit in run["units"].values())
         ):
             return None
+        if mode is None and run.get("text_batch") and not _completed_units(run):
+            # No live writes to undo; the cleanup sweep removes abandoned attempt output.
+            return {"status": "failed", "units": _terminal_units(run), "pending_cleanup": True}
         return {"status": "discarding" if mode == "rollback" else "publishing", "mode": mode}
 
     return ingest_cancellation._change(brain_id, root_id, transition)
@@ -511,9 +518,18 @@ def units_to_unpublish(brain_id, root_id):
 
 def _terminal_units(run):
     return {
-        unit_id: {"state": unit["state"], "ordinal": unit["ordinal"]}
+        unit_id: {k: unit[k] for k in ("state", "ordinal", "error") if k in unit}
         for unit_id, unit in run["units"].items()
     }
+
+
+def _published_status(run):
+    if run.get("mode"):
+        return "cancelled"
+    partial = run.get("ocr_partial") or (
+        run.get("text_batch") and any(u["state"] == "failed" for u in run["units"].values())
+    )
+    return "partial_failed" if partial else "completed"
 
 
 def finish_publication(brain_id, root_id):
@@ -523,9 +539,7 @@ def finish_publication(brain_id, root_id):
             return None
         if run["publication_cursor"] != len(_completed_units(run)):
             return None
-        terminal = "cancelled" if run.get("mode") else (
-            "partial_failed" if run.get("ocr_partial") else "completed"
-        )
+        terminal = _published_status(run)
         return {
             "status": terminal,
             "units": _terminal_units(run),
@@ -549,9 +563,7 @@ def finish_discard(brain_id, root_id):
 def _terminal_settlement_status(run):
     if run["status"] == "publishing":
         if run.get("publication_cursor", 0) >= len(_completed_units(run)):
-            return "cancelled" if run.get("mode") else (
-                "partial_failed" if run.get("ocr_partial") else "completed"
-            )
+            return _published_status(run)
         return "publish_partial"
     if run["status"] == "publish_partial":
         return "rollback_failed"
@@ -924,16 +936,22 @@ def fail_expired_remote_ocr(brain_id, task_id, cached=None, *, rejected=False):
     )
 
 
-def create_batch_run(brain_id, root_id, messages):
+def create_batch_run(brain_id, root_id, messages, *, text_batch=False):
     """Persist all batch dispatch intents and seal the run in one write."""
-    units = {
-        uuid5(NAMESPACE_URL, f"brainapi:ingest:{root_id}:batch:{index}").hex: {
-            "state": "pending",
-            "ordinal": index,
-            "message": message,
-        }
-        for index, message in enumerate(messages)
-    }
+    units = {}
+    for index, message in enumerate(messages):
+        unit_id = uuid5(NAMESPACE_URL, f"brainapi:ingest:{root_id}:batch:{index}").hex
+        if text_batch and "error" in message:
+            unit = {"state": "failed", "error": message["error"]}
+        else:
+            headers = message.get("headers", {})
+            context = headers.get("pipeline_operation")
+            if text_batch and context:
+                message = {**message, "headers": {**headers, "pipeline_operation": {
+                    **context, "task_id": unit_id, "section_id": unit_id,
+                }}}
+            unit = {"state": "pending", "message": message}
+        units[unit_id] = {"ordinal": index, **unit}
     ingest_cancellation._runs(brain_id).update_one(
         {"_id": root_id},
         {"$setOnInsert": {
@@ -943,6 +961,7 @@ def create_batch_run(brain_id, root_id, messages):
             "units": units,
             "publication_cursor": 0,
             "sealed": True,
+            **({"text_batch": True} if text_batch else {}),
         }},
         upsert=True,
     )

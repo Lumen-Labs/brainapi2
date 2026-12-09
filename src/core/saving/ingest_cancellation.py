@@ -83,6 +83,10 @@ def public_state(brain_id, task_id, payload):
     if not task_control_enabled():
         return payload
     run = _runs(brain_id).find_one({"_id": task_id})
+    if run and run.get("text_batch"):
+        from src.core.saving.ingest_batch import public_items
+
+        payload = {**payload, "items": public_items(run)}
     if run and run.get("mode"):
         status = cancellation_status(run)
         return {**payload, "status": status, "stage": status, "cancellation_mode": run["mode"]}
