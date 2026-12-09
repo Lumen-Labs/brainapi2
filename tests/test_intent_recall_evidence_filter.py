@@ -474,6 +474,26 @@ def test_check_mode_keeps_old_candidates_and_passage_distance_shape(monkeypatch)
     "query,hard,soft",
     [
         ("top 3 risks", {}, {"3"}),
+        ("top 3 agents", {}, {"3"}),
+        ("there were 42", {}, {"42"}),
+        ("40-seat license", {"count:seat": {"40"}}, set()),
+        ("40 seats and 15 users", {"count:seat": {"40"}, "count:user": {"15"}}, set()),
+        (
+            "40 licences and 3 members",
+            {"count:license": {"40"}, "count:member": {"3"}},
+            set(),
+        ),
+        ("5 agents and 3 units", {"count:agent": {"5"}, "count:unit": {"3"}}, set()),
+        (
+            "16 GB and 40 requests/min",
+            {"unit:gb": {"16"}, "rate:requests/min": {"40"}},
+            set(),
+        ),
+        ("40 requests per minute", {"rate:requests/min": {"40"}}, set()),
+        ("at 3 p.m. or 15:00", {"time:clock": {"15:00"}}, set()),
+        ("at 12 am or 12:05 PM", {"time:clock": {"00:00", "12:05"}}, set()),
+        ("at 09:30", {"time:clock": {"09:30"}}, set()),
+        ("in the last 2 weeks at 3 pm", {"time:clock": {"15:00"}}, {"2"}),
         ("give me 2026 search results", {}, {"2026"}),
         ("in the last 2 weeks", {}, {"2"}),
         ("in 2 weeks", {}, {"2"}),
@@ -543,3 +563,50 @@ def test_numeric_date_not_day_or_month_permutation():
     wrong, _ = number_anchors("3 August 2026")
     assert constraint_state(expected, correct) == "match"
     assert constraint_state(expected, wrong) == "conflict"
+
+
+@pytest.mark.parametrize("kind", ["graph", "passage"])
+@pytest.mark.parametrize(
+    "question,correct,conflict",
+    [
+        (
+            "Who approved the Acme 40 seat license?",
+            "Elena approved the Acme 40-seat license.",
+            "Elena approved the Acme 15 seat license.",
+        ),
+        (
+            "Who approved the Acme meeting at 5 pm?",
+            "Elena approved the Acme meeting at 17:00.",
+            "Elena approved the Acme meeting at 3 pm.",
+        ),
+    ],
+    ids=["seat-license", "clock-time"],
+)
+def test_recall_rejects_close_conflicting_count_or_clock(
+    monkeypatch, kind, question, correct, conflict
+):
+    facts, _ = collect_fixture(
+        monkeypatch,
+        kind,
+        question,
+        [("correct", correct, 0.41), ("conflict", conflict, 0.02)],
+    )
+    assert [fact.fact_id for fact in facts] == ["correct"]
+
+
+def test_seat_and_license_quantities_are_not_interchangeable():
+    seat_query, _ = number_anchors("40 seat license")
+    license_evidence, _ = number_anchors("15 licences")
+    assert constraint_state(seat_query, license_evidence) == "missing"
+
+
+def test_clock_time_and_duration_are_not_interchangeable():
+    clock_query, _ = number_anchors("5 pm")
+    duration_evidence, _ = number_anchors("15 minutes")
+    assert constraint_state(clock_query, duration_evidence) == "missing"
+
+
+def test_invalid_clock_forms_do_not_create_constraints():
+    for value in ("15 pm", "25:00", "1:60", "12:30:45"):
+        hard, _ = number_anchors(value)
+        assert "time:clock" not in hard

@@ -130,6 +130,18 @@ _MONTH_NUMBERS = {
         start=1,
     )
 }
+_COUNT_NOUN = re.compile(
+    r"^\s*[-–‑]?\s*(seats?|users?|licen[cs]es?|members?|agents?|units?)\b"
+)
+_REQUESTS_PER_MINUTE = re.compile(
+    r"^\s*[-–‑]?\s*requests?\s*(?:/\s*|per\s+)(?:min|minutes?)\b"
+)
+_CLOCK = re.compile(
+    r"(?<![\w.:])(?:"
+    r"(?P<h12>0?[1-9]|1[0-2])(?::(?P<m12>[0-5]\d))?\s*(?P<half>[ap])\.?m\b"
+    r"|(?P<h24>[01]?\d|2[0-3]):(?P<m24>[0-5]\d)(?!\s*[ap]\.?m\b)"
+    r")(?![\w:])"
+)
 _COUNT_BEFORE = re.compile(
     r"\b(?:counted|catalogu?ed|logged|tallied|measured|weighed|recorded|enumerated)\s+$"
 )
@@ -211,6 +223,12 @@ def _numeric_slot(
         return currency
     if _PERCENT.match(after):
         return "percent"
+    if _REQUESTS_PER_MINUTE.match(after):
+        return "rate:requests/min"
+    count = _COUNT_NOUN.match(after)
+    if count:
+        noun = count[1].removesuffix("s")
+        return "count:" + ("license" if noun == "licence" else noun)
     unit = _UNIT.match(after)
     if unit:
         name = unit[1].replace(" ", "")
@@ -235,7 +253,24 @@ def number_anchors(text: str) -> tuple[dict[str, set[str]], set[str]]:
     }
     constraints: dict[str, set[str]] = {}
     soft: set[str] = set()
+    # Read a clock as one value rather than treating its hour and minute as
+    # unrelated numerals. Preserve offsets for date and nearby noun parsing.
+    clock_digits = set()
+    for clock in _CLOCK.finditer(text):
+        if clock["half"]:
+            hour = int(clock["h12"]) % 12 + (12 if clock["half"] == "p" else 0)
+            minute = int(clock["m12"] or "0")
+        else:
+            hour, minute = int(clock["h24"]), int(clock["m24"])
+        constraints.setdefault("time:clock", set()).add(f"{hour:02}:{minute:02}")
+        clock_digits.update(
+            index
+            for index in range(clock.start(), clock.end())
+            if text[index].isdecimal()
+        )
     for match in NUMBER.finditer(text):
+        if match.start() in clock_digits:
+            continue
         value = _canonical_number(match.group())
         before, after = text[: match.start()], text[match.end() :]
         iso_slot = date_slots.get(match.start())
