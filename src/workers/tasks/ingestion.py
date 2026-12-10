@@ -1489,6 +1489,63 @@ def finalize_ingestion_task(
     return parent_task_id
 
 
+RELATIONSHIP_EMBEDDING_TIMEOUT_SECONDS = 180
+RELATIONSHIP_EMBEDDING_TIMEOUT_RETRIES = 1
+
+
+def _await_rel_embedding(future, timeout_seconds=None, retries=None):
+    timeout_seconds = (
+        RELATIONSHIP_EMBEDDING_TIMEOUT_SECONDS
+        if timeout_seconds is None
+        else timeout_seconds
+    )
+    retries = RELATIONSHIP_EMBEDDING_TIMEOUT_RETRIES if retries is None else retries
+    attempts = 1 + max(0, int(retries))
+    last_timeout = None
+    for _ in range(attempts):
+        try:
+            return future.result(timeout=timeout_seconds)
+        except FutureTimeoutError as exc:
+            last_timeout = exc
+    raise last_timeout
+
+
+def _entity_as_dict(entity):
+    if hasattr(entity, "model_dump"):
+        return entity.model_dump(mode="json")
+    return dict(entity)
+
+
+def _rollback_persisted_relationships(written, brain_id):
+    from src.core.saving.ingest_write_buffer import writes_are_staged
+
+    if writes_are_staged() or not written:
+        return
+    triples = [
+        (
+            _entity_as_dict(item["subject"]),
+            _entity_as_dict(item["predicate"]),
+            _entity_as_dict(item["object"]),
+        )
+        for item in written
+    ]
+    vector_ids = [
+        item["v_id"] for item in written if item.get("v_id") is not None
+    ]
+    if triples:
+        try:
+            graph_adapter.remove_relationships(triples, brain_id=brain_id)
+        except Exception as exc:
+            print(f"[!] Failed to roll back persisted relationships: {exc}")
+    if vector_ids:
+        try:
+            vector_store_adapter.remove_vectors(
+                vector_ids, store="relationships", brain_id=brain_id
+            )
+        except Exception as exc:
+            print(f"[!] Failed to roll back relationship vectors: {exc}")
+
+
 @ingestion_app.task(bind=True)
 @guard_worker(lambda args: args.get("brain_id", "default"))
 @tracked_worker(lambda args: args.get("brain_id", "default"))
@@ -1586,6 +1643,7 @@ def process_architect_relationships(self, args: dict):
                 }
 
         item_errors: List[dict] = []
+        written: List[dict] = []
         with ThreadPoolExecutor(max_workers=10) as io_executor:
             rel_embedding_futures: List[Tuple[Future, ArchitectAgentRelationship]] = []
             for relationship in relationships:
@@ -1616,7 +1674,7 @@ def process_architect_relationships(self, args: dict):
             for future, relationship in rel_embedding_futures:
                 print(f"> Processing relationship {relationship.name}")
                 try:
-                    v_id, v_rel_id = future.result(timeout=180)
+                    v_id, v_rel_id = _await_rel_embedding(future)
 
                     subject_exists = graph_adapter.check_node_existence(
                         uuid=relationship.tail.uuid,
@@ -1696,11 +1754,12 @@ def process_architect_relationships(self, args: dict):
                         node_embedding_futures.append((future, relationship.tip))
 
                     graph_nodes = []
+                    node_embed_failed = False
 
                     for future, node_data in node_embedding_futures:
                         print(f"> Processing node {node_data.name}")
                         try:
-                            future.result(timeout=180)
+                            _await_rel_embedding(future)
                             props = {
                                 k: v
                                 for k, v in (node_data.properties or {}).items()
@@ -1732,12 +1791,29 @@ def process_architect_relationships(self, args: dict):
                             print(
                                 f"[!] Node embedding future timed out for {node_data.name}, skipping"
                             )
-                            continue
+                            item_errors.append(
+                                {
+                                    "relationship": relationship.name,
+                                    "node": node_data.name,
+                                    "message": "node embedding timed out",
+                                }
+                            )
+                            node_embed_failed = True
                         except Exception as e:
                             print(
                                 f"[!] Node embedding future failed for {node_data.name}: {e}"
                             )
-                            continue
+                            item_errors.append(
+                                {
+                                    "relationship": relationship.name,
+                                    "node": node_data.name,
+                                    "message": str(e),
+                                }
+                            )
+                            node_embed_failed = True
+
+                    if node_embed_failed:
+                        continue
 
                     added = add_graph_nodes(graph_adapter, graph_nodes, brain_id)
                     print(f"> Added {len(added or [])} nodes")
@@ -1766,69 +1842,80 @@ def process_architect_relationships(self, args: dict):
                             )
                         except Exception:
                             edge_created = (not subject_exists) and (not object_exists)
+                        subject_node = Node(
+                            uuid=relationship.tail.uuid,
+                            labels=[relationship.tail.type],
+                            name=relationship.tail.name,
+                            polarity=(
+                                relationship.tail.polarity
+                                if relationship.tail.polarity
+                                else "neutral"
+                            ),
+                            **(
+                                {"happened_at": relationship.tail.happened_at}
+                                if relationship.tail.happened_at
+                                else {}
+                            ),
+                            properties={
+                                **(relationship.tail.properties or {}),
+                            },
+                        )
+                        predicate = Predicate(
+                            uuid=relationship.uuid,
+                            flow_key=relationship.flow_key,
+                            name=relationship.name,
+                            description=relationship.description or "",
+                            properties={
+                                **{
+                                    k: v
+                                    for k, v in (relationship.properties or {}).items()
+                                    if v is not None
+                                },
+                                **(
+                                    {"v_id": v_rel_id}
+                                    if v_rel_id is not None
+                                    else {}
+                                ),
+                                **(
+                                    {"amount": relationship.amount}
+                                    if getattr(relationship, "amount", None) is not None
+                                    else {}
+                                ),
+                            },
+                            last_updated=datetime.datetime.now(),
+                            amount=relationship.amount,
+                        )
+                        object_node = Node(
+                            uuid=relationship.tip.uuid,
+                            labels=[relationship.tip.type],
+                            name=relationship.tip.name,
+                            polarity=(
+                                relationship.tip.polarity
+                                if relationship.tip.polarity
+                                else "neutral"
+                            ),
+                            **(
+                                {"happened_at": relationship.tip.happened_at}
+                                if relationship.tip.happened_at
+                                else {}
+                            ),
+                            properties={
+                                **(relationship.tip.properties or {}),
+                            },
+                        )
                         graph_adapter.add_relationship(
-                            Node(
-                                uuid=relationship.tail.uuid,
-                                labels=[relationship.tail.type],
-                                name=relationship.tail.name,
-                                polarity=(
-                                    relationship.tail.polarity
-                                    if relationship.tail.polarity
-                                    else "neutral"
-                                ),
-                                **(
-                                    {"happened_at": relationship.tail.happened_at}
-                                    if relationship.tail.happened_at
-                                    else {}
-                                ),
-                                properties={
-                                    **(relationship.tail.properties or {}),
-                                },
-                            ),
-                            Predicate(
-                                uuid=relationship.uuid,
-                                flow_key=relationship.flow_key,
-                                name=relationship.name,
-                                description=relationship.description or "",
-                                properties={
-                                    **{
-                                        k: v
-                                        for k, v in (relationship.properties or {}).items()
-                                        if v is not None
-                                    },
-                                    **(
-                                        {"v_id": v_rel_id}
-                                        if v_rel_id is not None
-                                        else {}
-                                    ),
-                                    **(
-                                        {"amount": relationship.amount}
-                                        if getattr(relationship, "amount", None) is not None
-                                        else {}
-                                    ),
-                                },
-                                last_updated=datetime.datetime.now(),
-                                amount=relationship.amount,
-                            ),
-                            Node(
-                                uuid=relationship.tip.uuid,
-                                labels=[relationship.tip.type],
-                                name=relationship.tip.name,
-                                polarity=(
-                                    relationship.tip.polarity
-                                    if relationship.tip.polarity
-                                    else "neutral"
-                                ),
-                                **(
-                                    {"happened_at": relationship.tip.happened_at}
-                                    if relationship.tip.happened_at
-                                    else {}
-                                ),
-                                properties={
-                                    **(relationship.tip.properties or {}),
-                                },
-                            ),
+                            subject_node,
+                            predicate,
+                            object_node,
                             brain_id=brain_id,
+                        )
+                        written.append(
+                            {
+                                "subject": subject_node,
+                                "predicate": predicate,
+                                "object": object_node,
+                                "v_id": v_rel_id,
+                            }
                         )
                         if ledger is not None:
                             ledger["edges"] = [
@@ -1888,6 +1975,7 @@ def process_architect_relationships(self, args: dict):
                     "failed": len(item_errors),
                 },
             )
+            _rollback_persisted_relationships(written, brain_id)
             raise RuntimeError(
                 f"{len(item_errors)} relationship persistence failures"
             )

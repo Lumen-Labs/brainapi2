@@ -153,6 +153,7 @@ class IngestionManager:
             if task_ids:
                 v_rel.metadata["ingest_task_ids"] = list(task_ids)
             if v_rel.embeddings:
+                v_rel.id = f"rel:{rel_data.uuid}"
                 v_ids = self.vector_store.add_vectors(
                     [v_rel], store="relationships", brain_id=brain_id
                 )
