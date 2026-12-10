@@ -775,15 +775,26 @@ class Neo4jClient(GraphClient):
             for key in _CONFLICT_KEY_NODE_PROPS:
                 name = quote_identifier("node_" + stem + "_" + key)
                 prop = static_property_key(key)
-                query = (
-                    "CREATE RANGE INDEX "
-                    + name
-                    + " IF NOT EXISTS FOR (n:"
-                    + quoted
-                    + ") ON (n."
-                    + prop
-                    + ")"
-                )
+                if key == "uuid":
+                    query = (
+                        "CREATE CONSTRAINT "
+                        + name
+                        + " IF NOT EXISTS FOR (n:"
+                        + quoted
+                        + ") REQUIRE n."
+                        + prop
+                        + " IS UNIQUE"
+                    )
+                else:
+                    query = (
+                        "CREATE RANGE INDEX "
+                        + name
+                        + " IF NOT EXISTS FOR (n:"
+                        + quoted
+                        + ") ON (n."
+                        + prop
+                        + ")"
+                    )
                 try:
                     self.driver.execute_query(query, database_=database)
                 except Exception as exc:
@@ -1300,6 +1311,10 @@ class Neo4jClient(GraphClient):
         added_nodes: list[Node] = []
         last_invalid: InvalidCypherIdentifier | None = None
         self.ensure_database(brain_id)
+        for node in nodes:
+            for label in node.labels or []:
+                self._note_written_node_label(brain_id, label)
+        self._ensure_conflict_key_indexes(brain_id, pending_only=True)
 
         for node in nodes:
             if not node.uuid:

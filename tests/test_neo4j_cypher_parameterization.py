@@ -101,6 +101,7 @@ def _client(records=None) -> Neo4jClient:
     client = Neo4jClient.__new__(Neo4jClient)
     client.driver = _Driver(records)
     client.ensure_database = MagicMock()
+    client._ensure_conflict_key_indexes = MagicMock()
     return client
 
 
@@ -142,6 +143,29 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
         client = _client(records=[matched_record])
         added = client.add_nodes([_person()], "braina")
         self.assertFalse(added[0].metadata["_created_this_write"])
+
+    def test_add_nodes_creates_uuid_uniqueness_before_merge(self):
+        reset_validity_index_cache()
+        reset_conflict_key_index_cache()
+        client = Neo4jClient.__new__(Neo4jClient)
+        client.driver = _Driver()
+        client.ensure_database = MagicMock()
+        try:
+            client.add_nodes([_person()], "braina")
+            constraint_at = None
+            merge_at = None
+            for index, (query, _params, _db) in enumerate(client.driver.calls):
+                if constraint_at is None and "CREATE CONSTRAINT" in query:
+                    self.assertIn("FOR (n:`PERSON`) REQUIRE n.uuid IS UNIQUE", query)
+                    constraint_at = index
+                if merge_at is None and query.startswith("MERGE"):
+                    merge_at = index
+            self.assertIsNotNone(constraint_at)
+            self.assertIsNotNone(merge_at)
+            self.assertLess(constraint_at, merge_at)
+        finally:
+            reset_conflict_key_index_cache()
+            reset_validity_index_cache()
 
     def test_add_nodes_merges_ingest_task_ids(self):
         client = _client()
@@ -816,12 +840,20 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
             for query, _params, _db in client.driver.calls
             if "CREATE RANGE INDEX" in query
         ]
+        constraint_queries = [
+            query
+            for query, _params, _db in client.driver.calls
+            if "CREATE CONSTRAINT" in query
+        ]
         joined = "\n".join(index_queries)
+        joined_constraints = "\n".join(constraint_queries)
         self.assertIn("FOR (n:`ENTITY`) ON (n.name_key)", joined)
-        self.assertIn("FOR (n:`ENTITY`) ON (n.uuid)", joined)
+        self.assertNotIn("FOR (n:`ENTITY`) ON (n.uuid)", joined)
+        self.assertIn("FOR (n:`ENTITY`) REQUIRE n.uuid IS UNIQUE", joined_constraints)
         self.assertIn("FOR ()-[r:`HAS_WINDOW`]-() ON (r.pred_key)", joined)
         self.assertIn("FOR ()-[r:`HAS_WINDOW`]-() ON (r.uuid)", joined)
         self.assertTrue(all("IF NOT EXISTS" in query for query in index_queries))
+        self.assertTrue(all("IF NOT EXISTS" in query for query in constraint_queries))
         self.assertFalse(
             any("n['name_key'] IS NULL" in query for query, _p, _d in client.driver.calls)
         )
