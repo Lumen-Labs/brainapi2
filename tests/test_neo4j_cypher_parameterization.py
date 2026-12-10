@@ -129,6 +129,20 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
         self.assertNotIn("'alice-1'", query)
         self.assertNotIn("'Alice'", query)
 
+    def test_add_nodes_reports_created_from_on_create(self):
+        created_record = _DriverRecord({"created": True})
+        client = _client(records=[created_record])
+        added = client.add_nodes([_person()], "braina")
+        query, _params, _db = client.driver.calls[0]
+        self.assertIn("ON CREATE SET n._ingest_created = true", query)
+        self.assertIn("coalesce(created, false) AS created", query)
+        self.assertTrue(added[0].metadata["_created_this_write"])
+
+        matched_record = _DriverRecord({"created": False})
+        client = _client(records=[matched_record])
+        added = client.add_nodes([_person()], "braina")
+        self.assertFalse(added[0].metadata["_created_this_write"])
+
     def test_add_nodes_merges_ingest_task_ids(self):
         client = _client()
         node = _person()

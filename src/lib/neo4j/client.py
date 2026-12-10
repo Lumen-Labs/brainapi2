@@ -315,6 +315,24 @@ class _RawQueryResult:
         return self._keys
 
 
+def _created_flag_from_result(result) -> bool:
+    records = getattr(result, "records", None) or []
+    if not records:
+        return False
+    record = records[0]
+    getter = getattr(record, "get", None)
+    if callable(getter):
+        value = getter("created", False)
+    elif isinstance(record, dict):
+        value = record.get("created", False)
+    else:
+        try:
+            value = record["created"]
+        except Exception:
+            return False
+    return bool(value)
+
+
 class Neo4jClient(GraphClient):
     """
     Neo4j client with support for multiple databases.
@@ -1303,6 +1321,7 @@ class Neo4jClient(GraphClient):
                 continue
 
             merged_metadata = {**(metadata or {}), **(node.metadata or {})}
+            merged_metadata.pop("_created_this_write", None)
             all_properties = {
                 **(node.properties or {}),
                 **original_type_properties(node.labels),
@@ -1350,6 +1369,7 @@ class Neo4jClient(GraphClient):
                     )
                 elif (
                     cleaned_key == "uuid"
+                    or cleaned_key in {"_ingest_created", "_created_this_write"}
                     or is_reserved_verification_key(key)
                     or is_reserved_verification_key(cleaned_key)
                 ):
@@ -1357,6 +1377,8 @@ class Neo4jClient(GraphClient):
                 else:
                     regular_props[cleaned_key] = self._bind_property_value(value)
 
+            regular_props.pop("_ingest_created", None)
+            regular_props.pop("_created_this_write", None)
             params: dict[str, Any] = {"uuid": node.uuid, "props": regular_props}
             assignments = ["n += $props"]
             if description_value is not None:
@@ -1382,8 +1404,11 @@ class Neo4jClient(GraphClient):
             labels_expression = self._quoted_labels(node.labels)
             cypher_query = (
                 "MERGE (n:" + labels_expression + " {uuid: $uuid})\n"
+                "ON CREATE SET n._ingest_created = true\n"
                 "SET " + ", ".join(assignments) + "\n"
-                "RETURN n"
+                "WITH n, n._ingest_created AS created\n"
+                "REMOVE n._ingest_created\n"
+                "RETURN n, coalesce(created, false) AS created"
             )
             try:
                 result = self._run_query(
@@ -1399,6 +1424,12 @@ class Neo4jClient(GraphClient):
                 **(node.properties or {}),
                 **original_type_properties(node.labels),
             }
+            returned_metadata = {
+                k: v
+                for k, v in {**(node.metadata or {}), **(metadata or {})}.items()
+                if k != "_created_this_write"
+            }
+            returned_metadata["_created_this_write"] = _created_flag_from_result(result)
             added_nodes.append(
                 Node(
                     uuid=node.uuid,
@@ -1406,7 +1437,7 @@ class Neo4jClient(GraphClient):
                     name=node.name,
                     description=node.description,
                     properties=stored_properties,
-                    metadata={**(node.metadata or {}), **(metadata or {})},
+                    metadata=returned_metadata,
                 )
             )
 

@@ -1,6 +1,7 @@
 import json
 import os
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
@@ -62,7 +63,13 @@ class RelVectors:
         return None
 
     def get_by_ids(self, ids, store="relationships", brain_id="default"):
-        return []
+        found = []
+        bucket = self.by_store.get(store, set())
+        for vid in ids:
+            key = str(vid)
+            if key in self.ids or key in bucket:
+                found.append(SimpleNamespace(id=key, embeddings=[0.1], metadata={}))
+        return found
 
     def search_vectors(self, *args, **kwargs):
         return []
@@ -85,10 +92,18 @@ class RelGraph:
         return uuid in self.nodes
 
     def add_nodes(self, nodes, brain_id="default", identification_params=None, metadata=None):
+        added = []
         for node in nodes:
+            existed = node.uuid in self.nodes
+            created = not existed
             self.nodes[node.uuid] = node
-            self.created_by_add_nodes.add(node.uuid)
-        return list(nodes)
+            if created:
+                self.created_by_add_nodes.add(node.uuid)
+            meta = dict(getattr(node, "metadata", None) or {})
+            meta["_created_this_write"] = created
+            node.metadata = meta
+            added.append(node)
+        return added
 
     def add_relationship(self, subject, predicate, to_object, brain_id="default"):
         uuid = predicate.uuid
@@ -196,6 +211,22 @@ def _run_persist(args, task_id="persist-1"):
     return ingestion_mod.process_architect_relationships.run.__func__(bound, args)
 
 
+def _embed_rel(rel):
+    return SimpleNamespace(
+        id=f"rel:{rel.uuid}",
+        embeddings=[0.1, 0.2, 0.3],
+        metadata={"uuid": rel.uuid},
+    )
+
+
+def _embed_node(node):
+    return SimpleNamespace(
+        id=f"node:{node.uuid}",
+        embeddings=[0.1, 0.2, 0.3],
+        metadata={"uuid": node.uuid},
+    )
+
+
 def _write_rel_vector(vectors, rel, brain_id):
     vid = f"rel:{rel.uuid}"
     vectors.add_vectors([SimpleNamespace(id=vid)], store="relationships", brain_id=brain_id)
@@ -210,14 +241,11 @@ def _patch_persist(monkeypatch, graph, rel_vectors=None, vectors=None, node_vect
     if vectors is None:
         vectors = RelVectors()
 
-    def default_rel_vectors(self, rel, brain_id):
-        return _write_rel_vector(vectors, rel, brain_id)
+    def default_rel_vectors(self, rel):
+        return _embed_rel(rel)
 
-    def default_node_vectors(self, node, brain_id):
-        vid = f"node:{node.uuid}"
-        vectors.add_vectors([SimpleNamespace(id=vid)], store="nodes", brain_id=brain_id)
-        node.properties = {**(node.properties or {}), "v_id": vid}
-        return node.uuid
+    def default_node_vectors(self, node):
+        return _embed_node(node)
 
     def fake_get(key, brain_id="default"):
         return store.get((key, brain_id))
@@ -229,12 +257,12 @@ def _patch_persist(monkeypatch, graph, rel_vectors=None, vectors=None, node_vect
     monkeypatch.setattr(ingestion_mod, "graph_adapter", graph)
     monkeypatch.setattr(
         ingestion_mod.IngestionManager,
-        "process_rel_vectors",
+        "embed_rel_vector",
         rel_vectors or default_rel_vectors,
     )
     monkeypatch.setattr(
         ingestion_mod.IngestionManager,
-        "process_node_vectors",
+        "embed_node_vector",
         node_vectors or default_node_vectors,
     )
     monkeypatch.setattr(ingestion_mod, "_assign_relationship_interval", lambda *a, **k: None)
@@ -262,29 +290,32 @@ def test_embedding_timeout_retries_item_instead_of_failing_unit(monkeypatch):
     graph = RelGraph()
     vectors = RelVectors()
     attempts = {"rel-2": 0}
-    released = threading.Event()
+    hang = threading.Event()
 
-    def hang_first_then_ok(self, rel, brain_id):
+    def hang_forever_first(self, rel):
         if rel.uuid == "rel-2":
             attempts["rel-2"] += 1
             if attempts["rel-2"] == 1:
-                released.wait(timeout=5)
-                raise RuntimeError("abandoned first embedding attempt")
-            released.set()
-        return _write_rel_vector(vectors, rel, brain_id)
+                hang.wait()
+        return _embed_rel(rel)
 
-    _patch_persist(monkeypatch, graph, hang_first_then_ok, vectors=vectors)
+    _patch_persist(monkeypatch, graph, hang_forever_first, vectors=vectors)
     monkeypatch.delenv("STAGED_INGESTION_ENABLED", raising=False)
     monkeypatch.setattr(ingestion_mod, "RELATIONSHIP_EMBEDDING_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(ingestion_mod, "RELATIONSHIP_EMBEDDING_TIMEOUT_RETRIES", 1)
 
-    result = _run_persist(_persist_args())
-
-    assert result == "persist-1"
-    assert set(graph.edges) == {"rel-1", "rel-2"}
-    assert attempts["rel-2"] == 2
-    assert "rel:rel-1" in vectors.by_store["relationships"]
-    assert "rel:rel-2" in vectors.by_store["relationships"]
+    try:
+        started = time.monotonic()
+        result = _run_persist(_persist_args())
+        elapsed = time.monotonic() - started
+        assert result == "persist-1"
+        assert elapsed < 2.0
+        assert set(graph.edges) == {"rel-1", "rel-2"}
+        assert attempts["rel-2"] == 2
+        assert "rel:rel-1" in vectors.by_store["relationships"]
+        assert "rel:rel-2" in vectors.by_store["relationships"]
+    finally:
+        hang.set()
 
 
 def test_item_error_midway_rolls_back_and_retry_is_idempotent(monkeypatch):
@@ -292,11 +323,11 @@ def test_item_error_midway_rolls_back_and_retry_is_idempotent(monkeypatch):
     vectors = RelVectors()
     fail_once = {"done": False}
 
-    def fail_second(self, rel, brain_id):
+    def fail_second(self, rel):
         if rel.uuid == "rel-2" and not fail_once["done"]:
             fail_once["done"] = True
             raise RuntimeError("injected persist failure")
-        return _write_rel_vector(vectors, rel, brain_id)
+        return _embed_rel(rel)
 
     store, vectors = _patch_persist(monkeypatch, graph, fail_second, vectors=vectors)
     monkeypatch.delenv("STAGED_INGESTION_ENABLED", raising=False)
@@ -321,17 +352,10 @@ def test_item_error_midway_rolls_back_and_retry_is_idempotent(monkeypatch):
 
 def test_vector_written_before_item_failure_is_rolled_back(monkeypatch):
     graph = RelGraph()
+    graph.fail_relationship = "rel-2"
     vectors = RelVectors()
 
-    def write_then_fail_second(self, rel, brain_id):
-        result = _write_rel_vector(vectors, rel, brain_id)
-        if rel.uuid == "rel-2":
-            raise RuntimeError("injected persist failure")
-        return result
-
-    store, vectors = _patch_persist(
-        monkeypatch, graph, write_then_fail_second, vectors=vectors
-    )
+    store, vectors = _patch_persist(monkeypatch, graph, vectors=vectors)
     monkeypatch.delenv("STAGED_INGESTION_ENABLED", raising=False)
 
     with pytest.raises(RuntimeError, match="relationship persistence failures"):
@@ -379,34 +403,34 @@ def test_node_embedding_timeout_skips_node_and_still_writes_edge(monkeypatch):
     graph = RelGraph(track_existence=True)
     vectors = RelVectors()
     attempts = {"alice": 0}
-    released = threading.Event()
+    hang = threading.Event()
 
-    def hang_alice_then_fail(self, node, brain_id):
+    def hang_alice_then_fail(self, node):
         if node.uuid == "alice":
             attempts["alice"] += 1
             if attempts["alice"] == 1:
-                released.wait(timeout=5)
-                raise RuntimeError("abandoned first node embedding")
-            released.set()
+                hang.wait()
             raise RuntimeError("node embedding still unavailable")
-        vid = f"node:{node.uuid}"
-        vectors.add_vectors([SimpleNamespace(id=vid)], store="nodes", brain_id=brain_id)
-        node.properties = {**(node.properties or {}), "v_id": vid}
-        return node.uuid
+        return _embed_node(node)
 
     _patch_persist(monkeypatch, graph, vectors=vectors, node_vectors=hang_alice_then_fail)
     monkeypatch.delenv("STAGED_INGESTION_ENABLED", raising=False)
     monkeypatch.setattr(ingestion_mod, "RELATIONSHIP_EMBEDDING_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(ingestion_mod, "RELATIONSHIP_EMBEDDING_TIMEOUT_RETRIES", 1)
 
-    result = _run_persist(_persist_args())
-
-    assert result == "persist-1"
-    assert set(graph.edges) == {"rel-1", "rel-2"}
-    assert attempts["alice"] == 2
-    assert "alice" not in graph.created_by_add_nodes
-    assert "bob" in graph.created_by_add_nodes
-    assert "acme" in graph.created_by_add_nodes
+    try:
+        started = time.monotonic()
+        result = _run_persist(_persist_args())
+        elapsed = time.monotonic() - started
+        assert result == "persist-1"
+        assert elapsed < 2.0
+        assert set(graph.edges) == {"rel-1", "rel-2"}
+        assert attempts["alice"] == 2
+        assert "alice" not in graph.created_by_add_nodes
+        assert "bob" in graph.created_by_add_nodes
+        assert "acme" in graph.created_by_add_nodes
+    finally:
+        hang.set()
 
 
 def test_staged_unit_retry_drops_orphans_and_does_not_duplicate(monkeypatch):
@@ -432,11 +456,11 @@ def test_staged_unit_retry_drops_orphans_and_does_not_duplicate(monkeypatch):
     adapter.add_client(live)
     fail_once = {"done": False}
 
-    def fail_second(self, rel, brain_id):
+    def fail_second(self, rel):
         if rel.uuid == "rel-2" and not fail_once["done"]:
             fail_once["done"] = True
             raise RuntimeError("injected persist failure")
-        return _write_rel_vector(vectors, rel, brain_id)
+        return _embed_rel(rel)
 
     vectors = RelVectors()
     status_store, _vectors = _patch_persist(
@@ -491,4 +515,84 @@ def test_staged_unit_retry_drops_orphans_and_does_not_duplicate(monkeypatch):
     assert len(uuids) == len(set(uuids))
     payload = json.loads(status_store[("task:ingest-1", "brain")])
     assert payload.get("errors")
+    assert any("injected persist failure" in item.get("message", "") for item in payload["errors"])
+
+
+def test_rollback_does_not_delete_preexisting_rel_vector(monkeypatch):
+    graph = RelGraph()
+    graph.fail_relationship = "rel-2"
+    vectors = RelVectors()
+    vectors.add_vectors(
+        [SimpleNamespace(id="rel:rel-1")], store="relationships", brain_id="brain"
+    )
+
+    store, vectors = _patch_persist(monkeypatch, graph, vectors=vectors)
+    monkeypatch.delenv("STAGED_INGESTION_ENABLED", raising=False)
+
+    with pytest.raises(RuntimeError, match="relationship persistence failures"):
+        _run_persist(_persist_args())
+
+    assert "rel:rel-1" in vectors.ids
+    assert ("rel:rel-1", "relationships") not in vectors.removed
+    assert "rel:rel-2" not in vectors.ids
+    assert ("rel:rel-2", "relationships") in vectors.removed
+    payload = json.loads(store[("task:ingest-1", "brain")])
+    assert any("injected persist failure" in item.get("message", "") for item in payload["errors"])
+
+
+def test_abandoned_embedding_cannot_write_after_timeout(monkeypatch):
+    from src.workers.tasks import ingestion as ingestion_mod
+
+    graph = RelGraph()
+    vectors = RelVectors()
+    hang = threading.Event()
+
+    def hang_forever(self, rel):
+        if rel.uuid == "rel-2":
+            hang.wait()
+        return _embed_rel(rel)
+
+    _patch_persist(monkeypatch, graph, hang_forever, vectors=vectors)
+    monkeypatch.delenv("STAGED_INGESTION_ENABLED", raising=False)
+    monkeypatch.setattr(ingestion_mod, "RELATIONSHIP_EMBEDDING_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(ingestion_mod, "RELATIONSHIP_EMBEDDING_TIMEOUT_RETRIES", 0)
+
+    try:
+        started = time.monotonic()
+        with pytest.raises(RuntimeError, match="relationship persistence failures"):
+            _run_persist(_persist_args())
+        elapsed = time.monotonic() - started
+        assert elapsed < 2.0
+        assert "rel:rel-2" not in vectors.ids
+        assert graph.edges == {}
+    finally:
+        hang.set()
+        time.sleep(0.05)
+        assert "rel:rel-2" not in vectors.ids
+
+
+def test_concurrent_node_create_is_not_rolled_back(monkeypatch):
+    graph = RelGraph(track_existence=True)
+    graph.fail_relationship = "rel-2"
+    orig_add = graph.add_nodes
+
+    def add_nodes_race(nodes, brain_id="default", identification_params=None, metadata=None):
+        if "alice" not in graph.nodes:
+            graph.nodes["alice"] = SimpleNamespace(
+                uuid="alice", name="Alice", labels=["PERSON"]
+            )
+        return orig_add(nodes, brain_id, identification_params, metadata)
+
+    graph.add_nodes = add_nodes_race
+    vectors = RelVectors()
+    store, vectors = _patch_persist(monkeypatch, graph, vectors=vectors)
+    monkeypatch.delenv("STAGED_INGESTION_ENABLED", raising=False)
+
+    with pytest.raises(RuntimeError, match="relationship persistence failures"):
+        _run_persist(_persist_args())
+
+    assert "alice" in graph.nodes
+    assert "alice" not in graph.removed_nodes
+    assert "bob" in graph.removed_nodes
+    payload = json.loads(store[("task:ingest-1", "brain")])
     assert any("injected persist failure" in item.get("message", "") for item in payload["errors"])

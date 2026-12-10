@@ -152,6 +152,7 @@ class NetworkXGraphClient(GraphClient):
 
             identification_dict: dict[str, Any] = {"uuid": node.uuid, "name": node.name}
             merged_metadata = {**(metadata or {}), **(node.metadata or {})}
+            merged_metadata.pop("_created_this_write", None)
             all_properties: dict[str, Any] = without_reserved_verification_keys(
                 {
                     **(node.properties or {}),
@@ -179,12 +180,22 @@ class NetworkXGraphClient(GraphClient):
                 if getattr(node, attr, None) is not None:
                     all_properties[attr] = getattr(node, attr)
             all_properties["uuid"] = node.uuid
-            self._store.merge_node(
+            merged = self._store.merge_node(
                 brain_id,
                 cleaned_labels,
                 identification_dict,
                 all_properties,
             )
+            if isinstance(merged, tuple):
+                created = bool(merged[1])
+            else:
+                created = False
+            returned_metadata = {
+                k: v
+                for k, v in {**(node.metadata or {}), **(metadata or {})}.items()
+                if k != "_created_this_write"
+            }
+            returned_metadata["_created_this_write"] = created
             added_nodes.append(
                 Node(
                     uuid=node.uuid,
@@ -195,7 +206,7 @@ class NetworkXGraphClient(GraphClient):
                         **(node.properties or {}),
                         **original_type_properties(node.labels),
                     },
-                    metadata={**(node.metadata or {}), **(metadata or {})},
+                    metadata=returned_metadata,
                 )
             )
         if not added_nodes and last_invalid is not None:

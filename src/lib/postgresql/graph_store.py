@@ -583,7 +583,7 @@ class PostgreSQLGraphStore:
                 edge_data,
             )
 
-    def _persist_node(self, brain_id: str, uuid: str, data: dict) -> None:
+    def _persist_node(self, brain_id: str, uuid: str, data: dict) -> bool:
         payload = dict(data)
         payload.pop("uuid", None)
         with self._connection(brain_id) as conn:
@@ -593,10 +593,17 @@ class PostgreSQLGraphStore:
                     INSERT INTO kg_nodes (uuid, data)
                     VALUES (%s, %s::jsonb)
                     ON CONFLICT (uuid) DO UPDATE SET data = EXCLUDED.data
+                    RETURNING (xmax = 0) AS created
                     """,
                     (uuid, json.dumps(payload, default=str)),
                 )
+                row = cur.fetchone()
             conn.commit()
+        if row is None:
+            return False
+        if isinstance(row, dict):
+            return bool(row.get("created"))
+        return bool(row[0])
 
     def _persist_relationship(
         self,
@@ -716,14 +723,14 @@ class PostgreSQLGraphStore:
         labels: list[str],
         identification: dict[str, Any],
         properties: dict[str, Any],
-    ) -> str:
+    ) -> tuple[str, bool]:
         with self._brains_lock:
             brain = self._ensure_brain_in_memory_locked(brain_id)
             merged_props = {**identification, **properties}
             node_uuid = brain.upsert_node(labels, identification, merged_props)
             payload = dict(brain.node_data(node_uuid))
-        self._persist_node(brain_id, node_uuid, payload)
-        return node_uuid
+        created = self._persist_node(brain_id, node_uuid, payload)
+        return node_uuid, created
 
     def _ensure_relationship_endpoint(
         self,
