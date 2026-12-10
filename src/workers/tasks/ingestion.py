@@ -15,13 +15,13 @@ import os
 import tempfile
 import time
 import tomllib
+from collections import deque
 from contextvars import copy_context
-from concurrent.futures import (
-    ThreadPoolExecutor,
-)
+from concurrent.futures import Future
 from concurrent.futures import (
     TimeoutError as FutureTimeoutError,
 )
+import threading
 from pathlib import Path
 from typing import List, Optional, Tuple, TypedDict
 from uuid import uuid4
@@ -1490,17 +1490,57 @@ def finalize_ingestion_task(
 
 RELATIONSHIP_EMBEDDING_TIMEOUT_SECONDS = 180
 RELATIONSHIP_EMBEDDING_TIMEOUT_RETRIES = 1
+EMBEDDING_MAX_WORKERS = 10
+_embedding_slots = None
+_embedding_slots_lock = threading.Lock()
+
+
+def _embedding_limiter():
+    global _embedding_slots
+    with _embedding_slots_lock:
+        if _embedding_slots is None:
+            _embedding_slots = threading.BoundedSemaphore(EMBEDDING_MAX_WORKERS)
+        return _embedding_slots
+
+
+class _EmbeddingSlot:
+    def __init__(self):
+        self._released = False
+        self._lock = threading.Lock()
+        _embedding_limiter().acquire()
+
+    def release(self):
+        with self._lock:
+            if not self._released:
+                self._released = True
+                _embedding_limiter().release()
 
 
 def _start_embedding(fn, *args):
-    executor = ThreadPoolExecutor(max_workers=1)
-    future = executor.submit(copy_context().run, fn, *args)
-    return executor, future
+    slot = _EmbeddingSlot()
+    future = Future()
+    ctx = copy_context()
+
+    def run():
+        try:
+            future.set_result(ctx.run(fn, *args))
+        except BaseException as exc:
+            try:
+                future.set_exception(exc)
+            except Exception:
+                pass
+        finally:
+            slot.release()
+
+    thread = threading.Thread(target=run, daemon=True, name="ingest-embed")
+    thread.start()
+    return thread, future, slot
 
 
 def _await_started_embedding(
-    executor,
+    thread,
     future,
+    slot,
     resubmit=None,
     timeout_seconds=None,
     retries=None,
@@ -1512,42 +1552,76 @@ def _await_started_embedding(
     )
     retries = RELATIONSHIP_EMBEDDING_TIMEOUT_RETRIES if retries is None else retries
     attempts = 1 + max(0, int(retries))
-    current_executor, current_future = executor, future
+    current_future, current_slot = future, slot
     last_timeout = None
     for attempt in range(attempts):
         try:
-            result = current_future.result(timeout=timeout_seconds)
+            return current_future.result(timeout=timeout_seconds)
         except FutureTimeoutError as exc:
             last_timeout = exc
-            current_executor.shutdown(wait=False, cancel_futures=True)
+            current_slot.release()
             if resubmit is None or attempt + 1 >= attempts:
                 break
-            current_executor, current_future = resubmit()
-            continue
+            _thread, current_future, current_slot = resubmit()
+            del _thread
         except Exception:
-            current_executor.shutdown(wait=True, cancel_futures=False)
+            current_slot.release()
             raise
-        current_executor.shutdown(wait=True)
-        return result
     raise last_timeout
 
 
+def _vector_lookup_keys(vector_id):
+    keys = {str(vector_id)}
+    try:
+        from src.lib.postgresql.vectors import string_to_int64
+
+        keys.add(str(string_to_int64(str(vector_id))))
+    except Exception:
+        pass
+    try:
+        keys.add(str(int(vector_id)))
+    except (TypeError, ValueError):
+        pass
+    return keys
+
+
 def _vector_already_stored(ids, store, brain_id):
-    wanted = [str(item) for item in ids if item is not None]
+    wanted = [item for item in ids if item is not None]
     if not wanted:
         return set()
+    lookup_ids = []
+    seen = set()
+    for item in wanted:
+        for key in _vector_lookup_keys(item):
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                lookup_ids.append(int(key))
+            except (TypeError, ValueError):
+                lookup_ids.append(key)
     try:
         existing = vector_store_adapter.get_by_ids(
-            wanted, store=store, brain_id=brain_id
+            lookup_ids, store=store, brain_id=brain_id
         ) or []
-    except Exception:
-        return set()
+    except Exception as exc:
+        print(
+            f"[!] Vector lookup failed for {wanted} in store {store}; "
+            f"not tracking for rollback: {exc}"
+        )
+        return None
     found = set()
     for vector in existing:
         vid = getattr(vector, "id", None)
         if vid is not None:
-            found.add(str(vid))
+            found.update(_vector_lookup_keys(vid))
     return found
+
+
+def _vector_was_preexisting(stable_id, found):
+    if not found:
+        return False
+    return bool(_vector_lookup_keys(stable_id) & found)
 
 
 def _node_created_this_write(node) -> bool:
@@ -1721,7 +1795,7 @@ def process_architect_relationships(self, args: dict):
         rel_vector_ids: List = []
         created_node_uuids: List = []
         node_vector_ids: List = []
-        rel_embedding_jobs: List[Tuple] = []
+        queued_rels = deque()
         for relationship in relationships:
             if not isinstance(relationship, ArchitectAgentRelationship):
                 print(
@@ -1739,18 +1813,28 @@ def process_architect_relationships(self, args: dict):
                     f"[!] Skipping self-relationship {relationship.name} on {relationship.tail.name}"
                 )
                 continue
-            executor, future = _start_embedding(
-                ingestion_manager.embed_rel_vector,
-                relationship,
-            )
-            rel_embedding_jobs.append((executor, future, relationship))
+            queued_rels.append(relationship)
 
-        for executor, future, relationship in rel_embedding_jobs:
+        in_flight = deque()
+
+        def _fill_rel_jobs():
+            while queued_rels and len(in_flight) < EMBEDDING_MAX_WORKERS:
+                rel = queued_rels.popleft()
+                thread, future, slot = _start_embedding(
+                    ingestion_manager.embed_rel_vector,
+                    rel,
+                )
+                in_flight.append((thread, future, slot, rel))
+
+        _fill_rel_jobs()
+        while in_flight:
+            thread, future, slot, relationship = in_flight.popleft()
             print(f"> Processing relationship {relationship.name}")
             try:
                 vector = _await_started_embedding(
-                    executor,
+                    thread,
                     future,
+                    slot,
                     resubmit=lambda rel=relationship: _start_embedding(
                         ingestion_manager.embed_rel_vector,
                         rel,
@@ -1766,8 +1850,10 @@ def process_architect_relationships(self, args: dict):
                     v_rel_id = ingestion_manager.persist_vector(
                         vector, "relationships", brain_id, owner=relationship
                     )
-                    newly_written_rel = str(stable_id) not in preexisting
-                    if newly_written_rel:
+                    if preexisting is not None and not _vector_was_preexisting(
+                        stable_id, preexisting
+                    ):
+                        newly_written_rel = True
                         rel_vector_ids.append(v_rel_id)
                 elif (relationship.properties or {}).get("v_id") is not None:
                     v_rel_id = relationship.properties["v_id"]
@@ -1832,38 +1918,27 @@ def process_architect_relationships(self, args: dict):
                                     rel_vector_ids.remove(v_rel_id)
                             continue
 
-                node_embedding_jobs = []
+                nodes_to_embed = []
                 print(f"> Subject exists: {subject_exists}")
                 print(f"> Object exists: {object_exists}")
                 if not subject_exists:
-                    node_embedding_jobs.append(
-                        (
-                            *_start_embedding(
-                                ingestion_manager.embed_node_vector,
-                                relationship.tail,
-                            ),
-                            relationship.tail,
-                        )
-                    )
+                    nodes_to_embed.append(relationship.tail)
                 if not object_exists:
-                    node_embedding_jobs.append(
-                        (
-                            *_start_embedding(
-                                ingestion_manager.embed_node_vector,
-                                relationship.tip,
-                            ),
-                            relationship.tip,
-                        )
-                    )
+                    nodes_to_embed.append(relationship.tip)
 
                 graph_nodes = []
 
-                for node_executor, node_future, node_data in node_embedding_jobs:
+                for node_data in nodes_to_embed:
                     print(f"> Processing node {node_data.name}")
                     try:
+                        node_thread, node_future, node_slot = _start_embedding(
+                            ingestion_manager.embed_node_vector,
+                            node_data,
+                        )
                         node_vector = _await_started_embedding(
-                            node_executor,
+                            node_thread,
                             node_future,
+                            node_slot,
                             resubmit=lambda node=node_data: _start_embedding(
                                 ingestion_manager.embed_node_vector,
                                 node,
@@ -1880,7 +1955,9 @@ def process_architect_relationships(self, args: dict):
                             node_vid = ingestion_manager.persist_vector(
                                 node_vector, "nodes", brain_id, owner=node_data
                             )
-                            if str(node_stable_id) not in node_preexisting:
+                            if node_preexisting is not None and not _vector_was_preexisting(
+                                node_stable_id, node_preexisting
+                            ):
                                 node_vector_ids.append(node_vid)
                         props = {
                             k: v
@@ -2061,6 +2138,7 @@ def process_architect_relationships(self, args: dict):
                 item_errors.append(
                     {"relationship": rel_name, "message": str(e)}
                 )
+            _fill_rel_jobs()
 
         if item_errors:
             status = (

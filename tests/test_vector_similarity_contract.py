@@ -193,6 +193,46 @@ class VectorSimilarityContractTests(unittest.TestCase):
         self.assertFalse(should_dedup_relationship(far))
         self.assertIsNone(nearest_existing_vector([self_hit], "v-self"))
 
+    def test_milvus_add_vectors_uses_stable_int_id_and_upsert(self):
+        from src.constants.embeddings import Vector
+        from src.lib.milvus.client import MilvusClient, string_to_int64
+
+        client = MilvusClient.__new__(MilvusClient)
+        milvus = MagicMock()
+        client._get_client = MagicMock(return_value=milvus)
+        client._ensure_store = MagicMock()
+        vector = Vector(id="rel:stable-1", embeddings=[0.1, 0.2], metadata={"uuid": "stable-1"})
+
+        ids = client.add_vectors([vector], "relationships", "brain-a")
+
+        expected = string_to_int64("rel:stable-1")
+        self.assertEqual(ids, [expected])
+        milvus.insert.assert_not_called()
+        milvus.upsert.assert_called_once()
+        payload = milvus.upsert.call_args.args[1]
+        self.assertEqual(payload[0]["id"], expected)
+        self.assertEqual(payload[0]["uuid"], "rel:stable-1")
+
+    def test_milvus_get_by_ids_queries_derived_int_key(self):
+        from src.lib.milvus.client import MilvusClient, string_to_int64
+
+        client = MilvusClient.__new__(MilvusClient)
+        milvus = MagicMock()
+        milvus.query.return_value = [
+            {"id": string_to_int64("rel:stable-1"), "uuid": "rel:stable-1", "embeddings": [0.1]}
+        ]
+        client._get_client = MagicMock(return_value=milvus)
+        client._ensure_store = MagicMock()
+
+        found = client.get_by_ids(["rel:stable-1"], "relationships", "brain-a")
+
+        milvus.query.assert_called_once()
+        self.assertEqual(
+            milvus.query.call_args.kwargs["ids"],
+            [string_to_int64("rel:stable-1")],
+        )
+        self.assertEqual(found[0].id, "rel:stable-1")
+
 
 if __name__ == "__main__":
     unittest.main()

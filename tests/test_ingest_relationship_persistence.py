@@ -190,6 +190,17 @@ def _relationship(uuid, name, tail_id, tip_id, chunk="chunk-1"):
     }
 
 
+@pytest.fixture(autouse=True)
+def _reset_embedding_slots():
+    from src.workers.tasks import ingestion as ingestion_mod
+
+    with ingestion_mod._embedding_slots_lock:
+        ingestion_mod._embedding_slots = threading.BoundedSemaphore(
+            ingestion_mod.EMBEDDING_MAX_WORKERS
+        )
+    yield
+
+
 def _persist_args(chunk="chunk-1"):
     return {
         "brain_id": "brain",
@@ -569,6 +580,113 @@ def test_abandoned_embedding_cannot_write_after_timeout(monkeypatch):
         hang.set()
         time.sleep(0.05)
         assert "rel:rel-2" not in vectors.ids
+
+
+def test_relationship_embeddings_cap_concurrency_at_ten(monkeypatch):
+    from src.workers.tasks import ingestion as ingestion_mod
+
+    graph = RelGraph()
+    vectors = RelVectors()
+    current = {"n": 0}
+    peak = {"n": 0}
+    lock = threading.Lock()
+    reached_cap = threading.Event()
+
+    def slow_embed(self, rel):
+        with lock:
+            current["n"] += 1
+            peak["n"] = max(peak["n"], current["n"])
+            if current["n"] >= ingestion_mod.EMBEDDING_MAX_WORKERS:
+                reached_cap.set()
+        reached_cap.wait(timeout=2)
+        time.sleep(0.05)
+        with lock:
+            current["n"] -= 1
+        return _embed_rel(rel)
+
+    with ingestion_mod._embedding_slots_lock:
+        ingestion_mod._embedding_slots = threading.BoundedSemaphore(
+            ingestion_mod.EMBEDDING_MAX_WORKERS
+        )
+    _patch_persist(monkeypatch, graph, slow_embed, vectors=vectors)
+    monkeypatch.delenv("STAGED_INGESTION_ENABLED", raising=False)
+
+    args = _persist_args()
+    args["relationships"] = [
+        _relationship(f"rel-{i}", "WORKS_AT", f"person-{i}", f"org-{i}")
+        for i in range(15)
+    ]
+    result = _run_persist(args)
+
+    assert result == "persist-1"
+    assert peak["n"] == ingestion_mod.EMBEDDING_MAX_WORKERS
+    assert peak["n"] <= 10
+    assert len(graph.edges) == 15
+    thread, future, slot = ingestion_mod._start_embedding(lambda: None)
+    try:
+        assert thread.daemon
+        future.result(timeout=1)
+    finally:
+        slot.release()
+
+
+def test_abandoned_embedding_threads_are_daemon(monkeypatch):
+    from src.workers.tasks import ingestion as ingestion_mod
+
+    graph = RelGraph()
+    vectors = RelVectors()
+    hang = threading.Event()
+
+    def hang_forever(self, rel):
+        if rel.uuid == "rel-2":
+            hang.wait()
+        return _embed_rel(rel)
+
+    with ingestion_mod._embedding_slots_lock:
+        ingestion_mod._embedding_slots = threading.BoundedSemaphore(
+            ingestion_mod.EMBEDDING_MAX_WORKERS
+        )
+    _patch_persist(monkeypatch, graph, hang_forever, vectors=vectors)
+    monkeypatch.delenv("STAGED_INGESTION_ENABLED", raising=False)
+    monkeypatch.setattr(ingestion_mod, "RELATIONSHIP_EMBEDDING_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(ingestion_mod, "RELATIONSHIP_EMBEDDING_TIMEOUT_RETRIES", 0)
+
+    try:
+        with pytest.raises(RuntimeError, match="relationship persistence failures"):
+            _run_persist(_persist_args())
+        live = [
+            thread
+            for thread in threading.enumerate()
+            if thread.name == "ingest-embed" and thread.is_alive()
+        ]
+        assert live
+        assert all(thread.daemon for thread in live)
+    finally:
+        hang.set()
+
+
+def test_vector_lookup_error_is_not_tracked_for_rollback(monkeypatch, capsys):
+    graph = RelGraph()
+    graph.fail_relationship = "rel-2"
+    vectors = RelVectors()
+
+    def boom(ids, store="relationships", brain_id="default"):
+        raise RuntimeError("vector store unavailable")
+
+    vectors.get_by_ids = boom
+    store, vectors = _patch_persist(monkeypatch, graph, vectors=vectors)
+    monkeypatch.delenv("STAGED_INGESTION_ENABLED", raising=False)
+
+    with pytest.raises(RuntimeError, match="relationship persistence failures"):
+        _run_persist(_persist_args())
+
+    assert "rel:rel-1" in vectors.ids
+    assert ("rel:rel-1", "relationships") not in vectors.removed
+    captured = capsys.readouterr().out
+    assert "not tracking for rollback" in captured
+    payload = json.loads(store[("task:ingest-1", "brain")])
+    assert payload["errors"]
+    assert any("vector store unavailable" in item.get("message", "") for item in payload["errors"])
 
 
 def test_concurrent_node_create_is_not_rolled_back(monkeypatch):

@@ -80,6 +80,17 @@ def string_to_int64(s: str) -> int:
     return int.from_bytes(sha256[:8], byteorder="big") % (2**63)
 
 
+def _to_int_id(value) -> int:
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            return string_to_int64(value)
+    return string_to_int64(str(value))
+
+
 class MilvusClient(VectorStoreClient):
     """
     Milvus client.
@@ -266,17 +277,14 @@ class MilvusClient(VectorStoreClient):
         self._ensure_store(store, brain_id)
         vs = [
             {
-                "id": hash(vector.id) % (2**63),
+                **(vector.metadata or {}),
+                "id": string_to_int64(str(vector.id)),
                 "embeddings": vector.embeddings,
                 "uuid": vector.id,
-                **(vector.metadata or {}),
             }
             for vector in vectors
         ]
-        client.insert(
-            store,
-            vs,
-        )
+        client.upsert(store, vs)
         return [v["id"] for v in vs]
 
     def upsert_staged_vectors(self, vectors: list[Vector], store: str, brain_id: str):
@@ -338,9 +346,10 @@ class MilvusClient(VectorStoreClient):
             return []
         client = self._get_client(brain_id)
         self._ensure_store(store, brain_id)
+        int_ids = [_to_int_id(item) for item in ids]
         collection = client.query(
             collection_name=store,
-            ids=ids,
+            ids=int_ids,
             output_fields=["embeddings", "$meta"],
         )
         return [
@@ -462,10 +471,7 @@ class MilvusClient(VectorStoreClient):
             return
         client = self._get_client(brain_id)
         self._ensure_store(store, brain_id)
-        int_ids = [
-            item if isinstance(item, int) else string_to_int64(str(item))
-            for item in ids
-        ]
+        int_ids = [_to_int_id(item) for item in ids]
         try:
             client.delete(store, ids=int_ids)
         except Exception as e:
