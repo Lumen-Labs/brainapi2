@@ -1708,16 +1708,32 @@ def _rollback_persisted_relationships(
             )
         except Exception as exc:
             print(f"[!] Failed to roll back relationship vectors: {exc}")
+    removed_node_uuids: set[str] = set()
     if node_ids:
         try:
-            graph_adapter.remove_nodes(node_ids, brain_id=brain_id)
+            remover = getattr(graph_adapter, "remove_orphan_nodes", None)
+            if not callable(remover):
+                remover = graph_adapter.remove_nodes
+            removed = remover(node_ids, brain_id=brain_id) or []
+            for node in removed:
+                uuid = getattr(node, "uuid", None)
+                if uuid:
+                    removed_node_uuids.add(uuid)
         except Exception as exc:
             print(f"[!] Failed to roll back newly created nodes: {exc}")
     if node_vids:
+        kept = set(node_ids) - removed_node_uuids
+        if kept:
+            node_vids = [
+                vid
+                for vid in node_vids
+                if not any(vid == f"node:{uuid}" for uuid in kept)
+            ]
         try:
-            vector_store_adapter.remove_vectors(
-                node_vids, store="nodes", brain_id=brain_id
-            )
+            if node_vids:
+                vector_store_adapter.remove_vectors(
+                    node_vids, store="nodes", brain_id=brain_id
+                )
         except Exception as exc:
             print(f"[!] Failed to roll back node vectors: {exc}")
 

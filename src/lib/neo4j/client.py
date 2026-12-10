@@ -3329,6 +3329,30 @@ class Neo4jClient(GraphClient):
             for record in result.records
         ]
 
+    def remove_orphan_nodes(self, uuids: list[str], brain_id: str) -> list[Node]:
+        cypher_query = (
+            "MATCH (n) WHERE n['uuid'] IN $uuids AND NOT (n)--()\n"
+            "WITH n, {\n"
+            "uuid: n['uuid'],\n"
+            "name: n['name'],\n"
+            "labels: labels(n),\n"
+            "description: n['description'],\n"
+            "properties: properties(n),\n"
+            "polarity: n['polarity'],\n"
+            "metadata: n['metadata'],\n"
+            "happened_at: n['happened_at'],\n"
+            "last_updated: n['last_updated'],\n"
+            "observations: n['observations']\n"
+            "} AS node\n"
+            "DELETE n\n"
+            "RETURN node"
+        )
+        result = self._run_query(cypher_query, brain_id, {"uuids": list(uuids)})
+        return [
+            self._node_from_stored_fields(record.get("node", {}) or {})
+            for record in result.records
+        ]
+
     def list_incident_relationship_uuids(self, uuids: list[str], brain_id: str) -> dict[str, list[str]]:
         result = self._run_query(
             "UNWIND $uuids AS uuid "

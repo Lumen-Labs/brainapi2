@@ -1424,6 +1424,11 @@ class NetworkXGraphClient(GraphClient):
         records = self._store.delete_nodes_by_uuids(brain_id, uuids)
         return [Node(**record.get("node", {})) for record in records]
 
+    def remove_orphan_nodes(self, uuids: list[str], brain_id: str) -> list[Node]:
+        self._store.ensure_database(brain_id)
+        records = self._store.delete_orphan_nodes_by_uuids(brain_id, uuids)
+        return [Node(**record.get("node", {})) for record in records]
+
     def list_incident_relationship_uuids(self, uuids: list[str], brain_id: str) -> dict[str, list[str]]:
         self._store.ensure_database(brain_id)
         brain = self._store.get_brain(brain_id)

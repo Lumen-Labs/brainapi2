@@ -1051,6 +1051,16 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
         self.assertIn("DELETE n", query)
         self.assertEqual(params["uuids"], ["node-1"])
 
+    def test_remove_orphan_nodes_deletes_only_disconnected_nodes(self):
+        client = _client()
+        client.remove_orphan_nodes(["node-1", "node-2"], "braina")
+        query, params, _db = client.driver.calls[0]
+        self.assertIn("AND NOT (n)--()", query)
+        self.assertIn("DELETE n", query)
+        self.assertNotIn("DETACH DELETE", query)
+        self.assertEqual(params["uuids"], ["node-1", "node-2"])
+        self.assertNotIn("'node-1'", query)
+
     def test_list_incident_relationship_uuids_uses_params(self):
         payload = "'; MATCH (n) DETACH DELETE n //"
         client = _client(records=[_Record({"uuid": payload, "rels": [payload, None]})])

@@ -142,6 +142,16 @@ class RelGraph:
                 self.removed_nodes.append(uuid)
         return removed
 
+    def remove_orphan_nodes(self, uuids, brain_id="default"):
+        connected = set()
+        for subject, _pred, obj in self.edges.values():
+            connected.add(getattr(subject, "uuid", None))
+            connected.add(getattr(obj, "uuid", None))
+        return self.remove_nodes(
+            [uuid for uuid in uuids if uuid not in connected],
+            brain_id,
+        )
+
     def get_neighbors(self, uuids, brain_id="default"):
         return {}
 
@@ -830,6 +840,39 @@ def test_vector_lookup_error_is_not_tracked_for_rollback(monkeypatch, capsys):
     payload = json.loads(store[("task:ingest-1", "brain")])
     assert payload["errors"]
     assert any("vector store unavailable" in item.get("message", "") for item in payload["errors"])
+
+
+def test_rollback_skips_created_node_that_still_has_relationships(monkeypatch):
+    graph = RelGraph(track_existence=True)
+    graph.fail_relationship = "rel-2"
+    orig_remove_rels = graph.remove_relationships
+
+    def keep_alice_linked(relationships, brain_id="default"):
+        deleted = orig_remove_rels(relationships, brain_id)
+        alice = graph.nodes.get("alice")
+        if alice is not None:
+            other = SimpleNamespace(uuid="carol", name="Carol", labels=["PERSON"])
+            pred = SimpleNamespace(uuid="other-rel", name="KNOWS")
+            graph.nodes.setdefault("carol", other)
+            graph.edges["other-rel"] = (alice, pred, other)
+        return deleted
+
+    graph.remove_relationships = keep_alice_linked
+    vectors = RelVectors()
+    store, vectors = _patch_persist(monkeypatch, graph, vectors=vectors)
+    monkeypatch.delenv("STAGED_INGESTION_ENABLED", raising=False)
+
+    with pytest.raises(RuntimeError, match="relationship persistence failures"):
+        _run_persist(_persist_args())
+
+    assert "alice" in graph.nodes
+    assert "alice" not in graph.removed_nodes
+    assert "bob" in graph.removed_nodes
+    assert "node:alice" in vectors.ids
+    assert ("node:alice", "nodes") not in vectors.removed
+    assert "node:bob" not in vectors.ids
+    payload = json.loads(store[("task:ingest-1", "brain")])
+    assert any("injected persist failure" in item.get("message", "") for item in payload["errors"])
 
 
 def test_concurrent_node_create_is_not_rolled_back(monkeypatch):

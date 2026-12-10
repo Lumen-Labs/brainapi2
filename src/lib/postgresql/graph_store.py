@@ -940,6 +940,50 @@ class PostgreSQLGraphStore:
             self._delete_node(brain_id, node_uuid)
         return records
 
+    def delete_orphan_nodes_by_uuids(self, brain_id: str, uuids: list[str]) -> list[dict]:
+        brain = self._load_brain(brain_id)
+        if not uuids:
+            return []
+        records = []
+        with self._connection(brain_id) as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    "DELETE FROM kg_nodes AS n "
+                    "WHERE n.uuid = ANY(%s) "
+                    "AND NOT EXISTS ("
+                    "SELECT 1 FROM kg_relationships r "
+                    "WHERE r.source_uuid = n.uuid OR r.target_uuid = n.uuid"
+                    ") "
+                    "RETURNING n.uuid, n.data",
+                    (list(uuids),),
+                )
+                rows = list(cur.fetchall() or [])
+            conn.commit()
+        for row in rows:
+            node_uuid = str(row.get("uuid") or "")
+            data = row.get("data") or {}
+            if not isinstance(data, dict):
+                data = {}
+            if node_uuid and node_uuid in brain.graph:
+                brain.graph.remove_node(node_uuid)
+            records.append(
+                {
+                    "node": {
+                        "uuid": node_uuid,
+                        "name": data.get("name"),
+                        "labels": data.get("labels") or [],
+                        "description": data.get("description"),
+                        "properties": data,
+                        "polarity": data.get("polarity"),
+                        "metadata": data.get("metadata"),
+                        "happened_at": data.get("happened_at"),
+                        "last_updated": data.get("last_updated"),
+                        "observations": data.get("observations"),
+                    }
+                }
+            )
+        return records
+
     def delete_relationships_by_uuids(self, brain_id: str, rel_uuids: list[str]) -> list[dict]:
         brain = self._load_brain(brain_id)
         records = []
