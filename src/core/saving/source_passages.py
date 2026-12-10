@@ -278,6 +278,10 @@ def prepare_source_revision(
     if on_revision_basis and (not same or stale):
         on_revision_basis(source_key, sorted(_chunk_ids(current)))
     if same:
+        if order_by_publication:
+            from src.core.saving.source_revision_lock import source_revision_checkpoint
+
+            source_revision_checkpoint()
         _record_superseded(
             out_superseded,
             _mark(adapter, brain_id, stale, closed_at),

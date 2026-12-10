@@ -490,6 +490,12 @@ def next_publication_unit(brain_id, root_id):
 
 def record_revision_publication_check(brain_id, root_id, cursor, unit_id, outcome):
     """Persist the decision before replay; a crash must not recheck its own writes."""
+    from src.core.saving.source_revision_lock import LOCK_FAILURES
+
+    failure = {
+        "revision_status": "failed", "error_code": outcome,
+        "error": LOCK_FAILURES[outcome], "retryable": True,
+    } if outcome in LOCK_FAILURES else {}
     def transition(run):
         unit = run.get("units", {}).get(unit_id, {})
         if (
@@ -503,6 +509,7 @@ def record_revision_publication_check(brain_id, root_id, cursor, unit_id, outcom
             **unit,
             "revision_publication_check": outcome,
             **({"revision_status": outcome} if outcome != "approved" else {}),
+            **failure,
         }
         return {"units": {**run["units"], unit_id: revised}}
 
@@ -550,7 +557,9 @@ def units_to_unpublish(brain_id, root_id):
 def _terminal_units(run):
     return {
         unit_id: {
-            k: unit[k] for k in ("state", "ordinal", "error", "revision_status") if k in unit
+            k: unit[k]
+            for k in ("state", "ordinal", "error", "error_code", "retryable", "revision_status")
+            if k in unit
         }
         for unit_id, unit in run["units"].items()
     }
@@ -559,8 +568,14 @@ def _terminal_units(run):
 def _published_status(run):
     if run.get("mode"):
         return "cancelled"
-    partial = run.get("ocr_partial") or (
-        run.get("text_batch") and any(u["state"] == "failed" for u in run["units"].values())
+    units = run["units"].values()
+    failures = sum(u.get("revision_status") == "failed" for u in units)
+    if failures and all(
+        u.get("revision_status") == "failed" or u["state"] == "failed" for u in units
+    ):
+        return "failed"
+    partial = run.get("ocr_partial") or failures or (
+        run.get("text_batch") and any(u["state"] == "failed" for u in units)
     )
     return "partial_failed" if partial else "completed"
 

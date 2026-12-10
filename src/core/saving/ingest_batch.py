@@ -31,6 +31,8 @@ def public_items(run):
             "index": unit["ordinal"],
             "status": item_state(unit),
             **({"error": unit["error"]} if unit.get("error") else {}),
+            **({"error_code": unit["error_code"], "retryable": True}
+               if unit.get("retryable") else {}),
             **({"revision_hint": REVISION_HINT}
                if unit.get("revision_status") == "skipped_ambiguous" else {}),
         }

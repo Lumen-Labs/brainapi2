@@ -1,3 +1,4 @@
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -1632,3 +1633,73 @@ def test_text_batch_immutable_output_failure_exhausts_only_one_item(run, monkeyp
     token = staging.claim_unit("brain", "batch", second)
     assert staging.complete_unit("brain", "batch", second, token, "ok")
     assert staging.close_staging("brain", "batch")["status"] == "publishing"
+
+
+
+@pytest.mark.parametrize(("flag", "expected"), [("0", 2), ("1", 1)])
+def test_nested_worker_admission_preserves_flag_off_behavior(monkeypatch, flag, expected):
+    from src.core.saving import ingest_access_gate as gate
+
+    monkeypatch.setenv("STAGED_INGESTION_ENABLED", "1")
+    monkeypatch.setenv("INGEST_EFFECTIVE_DATES_ENABLED", flag)
+    entries = []
+
+    @contextmanager
+    def access(brain_id):
+        entries.append(brain_id)
+        yield
+
+    monkeypatch.setattr(gate, "brain_access", access)
+    wrap = gate.guard_worker(lambda _brain_id: _brain_id)
+    inner = wrap(lambda _task, brain: brain)
+    outer = wrap(lambda task, brain: inner(task, brain))
+    assert outer(Mock(), "brain") == "brain"
+    assert entries == ["brain"] * expected
+
+
+@pytest.mark.parametrize("lock_busy", [False, True])
+def test_staged_revision_changed_basis_or_busy_lock_never_replays_writes(
+    run, monkeypatch, lock_busy,
+):
+    from src.constants.data import TextChunk
+    from src.core.saving import ingest_publication, ingest_staging, source_revision_lock
+
+    root_id = "revision-check"
+    unit_id = ingest_staging.create_run("brain", root_id, message={"payload": {}})
+    token = ingest_staging.claim_unit("brain", root_id, unit_id)
+    assert ingest_staging.complete_unit("brain", root_id, unit_id, token, "out")
+    assert ingest_staging.close_staging("brain", root_id)["status"] == "publishing"
+
+    marker = {"adapter": "revision", "method": "check_basis",
+              "args": {"source_key": "source", "chunk_ids": ["prepared"]}}
+    write = {"adapter": "data", "method": "save_text_chunk", "args": {}}
+    monkeypatch.setattr(ingest_publication, "load_output", lambda *_: [marker, write])
+    monkeypatch.setattr(ingest_publication, "discard_outputs", Mock())
+    replay_data = Mock()
+    monkeypatch.setattr(ingest_publication, "replay_data_operation", replay_data)
+
+    @contextmanager
+    def guard(brain, source):
+        assert (brain, source) == ("brain", "source")
+        if lock_busy:
+            raise source_revision_lock.SourceRevisionLockUnavailable(source_revision_lock.LOCK_TIMEOUT)
+        yield
+
+    monkeypatch.setattr(source_revision_lock, "source_revision_guard", guard)
+    get_chunks = Mock(return_value=([TextChunk(id="changed", text="changed")], 1))
+    ingest_publication.publish_staged_run(
+        "brain", root_id, lambda *_: nullcontext(),
+        SimpleNamespace(get_text_chunks=get_chunks), Mock(),
+    )
+    state = cancellation.public_state("brain", root_id, {})
+    replay_data.assert_not_called()
+    if lock_busy:
+        assert state["status"] == "failed"
+        assert state["error_code"] == source_revision_lock.LOCK_TIMEOUT
+        assert state["retryable"] is True and "Retry" in state["error"]
+        get_chunks.assert_not_called()
+    else:
+        assert state["status"] == "completed"
+        assert state["revision_status"] == "skipped_ambiguous"
+        assert "revision_override=true" in state["revision_hint"]
+        get_chunks.assert_called_once()

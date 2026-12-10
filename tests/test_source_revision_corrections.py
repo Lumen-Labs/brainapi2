@@ -3,22 +3,32 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from threading import Event
+from threading import Event, Lock
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from src.constants.data import TextChunk
-from src.core.saving import ingest_effects
+from src.core.saving import ingest_effects, source_revision_lock
 from src.core.saving.effective_dates import INGEST_REFERENCE
 from src.core.saving.validity import chunk_is_valid_at, parse_instant
 from src.workers.tasks import ingestion
 
 
 @pytest.fixture
-def ingest_revision(monkeypatch, capsys, tmp_path):
-    monkeypatch.setenv("INGEST_PUBLICATION_LOCK_DIR", str(tmp_path))
+def ingest_revision(monkeypatch, capsys):
+    monkeypatch.delenv("INGEST_PUBLICATION_LOCK_DIR", raising=False)
+    locks = {}
+
+    def redis_lock(key, *, blocking_timeout, **_):
+        mutex = locks.setdefault(key, Lock())
+        return SimpleNamespace(
+            acquire=lambda **_: mutex.acquire(timeout=blocking_timeout),
+            owned=mutex.locked, reacquire=mutex.locked, release=mutex.release,
+        )
+
+    monkeypatch.setattr(source_revision_lock, "_redis_client", lambda: SimpleNamespace(lock=redis_lock))
     monkeypatch.setenv("INGEST_EFFECTIVE_DATES_ENABLED", "1")
     monkeypatch.delenv("PROGRESSIVE_INGESTION_ENABLED", raising=False)
     monkeypatch.setattr(ingest_effects, "remember", Mock())
@@ -206,12 +216,10 @@ def test_undated_correction_preserves_latest_dated_order(ingest_revision, delaye
 
 
 def test_named_direct_writers_wait_for_previous_publication(ingest_revision, monkeypatch):
-    from src.core.saving import ingest_access_gate
-
     run, chunks, _ = ingest_revision
     first_holds_guard, second_attempted, release = Event(), Event(), Event()
     observed = []
-    real_guard = ingest_access_gate.source_revision_guard
+    real_guard = source_revision_lock.source_revision_guard
     real_save = ingestion._save_source
 
     @contextmanager
@@ -228,7 +236,7 @@ def test_named_direct_writers_wait_for_previous_publication(ingest_revision, mon
             assert release.wait(5)
         return real_save(payload, text, task_id)
 
-    monkeypatch.setattr(ingest_access_gate, "source_revision_guard", guard)
+    monkeypatch.setattr(source_revision_lock, "source_revision_guard", guard)
     monkeypatch.setattr(ingestion, "_save_source", save)
     with ThreadPoolExecutor(2) as workers:
         first = workers.submit(run, "First policy", published="2027-01-01")
@@ -275,3 +283,22 @@ def test_override_resolves_tie_without_overriding_known_staleness(ingest_revisio
     state, _ = run("Stale policy", published="2026-01-01", override=True)
     assert state["revision_status"] == "skipped_stale"
     assert len(chunks) == 2
+
+
+
+def test_direct_lock_timeout_is_a_retryable_task_failure(ingest_revision, monkeypatch):
+    run, chunks, _ = ingest_revision
+
+    @contextmanager
+    def busy(*_):
+        raise source_revision_lock.SourceRevisionLockUnavailable(source_revision_lock.LOCK_TIMEOUT)
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(source_revision_lock, "source_revision_guard", busy)
+    with pytest.raises(source_revision_lock.SourceRevisionLockUnavailable):
+        run("Waiting on a named source")
+    state = json.loads(ingestion.cache_adapter.get("task:0", brain_id="test-brain"))
+    assert state["status"] == "failed"
+    assert state["error_code"] == source_revision_lock.LOCK_TIMEOUT
+    assert state["retryable"] is True and "Retry" in state["error"]
+    assert not chunks

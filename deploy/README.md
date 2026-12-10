@@ -192,12 +192,11 @@ does not implement client rate limiting; the checked-in gateway owns the
 
 Set `INGEST_EFFECTIVE_DATES_ENABLED=1` on API and ingestion-worker processes
 together. The flag defaults to off. This affects new ingests only, not a
-migration or a change to the meaning of older undated rows. Before enabling
-the flag, configure the same shared, writable, flock-capable
-`INGEST_PUBLICATION_LOCK_DIR` on all workers and API replicas, even on a
-non-staged deployment. Keep flag/volume config consistent across replicas
-and drain old staged runs before changing the flag or rolling out mixed worker
-versions.
+migration or a change to the meaning of older undated rows. All participating
+replicas must use the same Redis primary for their source leases. Effective
+dates alone do not require `INGEST_PUBLICATION_LOCK_DIR`; staging keeps its
+existing publication-gate setup. Drain old staged runs before changing the
+flag or rolling out mixed worker versions.
 
 - Precedence: explicit `valid_at` (or canonical `valid_from` when no
   `valid_at` is supplied) wins. An unambiguous exact day from an explicit
@@ -238,11 +237,14 @@ versions.
   end from the conservative read boundary of a coarse date. Provide a real
   day in `meta_keys.valid_at` to apply the correction. New sources can still
   record coarse dates without closing another version.
-- Named direct revisions are serialized through publication. Staged runs
-  check that the source still has the same current revision set before any
+- A renewable Redis lease serializes named source writes through publication
+  across replicas. Acquisition waits at most five seconds for contention.
+  An unstarted revision that cannot acquire the lease fails with a
+  `source_revision_lock_*` error and `retryable: true`, including batch items.
+  Staged runs verify the current revision set under the source lease before
   writes; if it changed, the task reports `skipped_ambiguous`. Read the new
-  current version and resubmit to restage against it. Recovery resumes an
-  already approved staged replay under its existing publication gate.
+  current version and resubmit to restage against it. Already-approved partial
+  writes use publication recovery rather than being discarded on contention.
 - For an ambiguous publication tie you have reviewed, resubmit
   `POST /ingest/` with the same `meta_keys.source_id` and top-level
   `"revision_override": true`. This is opt-in per request. It cannot

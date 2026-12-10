@@ -610,15 +610,47 @@ def publish_next_unit(brain_id, root_id, replay_operation):
     if unit is None:
         return False
     operations = load_output(brain_id, root_id, unit["output_ref"])
-    start = 0
-    if _starts_with_revision_check(operations):
-        outcome = replay_operation(
-            brain_id, f'{unit["operation_id"]}:0', {**operations[0], "unit": unit},
+    if not _starts_with_revision_check(operations):
+        for index, operation in enumerate(operations):
+            replay_operation(brain_id, f'{unit["operation_id"]}:{index}', operation)
+        advance_publication(brain_id, root_id, unit["cursor"])
+        return True
+
+    from src.core.saving.ingest_access_gate import BrainPublicationBusy
+    from src.core.saving.source_revision_lock import (
+        SourceRevisionLockUnavailable,
+        source_revision_checkpoint,
+        source_revision_guard,
+    )
+
+    marker = operations[0]
+    try:
+        # Keep the Redis lease through the check, replay and cursor commit.
+        # The legacy brain gate alone does not serialize workers across volumes.
+        with source_revision_guard(brain_id, marker["args"]["source_key"]):
+            if next_publication_unit(brain_id, root_id) != unit:
+                return True  # A publisher on another host advanced while we waited.
+            outcome = replay_operation(
+                brain_id, f'{unit["operation_id"]}:0', {**marker, "unit": unit},
+            )
+            if outcome == "approved":
+                for index, operation in enumerate(operations[1:], 1):
+                    source_revision_checkpoint()
+                    replay_operation(brain_id, f'{unit["operation_id"]}:{index}', operation)
+            source_revision_checkpoint()
+            advance_publication(brain_id, root_id, unit["cursor"])
+    except SourceRevisionLockUnavailable as exc:
+        if next_publication_unit(brain_id, root_id) != unit:
+            return True
+        outcome = record_revision_publication_check(
+            brain_id, root_id, unit["cursor"], unit["unit_id"], exc.code,
         )
-        start = 1 if outcome == "approved" else len(operations)
-    for index in range(start, len(operations)):
-        replay_operation(brain_id, f'{unit["operation_id"]}:{index}', operations[index])
-    advance_publication(brain_id, root_id, unit["cursor"])
+        if outcome == "approved":
+            # Never fail/skip an attempt that may already have written data.
+            # The durable brain reservation remains until replay/recovery.
+            raise BrainPublicationBusy from exc
+        logger.warning("Staged source lease not acquired task=%s code=%s", root_id, exc.code)
+        advance_publication(brain_id, root_id, unit["cursor"])
     return True
 
 
@@ -639,7 +671,7 @@ def _collect_prior_conflict_touches(brain_id, root_id, fact_ids, subject_uuids):
     """Add already-published units to ingest conflict scope. True if a read failed."""
     incomplete = False
     for unit in ingest_staging.published_units_before_cursor(brain_id, root_id):
-        if unit.get("revision_publication_check") == "skipped_ambiguous":
+        if unit.get("revision_publication_check") not in {None, "approved"}:
             continue
         try:
             prior = load_output(brain_id, root_id, unit["output_ref"])
@@ -669,6 +701,7 @@ def publish_staged_run(brain_id, root_id, acquire_gate, data_client, vector_clie
     def replay(target, operation_id, operation):
         if operation["adapter"] == "revision":
             from src.core.saving.source_passages import current_revision_ids
+            from src.core.saving.source_revision_lock import source_revision_checkpoint
 
             if operation["method"] != "check_basis":
                 raise ValueError("Unsupported staged source revision operation")
@@ -681,6 +714,7 @@ def publish_staged_run(brain_id, root_id, acquire_gate, data_client, vector_clie
             args = operation["args"]
             live = current_revision_ids(data_client, brain_id, args["source_key"])
             outcome = "approved" if live == args["chunk_ids"] else "skipped_ambiguous"
+            source_revision_checkpoint()
             decided = record_revision_publication_check(
                 brain_id, root_id, unit["cursor"], unit["unit_id"], outcome,
             )

@@ -2,7 +2,6 @@
 
 import fcntl
 import hashlib
-import json
 import os
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -13,17 +12,6 @@ from src.core.saving.pipeline_store import collection
 
 _GATE_ID = "publication"
 _admitted_workers = ContextVar("ingest_admitted_workers", default=frozenset())
-
-
-@contextmanager
-def source_revision_guard(brain_id, source_key):
-    """Serialize named-source writers on the shared deployment lock volume."""
-    directory = Path(os.environ["INGEST_PUBLICATION_LOCK_DIR"])
-    key = hashlib.sha256(json.dumps([brain_id, source_key]).encode()).hexdigest()
-    with (directory / f"source-{key}").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
-
 
 
 def _gates(brain_id):
@@ -102,12 +90,17 @@ def guard_worker(brain_from_args):
             if os.getenv("STAGED_INGESTION_ENABLED") != "1" or writes_are_staged():
                 return fn(task, *args, **kwargs)
 
+            from src.core.saving.effective_dates import enabled
+
             brain_id = brain_from_args(*args, **kwargs)
+            reentrant = enabled()
             admitted = _admitted_workers.get()
-            if brain_id in admitted:
+            if reentrant and brain_id in admitted:
                 return fn(task, *args, **kwargs)
             try:
                 with brain_access(brain_id):
+                    if not reentrant:
+                        return fn(task, *args, **kwargs)
                     token = _admitted_workers.set(admitted | {brain_id})
                     try:
                         return fn(task, *args, **kwargs)
