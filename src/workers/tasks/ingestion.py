@@ -15,14 +15,13 @@ import os
 import tempfile
 import time
 import tomllib
+from collections import deque
 from contextvars import copy_context
-from concurrent.futures import (
-    Future,
-    ThreadPoolExecutor,
-)
+from concurrent.futures import Future
 from concurrent.futures import (
     TimeoutError as FutureTimeoutError,
 )
+import threading
 from pathlib import Path
 from typing import List, Optional, Tuple, TypedDict
 from uuid import uuid4
@@ -1495,6 +1494,256 @@ def finalize_ingestion_task(
     return parent_task_id
 
 
+RELATIONSHIP_EMBEDDING_TIMEOUT_SECONDS = 180
+RELATIONSHIP_EMBEDDING_TIMEOUT_RETRIES = 1
+EMBEDDING_MAX_WORKERS = 10
+_embedding_slots = None
+_embedding_slots_lock = threading.Lock()
+
+
+def _abandoned_embed_count():
+    return sum(
+        1
+        for thread in threading.enumerate()
+        if thread.name == "ingest-embed" and thread.is_alive()
+    )
+
+
+def _capacity_exhausted_message(abandoned=None):
+    if abandoned is None:
+        abandoned = _abandoned_embed_count()
+    return (
+        f"embedding capacity exhausted ({abandoned} abandoned embeddings still running)"
+    )
+
+
+class _EmbeddingSlotsFull(Exception):
+    def __init__(self, abandoned=None):
+        self.abandoned = _abandoned_embed_count() if abandoned is None else abandoned
+        super().__init__(_capacity_exhausted_message(self.abandoned))
+
+
+def _embedding_limiter():
+    global _embedding_slots
+    with _embedding_slots_lock:
+        if _embedding_slots is None:
+            _embedding_slots = threading.BoundedSemaphore(EMBEDDING_MAX_WORKERS)
+        return _embedding_slots
+
+
+class _EmbeddingSlot:
+    def __init__(self):
+        self._released = False
+        self._lock = threading.Lock()
+        self._limiter = _embedding_limiter()
+        if not self._limiter.acquire(timeout=RELATIONSHIP_EMBEDDING_TIMEOUT_SECONDS):
+            raise _EmbeddingSlotsFull()
+
+    def release(self):
+        with self._lock:
+            if not self._released:
+                self._released = True
+                self._limiter.release()
+
+
+def _start_embedding(fn, *args):
+    slot = _EmbeddingSlot()
+    future = Future()
+    ctx = copy_context()
+
+    def run():
+        try:
+            future.set_result(ctx.run(fn, *args))
+        except BaseException as exc:
+            try:
+                future.set_exception(exc)
+            except Exception:
+                pass
+        finally:
+            slot.release()
+
+    thread = threading.Thread(target=run, daemon=True, name="ingest-embed")
+    thread.start()
+    return thread, future, slot
+
+
+def _await_started_embedding(
+    thread,
+    future,
+    slot,
+    resubmit=None,
+    timeout_seconds=None,
+    retries=None,
+):
+    timeout_seconds = (
+        RELATIONSHIP_EMBEDDING_TIMEOUT_SECONDS
+        if timeout_seconds is None
+        else timeout_seconds
+    )
+    retries = RELATIONSHIP_EMBEDDING_TIMEOUT_RETRIES if retries is None else retries
+    attempts = 1 + max(0, int(retries))
+    current_thread, current_future, current_slot = thread, future, slot
+    last_timeout = None
+    for attempt in range(attempts):
+        try:
+            return current_future.result(timeout=timeout_seconds)
+        except FutureTimeoutError as exc:
+            last_timeout = exc
+            if current_thread is not None and current_thread.is_alive():
+                abandoned = _abandoned_embed_count()
+                print(
+                    f"[!] Embedding timed out; {abandoned} abandoned ingest-embed "
+                    f"thread(s) still running"
+                )
+            if resubmit is None or attempt + 1 >= attempts:
+                break
+            try:
+                current_thread, current_future, current_slot = resubmit()
+            except _EmbeddingSlotsFull:
+                break
+    raise last_timeout
+
+
+def _vector_lookup_keys(vector_id):
+    keys = {str(vector_id)}
+    try:
+        from src.lib.postgresql.vectors import string_to_int64
+
+        keys.add(str(string_to_int64(str(vector_id))))
+    except Exception:
+        pass
+    try:
+        keys.add(str(int(vector_id)))
+    except (TypeError, ValueError):
+        pass
+    return keys
+
+
+def _vector_already_stored(ids, store, brain_id):
+    wanted = [item for item in ids if item is not None]
+    if not wanted:
+        return set()
+    lookup_ids = []
+    seen = set()
+    for item in wanted:
+        for key in _vector_lookup_keys(item):
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                lookup_ids.append(int(key))
+            except (TypeError, ValueError):
+                lookup_ids.append(key)
+    try:
+        existing = vector_store_adapter.get_by_ids(
+            lookup_ids, store=store, brain_id=brain_id
+        ) or []
+    except Exception as exc:
+        print(
+            f"[!] Vector lookup failed for {wanted} in store {store}; "
+            f"not tracking for rollback: {exc}"
+        )
+        return None
+    found = set()
+    for vector in existing:
+        vid = getattr(vector, "id", None)
+        if vid is not None:
+            found.update(_vector_lookup_keys(vid))
+    return found
+
+
+def _vector_was_preexisting(stable_id, found):
+    if not found:
+        return False
+    return bool(_vector_lookup_keys(stable_id) & found)
+
+
+def _node_created_this_write(node) -> bool:
+    meta = getattr(node, "metadata", None) or {}
+    return bool(meta.get("_created_this_write"))
+
+
+def _entity_as_dict(entity):
+    if hasattr(entity, "model_dump"):
+        return entity.model_dump(mode="json")
+    return dict(entity)
+
+
+def _unique_ids(values):
+    seen = set()
+    unique = []
+    for value in values:
+        if value is None or value in seen:
+            continue
+        seen.add(value)
+        unique.append(value)
+    return unique
+
+
+def _rollback_persisted_relationships(
+    written,
+    brain_id,
+    rel_vector_ids=None,
+    created_node_uuids=None,
+    node_vector_ids=None,
+):
+    from src.core.saving.ingest_write_buffer import writes_are_staged
+
+    if writes_are_staged():
+        return
+    triples = [
+        (
+            _entity_as_dict(item["subject"]),
+            _entity_as_dict(item["predicate"]),
+            _entity_as_dict(item["object"]),
+        )
+        for item in (written or [])
+    ]
+    vector_ids = _unique_ids(list(rel_vector_ids or []))
+    node_ids = _unique_ids(created_node_uuids or [])
+    node_vids = _unique_ids(node_vector_ids or [])
+    if triples:
+        try:
+            graph_adapter.remove_relationships(triples, brain_id=brain_id)
+        except Exception as exc:
+            print(f"[!] Failed to roll back persisted relationships: {exc}")
+    if vector_ids:
+        try:
+            vector_store_adapter.remove_vectors(
+                vector_ids, store="relationships", brain_id=brain_id
+            )
+        except Exception as exc:
+            print(f"[!] Failed to roll back relationship vectors: {exc}")
+    removed_node_uuids: set[str] = set()
+    if node_ids:
+        try:
+            remover = getattr(graph_adapter, "remove_orphan_nodes", None)
+            if not callable(remover):
+                remover = graph_adapter.remove_nodes
+            removed = remover(node_ids, brain_id=brain_id) or []
+            for node in removed:
+                uuid = getattr(node, "uuid", None)
+                if uuid:
+                    removed_node_uuids.add(uuid)
+        except Exception as exc:
+            print(f"[!] Failed to roll back newly created nodes: {exc}")
+    if node_vids:
+        kept = set(node_ids) - removed_node_uuids
+        if kept:
+            node_vids = [
+                vid
+                for vid in node_vids
+                if not any(vid == f"node:{uuid}" for uuid in kept)
+            ]
+        try:
+            if node_vids:
+                vector_store_adapter.remove_vectors(
+                    node_vids, store="nodes", brain_id=brain_id
+                )
+        except Exception as exc:
+            print(f"[!] Failed to roll back node vectors: {exc}")
+
+
 @ingestion_app.task(bind=True)
 @guard_worker(lambda args: args.get("brain_id", "default"))
 @tracked_worker(lambda args: args.get("brain_id", "default"))
@@ -1592,286 +1841,374 @@ def process_architect_relationships(self, args: dict):
                 }
 
         item_errors: List[dict] = []
-        with ThreadPoolExecutor(max_workers=10) as io_executor:
-            rel_embedding_futures: List[Tuple[Future, ArchitectAgentRelationship]] = []
-            for relationship in relationships:
-                if not isinstance(relationship, ArchitectAgentRelationship):
-                    print(
-                        f"[!] Skipping invalid relationship type: {type(relationship)}"
-                    )
-                    item_errors.append(
-                        {
-                            "relationship": str(type(relationship)),
-                            "message": "invalid relationship type",
-                        }
-                    )
-                    continue
-                if relationship.tail.uuid == relationship.tip.uuid:
-                    print(
-                        f"[!] Skipping self-relationship {relationship.name} on {relationship.tail.name}"
-                    )
-                    continue
-                future = io_executor.submit(
-                    copy_context().run,
-                    ingestion_manager.process_rel_vectors,
-                    relationship,
-                    brain_id,
+        written: List[dict] = []
+        rel_vector_ids: List = []
+        created_node_uuids: List = []
+        node_vector_ids: List = []
+        queued_rels = deque()
+        for relationship in relationships:
+            if not isinstance(relationship, ArchitectAgentRelationship):
+                print(
+                    f"[!] Skipping invalid relationship type: {type(relationship)}"
                 )
-                rel_embedding_futures.append((future, relationship))
+                item_errors.append(
+                    {
+                        "relationship": str(type(relationship)),
+                        "message": "invalid relationship type",
+                    }
+                )
+                continue
+            if relationship.tail.uuid == relationship.tip.uuid:
+                print(
+                    f"[!] Skipping self-relationship {relationship.name} on {relationship.tail.name}"
+                )
+                continue
+            queued_rels.append(relationship)
 
-            for future, relationship in rel_embedding_futures:
-                print(f"> Processing relationship {relationship.name}")
+        in_flight = deque()
+
+        def _fill_rel_jobs():
+            while queued_rels and len(in_flight) < EMBEDDING_MAX_WORKERS:
+                rel = queued_rels[0]
                 try:
-                    v_id, v_rel_id = future.result(timeout=180)
+                    thread, future, slot = _start_embedding(
+                        ingestion_manager.embed_rel_vector,
+                        rel,
+                    )
+                except _EmbeddingSlotsFull as exc:
+                    print(f"[!] {exc}")
+                    break
+                queued_rels.popleft()
+                in_flight.append((thread, future, slot, rel))
 
-                    subject_exists = graph_adapter.check_node_existence(
-                        uuid=relationship.tail.uuid,
-                        name=relationship.tail.name,
-                        labels=[relationship.tail.type],
+        _fill_rel_jobs()
+        while in_flight:
+            thread, future, slot, relationship = in_flight.popleft()
+            print(f"> Processing relationship {relationship.name}")
+            try:
+                vector = _await_started_embedding(
+                    thread,
+                    future,
+                    slot,
+                    resubmit=lambda rel=relationship: _start_embedding(
+                        ingestion_manager.embed_rel_vector,
+                        rel,
+                    ),
+                )
+                v_rel_id = None
+                newly_written_rel = False
+                if vector is not None:
+                    stable_id = getattr(vector, "id", None) or f"rel:{relationship.uuid}"
+                    preexisting = _vector_already_stored(
+                        [stable_id], "relationships", brain_id
+                    )
+                    v_rel_id = ingestion_manager.persist_vector(
+                        vector, "relationships", brain_id, owner=relationship
+                    )
+                    if preexisting is not None and not _vector_was_preexisting(
+                        stable_id, preexisting
+                    ):
+                        newly_written_rel = True
+                        rel_vector_ids.append(v_rel_id)
+                elif (relationship.properties or {}).get("v_id") is not None:
+                    v_rel_id = relationship.properties["v_id"]
+
+                subject_exists = graph_adapter.check_node_existence(
+                    uuid=relationship.tail.uuid,
+                    name=relationship.tail.name,
+                    labels=[relationship.tail.type],
+                    brain_id=brain_id,
+                )
+                object_exists = graph_adapter.check_node_existence(
+                    uuid=relationship.tip.uuid,
+                    name=relationship.tip.name,
+                    labels=[relationship.tip.type],
+                    brain_id=brain_id,
+                )
+                similar_v_rels = []
+                if v_rel_id is not None:
+                    rel_vectors = vector_store_adapter.get_by_ids(
+                        [v_rel_id],
+                        store="relationships",
                         brain_id=brain_id,
                     )
-                    object_exists = graph_adapter.check_node_existence(
-                        uuid=relationship.tip.uuid,
-                        name=relationship.tip.name,
-                        labels=[relationship.tip.type],
-                        brain_id=brain_id,
-                    )
-                    similar_v_rels = []
-                    if v_rel_id is not None:
-                        rel_vectors = vector_store_adapter.get_by_ids(
-                            [str(v_rel_id)],
+                    if rel_vectors and getattr(rel_vectors[0], "embeddings", None):
+                        similar_v_rels = vector_store_adapter.search_vectors(
+                            rel_vectors[0].embeddings,
+                            brain_id=brain_id,
                             store="relationships",
-                            brain_id=brain_id,
+                            k=10,
                         )
-                        if rel_vectors and getattr(rel_vectors[0], "embeddings", None):
-                            similar_v_rels = vector_store_adapter.search_vectors(
-                                rel_vectors[0].embeddings,
-                                brain_id=brain_id,
-                                store="relationships",
-                                k=10,
-                            )
-                    nearest_existing = nearest_existing_vector(
-                        similar_v_rels, v_rel_id
+                nearest_existing = nearest_existing_vector(
+                    similar_v_rels, v_rel_id
+                )
+                if should_dedup_relationship(nearest_existing):
+                    similar_rel = graph_adapter.get_triples_by_uuid(
+                        [nearest_existing.metadata.get("uuid")],
+                        brain_id=brain_id,
                     )
-                    if should_dedup_relationship(nearest_existing):
-                        similar_rel = graph_adapter.get_triples_by_uuid(
-                            [nearest_existing.metadata.get("uuid")],
-                            brain_id=brain_id,
-                        )
-                        if similar_rel:
-                            similar_tail, similar_pred, similar_tip = similar_rel[0]
-                            from src.core.saving.numeric_literals import amounts_differ
+                    if similar_rel:
+                        similar_tail, similar_pred, similar_tip = similar_rel[0]
+                        from src.core.saving.numeric_literals import amounts_differ
 
-                            if amounts_differ(
-                                getattr(similar_pred, "amount", None),
-                                getattr(relationship, "amount", None),
-                            ):
-                                similar_rel = None
-                            elif (
-                                _is_same_graph_node(similar_tail, relationship.tail)
-                                and _is_same_graph_node(similar_tip, relationship.tip)
-                            ) or (
-                                _is_same_graph_node(similar_tail, relationship.tip)
-                                and _is_same_graph_node(similar_tip, relationship.tail)
-                            ):
+                        if amounts_differ(
+                            getattr(similar_pred, "amount", None),
+                            getattr(relationship, "amount", None),
+                        ):
+                            similar_rel = None
+                        elif (
+                            _is_same_graph_node(similar_tail, relationship.tail)
+                            and _is_same_graph_node(similar_tip, relationship.tip)
+                        ) or (
+                            _is_same_graph_node(similar_tail, relationship.tip)
+                            and _is_same_graph_node(similar_tip, relationship.tail)
+                        ):
+                            if newly_written_rel:
                                 vector_store_adapter.remove_vectors(
                                     [v_rel_id],
                                     store="relationships",
                                     brain_id=brain_id,
                                 )
-                                continue
-
-                    node_embedding_futures = []
-                    print(f"> Subject exists: {subject_exists}")
-                    print(f"> Object exists: {object_exists}")
-                    if not subject_exists:
-                        future = io_executor.submit(
-                            copy_context().run,
-                            ingestion_manager.process_node_vectors,
-                            relationship.tail,
-                            brain_id,
-                        )
-                        node_embedding_futures.append((future, relationship.tail))
-                    if not object_exists:
-                        future = io_executor.submit(
-                            copy_context().run,
-                            ingestion_manager.process_node_vectors,
-                            relationship.tip,
-                            brain_id,
-                        )
-                        node_embedding_futures.append((future, relationship.tip))
-
-                    graph_nodes = []
-
-                    for future, node_data in node_embedding_futures:
-                        print(f"> Processing node {node_data.name}")
-                        try:
-                            future.result(timeout=180)
-                            props = {
-                                k: v
-                                for k, v in (node_data.properties or {}).items()
-                                if v is not None
-                            }
-                            labels = [node_data.type]
-                            extra = props.get("catalog_labels") or []
-                            if isinstance(extra, str):
-                                extra = [extra]
-                            for item in extra:
-                                label = str(item).strip()
-                                if label and label not in labels:
-                                    labels.append(label)
-                            graph_nodes.append(
-                                Node(
-                                    uuid=node_data.uuid,
-                                    labels=labels,
-                                    name=node_data.name,
-                                    description=node_data.description,
-                                    properties=props,
-                                    polarity=(
-                                        node_data.polarity
-                                        if node_data.polarity
-                                        else "neutral"
-                                    ),
-                                )
-                            )
-                        except FutureTimeoutError:
-                            print(
-                                f"[!] Node embedding future timed out for {node_data.name}, skipping"
-                            )
-                            continue
-                        except Exception as e:
-                            print(
-                                f"[!] Node embedding future failed for {node_data.name}: {e}"
-                            )
+                                if v_rel_id in rel_vector_ids:
+                                    rel_vector_ids.remove(v_rel_id)
                             continue
 
-                    added = add_graph_nodes(graph_adapter, graph_nodes, brain_id)
-                    print(f"> Added {len(added or [])} nodes")
-                    node_errors, ledger, write_edge = graph_ingest_account(
-                        relationship,
-                        requested_new_nodes=graph_nodes,
-                        added_nodes=added if isinstance(added, list) else [],
-                        subject_exists=subject_exists,
-                        object_exists=object_exists,
+                nodes_to_embed = []
+                print(f"> Subject exists: {subject_exists}")
+                print(f"> Object exists: {object_exists}")
+                if not subject_exists:
+                    nodes_to_embed.append(relationship.tail)
+                if not object_exists:
+                    nodes_to_embed.append(relationship.tip)
+
+                graph_nodes = []
+
+                for node_data in nodes_to_embed:
+                    print(f"> Processing node {node_data.name}")
+                    try:
+                        node_thread, node_future, node_slot = _start_embedding(
+                            ingestion_manager.embed_node_vector,
+                            node_data,
+                        )
+                        node_vector = _await_started_embedding(
+                            node_thread,
+                            node_future,
+                            node_slot,
+                            resubmit=lambda node=node_data: _start_embedding(
+                                ingestion_manager.embed_node_vector,
+                                node,
+                            ),
+                        )
+                        if node_vector is not None:
+                            node_stable_id = (
+                                getattr(node_vector, "id", None)
+                                or f"node:{node_data.uuid}"
+                            )
+                            node_preexisting = _vector_already_stored(
+                                [node_stable_id], "nodes", brain_id
+                            )
+                            node_vid = ingestion_manager.persist_vector(
+                                node_vector, "nodes", brain_id, owner=node_data
+                            )
+                            if node_preexisting is not None and not _vector_was_preexisting(
+                                node_stable_id, node_preexisting
+                            ):
+                                node_vector_ids.append(node_vid)
+                        props = {
+                            k: v
+                            for k, v in (node_data.properties or {}).items()
+                            if v is not None
+                        }
+                        labels = [node_data.type]
+                        extra = props.get("catalog_labels") or []
+                        if isinstance(extra, str):
+                            extra = [extra]
+                        for item in extra:
+                            label = str(item).strip()
+                            if label and label not in labels:
+                                labels.append(label)
+                        graph_nodes.append(
+                            Node(
+                                uuid=node_data.uuid,
+                                labels=labels,
+                                name=node_data.name,
+                                description=node_data.description,
+                                properties=props,
+                                polarity=(
+                                    node_data.polarity
+                                    if node_data.polarity
+                                    else "neutral"
+                                ),
+                            )
+                        )
+                    except _EmbeddingSlotsFull as exc:
+                        print(
+                            f"[!] Node embedding skipped for {node_data.name}: {exc}"
+                        )
+                        continue
+                    except FutureTimeoutError:
+                        print(
+                            f"[!] Node embedding future timed out for {node_data.name}, skipping"
+                        )
+                        continue
+                    except Exception as e:
+                        print(
+                            f"[!] Node embedding future failed for {node_data.name}: {e}"
+                        )
+                        continue
+
+                added = add_graph_nodes(graph_adapter, graph_nodes, brain_id)
+                print(f"> Added {len(added or [])} nodes")
+                for node in added or []:
+                    if getattr(node, "uuid", None) and _node_created_this_write(node):
+                        created_node_uuids.append(node.uuid)
+                node_errors, ledger, write_edge = graph_ingest_account(
+                    relationship,
+                    requested_new_nodes=graph_nodes,
+                    added_nodes=added if isinstance(added, list) else [],
+                    subject_exists=subject_exists,
+                    object_exists=object_exists,
+                )
+                item_errors.extend(node_errors)
+                if write_edge:
+                    neighbors = _relationship_neighbor_map(
+                        relationship, brain_id=brain_id
                     )
-                    item_errors.extend(node_errors)
-                    if write_edge:
-                        neighbors = _relationship_neighbor_map(
-                            relationship, brain_id=brain_id
+                    _assign_relationship_interval(
+                        relationship,
+                        brain_id=brain_id,
+                        neighbors=neighbors,
+                        superseded_chunk_ids=args.get("superseded_chunk_ids")
+                        or [],
+                    )
+                    try:
+                        edge_created = not graph_adapter.get_triples_by_uuid(
+                            [relationship.uuid], brain_id=brain_id
                         )
-                        _assign_relationship_interval(
-                            relationship,
-                            brain_id=brain_id,
-                            neighbors=neighbors,
-                            superseded_chunk_ids=args.get("superseded_chunk_ids")
-                            or [],
-                        )
-                        try:
-                            edge_created = not graph_adapter.get_triples_by_uuid(
-                                [relationship.uuid], brain_id=brain_id
-                            )
-                        except Exception:
-                            edge_created = (not subject_exists) and (not object_exists)
-                        graph_adapter.add_relationship(
-                            Node(
-                                uuid=relationship.tail.uuid,
-                                labels=[relationship.tail.type],
-                                name=relationship.tail.name,
-                                polarity=(
-                                    relationship.tail.polarity
-                                    if relationship.tail.polarity
-                                    else "neutral"
-                                ),
-                                **(
-                                    {"happened_at": relationship.tail.happened_at}
-                                    if relationship.tail.happened_at
-                                    else {}
-                                ),
-                                properties={
-                                    **(relationship.tail.properties or {}),
-                                },
+                    except Exception:
+                        edge_created = (not subject_exists) and (not object_exists)
+                    subject_node = Node(
+                        uuid=relationship.tail.uuid,
+                        labels=[relationship.tail.type],
+                        name=relationship.tail.name,
+                        polarity=(
+                            relationship.tail.polarity
+                            if relationship.tail.polarity
+                            else "neutral"
+                        ),
+                        **(
+                            {"happened_at": relationship.tail.happened_at}
+                            if relationship.tail.happened_at
+                            else {}
+                        ),
+                        properties={
+                            **(relationship.tail.properties or {}),
+                        },
+                    )
+                    predicate = Predicate(
+                        uuid=relationship.uuid,
+                        flow_key=relationship.flow_key,
+                        name=relationship.name,
+                        description=relationship.description or "",
+                        properties={
+                            **{
+                                k: v
+                                for k, v in (relationship.properties or {}).items()
+                                if v is not None
+                            },
+                            **(
+                                {"v_id": v_rel_id}
+                                if v_rel_id is not None
+                                else {}
                             ),
-                            Predicate(
-                                uuid=relationship.uuid,
-                                flow_key=relationship.flow_key,
-                                name=relationship.name,
-                                description=relationship.description or "",
-                                properties={
-                                    **{
-                                        k: v
-                                        for k, v in (relationship.properties or {}).items()
-                                        if v is not None
-                                    },
-                                    **(
-                                        {"v_id": v_rel_id}
-                                        if v_rel_id is not None
-                                        else {}
-                                    ),
-                                    **(
-                                        {"amount": relationship.amount}
-                                        if getattr(relationship, "amount", None) is not None
-                                        else {}
-                                    ),
-                                },
-                                last_updated=datetime.datetime.now(),
-                                amount=relationship.amount,
+                            **(
+                                {"amount": relationship.amount}
+                                if getattr(relationship, "amount", None) is not None
+                                else {}
                             ),
-                            Node(
-                                uuid=relationship.tip.uuid,
-                                labels=[relationship.tip.type],
-                                name=relationship.tip.name,
-                                polarity=(
-                                    relationship.tip.polarity
-                                    if relationship.tip.polarity
-                                    else "neutral"
-                                ),
-                                **(
-                                    {"happened_at": relationship.tip.happened_at}
-                                    if relationship.tip.happened_at
-                                    else {}
-                                ),
-                                properties={
-                                    **(relationship.tip.properties or {}),
-                                },
-                            ),
-                            brain_id=brain_id,
-                        )
-                        if ledger is not None:
-                            ledger["edges"] = [
-                                {
-                                    "uuid": relationship.uuid,
-                                    "created": edge_created,
-                                    "v_id": (relationship.properties or {}).get("v_id"),
-                                    "name": relationship.name,
-                                }
-                            ]
-                        _invalidate_superseded_relationships(
-                            relationship,
-                            brain_id=brain_id,
-                            superseded_chunk_ids=args.get("superseded_chunk_ids") or [],
-                            neighbors=neighbors,
-                        )
-                    from src.core.saving.ingest_effects import remember
-
-                    if ledger:
-                        remember(
-                            brain_id,
-                            status_task_id,
-                            ledger,
-                        )
-                except FutureTimeoutError:
-                    rel_name = getattr(relationship, "name", "unknown")
-                    item_errors.append(
+                        },
+                        last_updated=datetime.datetime.now(),
+                        amount=relationship.amount,
+                    )
+                    object_node = Node(
+                        uuid=relationship.tip.uuid,
+                        labels=[relationship.tip.type],
+                        name=relationship.tip.name,
+                        polarity=(
+                            relationship.tip.polarity
+                            if relationship.tip.polarity
+                            else "neutral"
+                        ),
+                        **(
+                            {"happened_at": relationship.tip.happened_at}
+                            if relationship.tip.happened_at
+                            else {}
+                        ),
+                        properties={
+                            **(relationship.tip.properties or {}),
+                        },
+                    )
+                    graph_adapter.add_relationship(
+                        subject_node,
+                        predicate,
+                        object_node,
+                        brain_id=brain_id,
+                    )
+                    written.append(
                         {
-                            "relationship": rel_name,
-                            "message": "relationship embedding timed out",
+                            "subject": subject_node,
+                            "predicate": predicate,
+                            "object": object_node,
+                            "v_id": v_rel_id,
                         }
                     )
-                except Exception as e:
-                    rel_name = getattr(relationship, "name", "unknown")
-                    item_errors.append(
-                        {"relationship": rel_name, "message": str(e)}
+                    if ledger is not None:
+                        ledger["edges"] = [
+                            {
+                                "uuid": relationship.uuid,
+                                "created": edge_created,
+                                "v_id": (relationship.properties or {}).get("v_id"),
+                                "name": relationship.name,
+                            }
+                        ]
+                    _invalidate_superseded_relationships(
+                        relationship,
+                        brain_id=brain_id,
+                        superseded_chunk_ids=args.get("superseded_chunk_ids") or [],
+                        neighbors=neighbors,
                     )
+                from src.core.saving.ingest_effects import remember
+
+                if ledger:
+                    remember(
+                        brain_id,
+                        status_task_id,
+                        ledger,
+                    )
+            except FutureTimeoutError:
+                rel_name = getattr(relationship, "name", "unknown")
+                item_errors.append(
+                    {
+                        "relationship": rel_name,
+                        "message": "relationship embedding timed out",
+                    }
+                )
+            except Exception as e:
+                rel_name = getattr(relationship, "name", "unknown")
+                item_errors.append(
+                    {"relationship": rel_name, "message": str(e)}
+                )
+            _fill_rel_jobs()
+
+        leftover_message = _capacity_exhausted_message()
+        while queued_rels:
+            rel = queued_rels.popleft()
+            item_errors.append(
+                {
+                    "relationship": getattr(rel, "name", "unknown"),
+                    "message": leftover_message,
+                }
+            )
 
         if item_errors:
             status = (
@@ -1893,6 +2230,13 @@ def process_architect_relationships(self, args: dict):
                     "relationships": len(relationships_data),
                     "failed": len(item_errors),
                 },
+            )
+            _rollback_persisted_relationships(
+                written,
+                brain_id,
+                rel_vector_ids=rel_vector_ids,
+                created_node_uuids=created_node_uuids,
+                node_vector_ids=node_vector_ids,
             )
             raise RuntimeError(
                 f"{len(item_errors)} relationship persistence failures"

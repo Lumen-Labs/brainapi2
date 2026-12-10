@@ -1083,6 +1083,12 @@ class GraphAdapter:
         """
         return self.graph.remove_nodes(uuids, brain_id)
 
+    def remove_orphan_nodes(self, uuids: list[str], brain_id: str = "default") -> list[Node]:
+        remover = getattr(self.graph, "remove_orphan_nodes", None)
+        if callable(remover):
+            return remover(uuids, brain_id)
+        return self.graph.remove_nodes(uuids, brain_id)
+
     def remove_relationships(
         self,
         relationships: list[Tuple[NodeDict, PredicateDict, NodeDict]],

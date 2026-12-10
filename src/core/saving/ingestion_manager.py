@@ -66,25 +66,10 @@ class IngestionManager:
             self._text_embed_cache[text] = list(vector.embeddings)
         return vector
 
-    def process_node_vectors(self, node_data: ScoutEntity, brain_id):
-        """
-        Process and store an embedding for the given node and cache its vector id.
-        
-        If the node's name is already resolved in the manager cache, returns immediately.
-        Otherwise embeds the node's name, attaches labels/name/uuid metadata to the embedding,
-        stores the resulting vector in the "nodes" vector store under the provided brain, and
-        updates the node's properties and the manager's resolved cache with the new vector id.
-        
-        Parameters:
-            node_data (ScoutEntity): Node object whose name will be embedded and whose properties may be updated.
-            brain_id: Identifier of the brain/namespace to use when storing vectors.
-        
-        Returns:
-            The node's UUID.
-        """
+    def embed_node_vector(self, node_data: ScoutEntity) -> Vector | None:
         text, cache_key = node_embed_text(node_data)
         if cache_key in self.resolved_cache:
-            return node_data.uuid
+            return None
 
         v_sub = self._embed_text_cached(text)
         labels = [node_data.type]
@@ -101,18 +86,72 @@ class IngestionManager:
         task_ids = (node_data.properties or {}).get("ingest_task_ids")
         if task_ids:
             v_sub.metadata["ingest_task_ids"] = list(task_ids)
-        if v_sub.embeddings:
-            v_ids = self.vector_store.add_vectors(
-                [v_sub], store="nodes", brain_id=brain_id
-            )
-            node_data.properties = {
-                **(node_data.properties or {}),
-                "v_id": v_ids[0],
-            }
-            self.resolved_cache[cache_key] = v_ids[0]
-            return node_data.uuid
-        else:
+        if not v_sub.embeddings:
             print("[ ! ]Node not embedded:", node_data)
+            return None
+        v_sub.id = f"node:{node_data.uuid}"
+        return v_sub
+
+    def embed_rel_vector(self, rel_data: ArchitectAgentRelationship) -> Vector | None:
+        if not isinstance(rel_data, ArchitectAgentRelationship):
+            raise TypeError(
+                f"Expected ArchitectAgentRelationship, got {type(rel_data)}"
+            )
+        text_to_embed = (rel_data.description or "").strip() or rel_data.name
+        if not text_to_embed:
+            return None
+        v_rel = self._embed_text_cached(text_to_embed)
+        v_rel.metadata = {
+            **(self.metadata or {}),
+            "uuid": rel_data.uuid,
+            "node_ids": [rel_data.tail.uuid, rel_data.tip.uuid],
+            "predicate": rel_data.name,
+        }
+        if getattr(rel_data, "amount", None) is not None:
+            v_rel.metadata["amount"] = rel_data.amount
+        task_ids = (rel_data.properties or {}).get("ingest_task_ids")
+        if task_ids:
+            v_rel.metadata["ingest_task_ids"] = list(task_ids)
+        if not v_rel.embeddings:
+            print("[ ! ]Relationship not embedded:", rel_data)
+            return None
+        v_rel.id = f"rel:{rel_data.uuid}"
+        return v_rel
+
+    def persist_vector(self, vector: Vector, store: str, brain_id, owner=None):
+        v_ids = self.vector_store.add_vectors(
+            [vector], store=store, brain_id=brain_id
+        )
+        vid = v_ids[0] if v_ids else vector.id
+        if owner is not None:
+            owner.properties = {
+                **(getattr(owner, "properties", None) or {}),
+                "v_id": vid,
+            }
+            if store == "nodes":
+                _text, cache_key = node_embed_text(owner)
+                self.resolved_cache[cache_key] = vid
+        return vid
+
+    def process_node_vectors(self, node_data: ScoutEntity, brain_id):
+        """
+        Process and store an embedding for the given node and cache its vector id.
+        
+        If the node's name is already resolved in the manager cache, returns immediately.
+        Otherwise embeds the node's name, attaches labels/name/uuid metadata to the embedding,
+        stores the resulting vector in the "nodes" vector store under the provided brain, and
+        updates the node's properties and the manager's resolved cache with the new vector id.
+        
+        Parameters:
+            node_data (ScoutEntity): Node object whose name will be embedded and whose properties may be updated.
+            brain_id: Identifier of the brain/namespace to use when storing vectors.
+        
+        Returns:
+            The node's UUID.
+        """
+        vector = self.embed_node_vector(node_data)
+        if vector is not None:
+            self.persist_vector(vector, "nodes", brain_id, owner=node_data)
         return node_data.uuid
 
     def process_rel_vectors(self, rel_data: ArchitectAgentRelationship, brain_id):
@@ -134,34 +173,9 @@ class IngestionManager:
         Side effects:
             Updates rel_data.properties['v_id'] when a vector is stored and calls the vector store adapter to persist the embedding.
         """
-        if not isinstance(rel_data, ArchitectAgentRelationship):
-            raise TypeError(
-                f"Expected ArchitectAgentRelationship, got {type(rel_data)}"
-            )
-        text_to_embed = (rel_data.description or "").strip() or rel_data.name
-        if text_to_embed:
-            v_rel = self._embed_text_cached(text_to_embed)
-            v_rel.metadata = {
-                **(self.metadata or {}),
-                "uuid": rel_data.uuid,
-                "node_ids": [rel_data.tail.uuid, rel_data.tip.uuid],
-                "predicate": rel_data.name,
-            }
-            if getattr(rel_data, "amount", None) is not None:
-                v_rel.metadata["amount"] = rel_data.amount
-            task_ids = (rel_data.properties or {}).get("ingest_task_ids")
-            if task_ids:
-                v_rel.metadata["ingest_task_ids"] = list(task_ids)
-            if v_rel.embeddings:
-                v_ids = self.vector_store.add_vectors(
-                    [v_rel], store="relationships", brain_id=brain_id
-                )
-                rel_data.properties = {
-                    **(rel_data.properties or {}),
-                    "v_id": v_ids[0],
-                }
-            else:
-                print("[ ! ]Relationship not embedded:", rel_data)
+        vector = self.embed_rel_vector(rel_data)
+        if vector is not None:
+            self.persist_vector(vector, "relationships", brain_id, owner=rel_data)
         return rel_data.uuid, (
             rel_data.properties.get("v_id") if rel_data.properties else None
         )

@@ -583,7 +583,7 @@ class PostgreSQLGraphStore:
                 edge_data,
             )
 
-    def _persist_node(self, brain_id: str, uuid: str, data: dict) -> None:
+    def _persist_node(self, brain_id: str, uuid: str, data: dict) -> bool:
         payload = dict(data)
         payload.pop("uuid", None)
         with self._connection(brain_id) as conn:
@@ -593,10 +593,17 @@ class PostgreSQLGraphStore:
                     INSERT INTO kg_nodes (uuid, data)
                     VALUES (%s, %s::jsonb)
                     ON CONFLICT (uuid) DO UPDATE SET data = EXCLUDED.data
+                    RETURNING (xmax = 0) AS created
                     """,
                     (uuid, json.dumps(payload, default=str)),
                 )
+                row = cur.fetchone()
             conn.commit()
+        if row is None:
+            return False
+        if isinstance(row, dict):
+            return bool(row.get("created"))
+        return bool(row[0])
 
     def _persist_relationship(
         self,
@@ -716,14 +723,14 @@ class PostgreSQLGraphStore:
         labels: list[str],
         identification: dict[str, Any],
         properties: dict[str, Any],
-    ) -> str:
+    ) -> tuple[str, bool]:
         with self._brains_lock:
             brain = self._ensure_brain_in_memory_locked(brain_id)
             merged_props = {**identification, **properties}
             node_uuid = brain.upsert_node(labels, identification, merged_props)
             payload = dict(brain.node_data(node_uuid))
-        self._persist_node(brain_id, node_uuid, payload)
-        return node_uuid
+        created = self._persist_node(brain_id, node_uuid, payload)
+        return node_uuid, created
 
     def _ensure_relationship_endpoint(
         self,
@@ -931,6 +938,50 @@ class PostgreSQLGraphStore:
                 }
             )
             self._delete_node(brain_id, node_uuid)
+        return records
+
+    def delete_orphan_nodes_by_uuids(self, brain_id: str, uuids: list[str]) -> list[dict]:
+        brain = self._load_brain(brain_id)
+        if not uuids:
+            return []
+        records = []
+        with self._connection(brain_id) as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    "DELETE FROM kg_nodes AS n "
+                    "WHERE n.uuid = ANY(%s) "
+                    "AND NOT EXISTS ("
+                    "SELECT 1 FROM kg_relationships r "
+                    "WHERE r.source_uuid = n.uuid OR r.target_uuid = n.uuid"
+                    ") "
+                    "RETURNING n.uuid, n.data",
+                    (list(uuids),),
+                )
+                rows = list(cur.fetchall() or [])
+            conn.commit()
+        for row in rows:
+            node_uuid = str(row.get("uuid") or "")
+            data = row.get("data") or {}
+            if not isinstance(data, dict):
+                data = {}
+            if node_uuid and node_uuid in brain.graph:
+                brain.graph.remove_node(node_uuid)
+            records.append(
+                {
+                    "node": {
+                        "uuid": node_uuid,
+                        "name": data.get("name"),
+                        "labels": data.get("labels") or [],
+                        "description": data.get("description"),
+                        "properties": data,
+                        "polarity": data.get("polarity"),
+                        "metadata": data.get("metadata"),
+                        "happened_at": data.get("happened_at"),
+                        "last_updated": data.get("last_updated"),
+                        "observations": data.get("observations"),
+                    }
+                }
+            )
         return records
 
     def delete_relationships_by_uuids(self, brain_id: str, rel_uuids: list[str]) -> list[dict]:
