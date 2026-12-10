@@ -14,6 +14,7 @@ import re
 import runpy
 import sys
 import time
+from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -322,8 +323,8 @@ def main():
                 metadata.get("valid_at_source"),
             )
 
-        # Publication order intentionally disagrees with effective order
-        # on one revision stream; no old/new passage or fact overlap.
+        # Publication order determines the revision; the effective dates
+        # still set the exact no-overlap boundary for passages and facts.
         if enabled == "1" and not legacy_precedence:
             from unittest.mock import patch
 
@@ -341,18 +342,18 @@ def main():
             revisions = (
                 (
                     "Purslane policy sets Tier 1, effective on 1 April 2027.",
-                    "2027-04-21",
+                    "2027-04-20",
                 ),
                 (
                     "Purslane policy sets Tier 2, effective on May 1, 2027.",
-                    "2027-04-20",
+                    "2027-04-21",
                 ),
             )
             arrivals = (
                 *revisions,
                 (
                     "Purslane policy sets Tier 3, effective on 2 March 2027.",
-                    "2027-08-01",
+                    "2027-04-19",
                 ),
                 revisions[1],
             )
@@ -397,7 +398,7 @@ def main():
                     ingestion, "enrich_kg_from_input", side_effect=enrich_fixture
                 ),
             ):
-                for line, published in arrivals:
+                for index, (line, published) in enumerate(arrivals):
                     accepted = local.ingest_text(
                         line,
                         brain,
@@ -405,12 +406,11 @@ def main():
                         skip_enrichment=False,
                         meta_keys={"source_id": "purslane-memo"},
                     )
-                    assert (
-                        local.wait_for_task(accepted.data["task_id"], brain).data[
-                            "status"
-                        ]
-                        == "completed"
-                    )
+                    task = local.wait_for_task(accepted.data["task_id"], brain).data
+                    assert task["status"] == "completed"
+                    assert task.get("revision_status") == (
+                        "skipped_stale" if index == 2 else None
+                    ), task
 
             subject = graph_adapter.get_by_identification_params(
                 IdentificationParams(name="Purslane", entity_types=["POLICY"]),
@@ -460,6 +460,87 @@ def main():
                 == edges["Tier 1"]["valid_to"]
                 == "2027-05-01T00:00:00Z"
             )
+
+            for correction, boundary, origin in (
+                (
+                    "Purslane policy sets Tier 2, effective on 1 March 2027.",
+                    "2027-03-01", "extracted",
+                ),
+                ("Corrected Purslane policy sets Tier 2.", "2027-02-01", "source_timestamp"),
+            ):
+                old_text = "Purslane policy sets Tier 1, effective on May 1, 2027."
+                brain, local = new_brain()
+                with (
+                    patch.object(ingestion.observations_agent, "observe", return_value=[]),
+                    patch.object(ingestion, "enrich_kg_from_input", side_effect=enrich_fixture),
+                ):
+                    for line, published in (
+                        (old_text, "2027-01-01"), (correction, "2027-02-01"),
+                    ):
+                        accepted = local.ingest_text(
+                            line, brain, source_timestamp=published,
+                            meta_keys={"source_id": "purslane-correction"},
+                        )
+                        task = local.wait_for_task(accepted.data["task_id"], brain).data
+                        assert task["status"] == "completed" and not task.get("revision_status")
+                chunks, count = data_adapter.get_text_chunks(
+                    brain_id=brain, query_text="Purslane"
+                )
+                assert count == len(chunks) == 2, (origin, chunks)
+                old = next(chunk for chunk in chunks if chunk.text == old_text)
+                new = next(chunk for chunk in chunks if chunk.text == correction)
+                boundary_stamp = boundary + "T00:00:00Z"
+                assert old.metadata["valid_from"] == "2027-05-01T00:00:00Z"
+                assert old.metadata["valid_to"] == boundary_stamp
+                assert new.metadata["valid_from"] == boundary_stamp
+                assert new.metadata["valid_at_source"] == origin
+                assert not new.metadata.get("valid_to")
+
+                subject = graph_adapter.get_by_identification_params(
+                    IdentificationParams(name="Purslane", entity_types=["POLICY"]),
+                    brain_id=brain,
+                )
+                intervals = []
+                for tier in ("Tier 1", "Tier 2"):
+                    target = graph_adapter.get_by_identification_params(
+                        IdentificationParams(name=tier, entity_types=["TIER"]), brain_id=brain,
+                    )
+                    rows = graph_adapter.list_relationships(subject.uuid, target.uuid, brain_id=brain)
+                    assert len(rows) == 1, (tier, rows)
+                    intervals.append(rows[0][1].properties)
+                before = (parse_instant(boundary) - timedelta(days=1)).date().isoformat()
+                for date, expected in ((before, False), (boundary, True), ("2027-05-01", True)):
+                    passages = (
+                        local.retrieve_context("Purslane", brain, extra_body={"as_of": date})
+                        .data.get("source_passages") or []
+                    )
+                    assert old_text not in passages and (correction in passages) == expected
+                    assert [
+                        is_valid_at(properties, parse_instant(date)) for properties in intervals
+                    ] == [False, expected]
+                assert intervals[0]["valid_to"] == intervals[1]["valid_from"] == boundary_stamp
+                print("OFFLINE_CORRECTION", origin, boundary_stamp, "passage and graph verified")
+
+            accepted = local._request(
+                "POST", "/ingest/batch", json={
+                    "skip_enrichment": True,
+                    "documents": [{
+                        "source_id": "purslane-correction",
+                        "text": "Purslane policy sets Tier 3, effective on June 1, 2027.",
+                        "source_timestamp": "2027-01-15",
+                    }, {
+                        "source_id": "distinct-memo",
+                        "text": "Saffron policy sets Tier 4.",
+                    }],
+                },
+            )
+            state = local.wait_for_task(accepted.data["task_id"], brain).data
+            assert state["status"] == "completed"
+            assert state["items"] == [
+                {"index": 0, "status": "skipped_stale"},
+                {"index": 1, "status": "published"},
+            ], state
+            print("OFFLINE_CORRECTION_BATCH", state["items"])
 
         brain, local = new_brain()
         triple = lambda actor, org: {

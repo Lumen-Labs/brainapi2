@@ -1006,15 +1006,12 @@ def _payload_from_commit_snapshot(snapshot, brain_id):
 def _source_revision_time(source_timestamp, metadata):
     from src.core.saving.effective_dates import enabled
 
-    # A proven effective day outranks publication timing for closing and
-    # ordering revisions, but the original source timestamp remains provenance.
+    # Valid-time boundary only. The original source timestamp is passed
+    # separately to prepare_source_revision to order document publications.
     meta = metadata or {}
-    if (
-        enabled()
-        and source_timestamp
-        and meta.get("valid_at_source") == "extracted"
-        and meta.get("valid_at_precision") == "day"
-    ):
+    if enabled() and meta.get("valid_at_source") in {
+        "explicit", "extracted", "ingest_fallback",
+    }:
         return meta.get("valid_from") or source_timestamp
     return source_timestamp
 
@@ -1118,7 +1115,7 @@ def ingest_data(self, args: dict):
     return _ingest_data(self, args)
 
 
-def _effective_ingest_started_at(args, status, fallback_ms):
+def _effective_ingest_started_at(args, status, fallback_ms, *, precise=False):
     from src.core.saving.effective_dates import INGEST_REFERENCE
     from src.core.saving.validity import format_instant, parse_instant
 
@@ -1126,7 +1123,10 @@ def _effective_ingest_started_at(args, status, fallback_ms):
     # without it use their first worker start from existing task status.
     accepted = parse_instant(args.get(INGEST_REFERENCE))
     first_ms = (status or {}).get(INGEST_REFERENCE) or fallback_ms
-    return format_instant(accepted or parse_instant(first_ms / 1000))
+    started_at = accepted or parse_instant(first_ms / 1000)
+    if precise:
+        return started_at.isoformat().replace("+00:00", "Z")
+    return format_instant(started_at)
 
 
 def _ingest_data(self, args, *, staged=False):
@@ -1193,10 +1193,11 @@ def _ingest_data(self, args, *, staged=False):
 
         superseded_ids: list[str] = []
         effective_dates = effective_dates_enabled()
-        recorded_at = (
-            _effective_ingest_started_at(args, initial_status, started_at_ms)
-            if effective_dates else format_instant(utc_now())
+        accepted_at = (
+            _effective_ingest_started_at(args, initial_status, started_at_ms, precise=True)
+            if effective_dates else None
         )
+        recorded_at = format_instant(parse_instant(accepted_at) or utc_now())
         original_validity = dict(payload.meta_keys or {})
         original_source_timestamp = payload.source_timestamp
         source_instant = parse_instant(payload.source_timestamp)
@@ -1232,31 +1233,36 @@ def _ingest_data(self, args, *, staged=False):
                 recorded_at=recorded_at,
                 extracted=evidence.for_passage(),
             )
-            if source_instant is not None:
-                payload.meta_keys["source_timestamp"] = payload.source_timestamp
-
         revision = prepare_source_revision(
             data_adapter,
             brain_id=payload.brain_id,
             source_text=source_text,
             meta_keys=payload.meta_keys,
-            source_timestamp=_source_revision_time(payload.source_timestamp, payload.meta_keys),
-            recorded_at=recorded_at,
+            source_timestamp=original_source_timestamp if effective_dates else payload.source_timestamp,
+            recorded_at=accepted_at or recorded_at,
+            effective_close_at=_source_revision_time(payload.source_timestamp, payload.meta_keys)
+            if effective_dates else None,
+            order_by_publication=effective_dates,
             out_superseded=superseded_ids,
         )
-        if revision == "unchanged":
+        if revision in {"unchanged", "skipped_stale", "skipped_ambiguous"}:
             from src.core.saving.ingest_effects import remember
 
             remember(payload.brain_id, self.request.id, {})
-            _commit_successful_ingest(payload)
+            skipped = revision != "unchanged"
+            if skipped:
+                print(f"[ingest] task={self.request.id} revision_status={revision}")
+            else:
+                _commit_successful_ingest(payload)
             set_ingestion_task_status(
                 self.request.id,
                 payload.brain_id,
                 "completed",
                 stage="completed",
                 group_tracking=payload.group_tracking,
+                **({"extra": {"revision_status": revision}} if skipped else {}),
             )
-            return self.request.id
+            return revision if staged and skipped else self.request.id
 
         if not effective_dates:
             payload.meta_keys = stamp_valid_from(

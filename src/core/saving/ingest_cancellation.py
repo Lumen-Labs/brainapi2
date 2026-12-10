@@ -96,6 +96,11 @@ def public_state(brain_id, task_id, payload):
     }:
         status = "processing" if run["status"] in {"publishing", "discarding"} else run["status"]
         extra = {"status": status, "stage": run["status"]}
+        units = run.get("units") or {}
+        if not run.get("text_batch") and len(units) == 1:
+            revision_status = next(iter(units.values())).get("revision_status")
+            if revision_status:
+                extra["revision_status"] = revision_status
         if run.get("rollback_reason"):
             extra["rollback_reason"] = run["rollback_reason"]
         if run.get("error"):

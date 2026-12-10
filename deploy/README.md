@@ -218,3 +218,10 @@ migration or a change to the meaning of older undated rows.
   passage if no competing dates are recognized. This feature does not infer
   retirement dates or reconstruct historical effective periods without
   source evidence.
+- For a source with revisions, publication timestamps order the documents
+  when both are supplied. Otherwise, or when they tie, use stable ingestion
+  acceptance order. Effective time only determines validity and the boundary
+  at which the superseded revision closes. A future revision corrected
+  before its start has an empty valid-time interval. A task that makes no
+  change due to order reports `revision_status: skipped_stale` or
+  `skipped_ambiguous` (batch documents report this as their item status).
