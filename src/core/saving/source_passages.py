@@ -27,7 +27,9 @@ from src.core.saving.validity import (
     utc_now,
 )
 
-Revision = Literal["plain", "insert", "unchanged"]
+Revision = Literal["plain", "insert", "unchanged", "skipped_stale", "skipped_ambiguous"]
+_REVISION_RECEIVED_AT = "source_revision_received_at"
+_PUBLICATION_WATERMARK = "source_revision_latest_publication"
 SHARED_PASTE_KEY = "text:paste"
 UNTITLED_KEY_PREFIX = "text:untitled:"
 _PAGE = 100
@@ -193,6 +195,8 @@ def prepare_source_revision(
     meta_keys: dict | None,
     source_timestamp: str | None,
     recorded_at: str | None = None,
+    effective_close_at: str | None = None,
+    order_by_publication: bool = False,
     out_superseded: list[str] | None = None,
 ) -> Revision:
     """Collect older current chunk ids for this key, or report an unchanged hash.
@@ -201,15 +205,30 @@ def prepare_source_revision(
     ids after the new revision is extracted and written. Unchanged re-pastes
     still close leftover stale copies immediately.
 
+    When opted in, publication timestamps order revisions; the stable ingest
+    acceptance time breaks ties or orders revisions lacking a publication date.
+    The effective boundary is used only for validity, never for ordering.
+
     Mutates ``meta_keys`` to record ``source_content_hash`` when a new copy will be stored.
     """
     source_key = source_key_from_meta(meta_keys)
     if source_key is None or not isinstance(meta_keys, dict):
         return "plain"
     digest = source_content_hash(source_text)
+    received = parse_instant(recorded_at) or utc_now()
+    ingest_at = format_instant(received)
+    publication = parse_instant(source_timestamp)
+    if order_by_publication:
+        meta_keys[_REVISION_RECEIVED_AT] = _order_timestamp(received)
+        if publication is not None:
+            meta_keys["source_timestamp"] = _order_timestamp(publication)
+        else:
+            meta_keys.pop("source_timestamp", None)
     try:
         current = _current_chunks(adapter, brain_id, source_key)
     except Exception as exc:
+        if order_by_publication:
+            raise
         print(f"[!] source revision lookup failed for {source_key}: {exc}")
         meta_keys["source_content_hash"] = digest
         return "insert"
@@ -220,10 +239,20 @@ def prepare_source_revision(
     }
     stale = [chunk for chunk in current if str(chunk.id) not in same_ids]
     same = [chunk for chunk in current if str(chunk.id) in same_ids]
-    ingest_at = format_instant(parse_instant(recorded_at) or utc_now())
-    closed_at = _stamp(source_timestamp) if source_timestamp else ingest_at
-    incoming_at = parse_instant(source_timestamp)
-    if incoming_at is not None and _current_is_newer(current, incoming_at):
+    closed_at = effective_close_at or (_stamp(source_timestamp) if source_timestamp else ingest_at)
+    if order_by_publication:
+        orders = [_publication_order(chunk, publication, received) for chunk in stale]
+        if -1 in orders:
+            return "skipped_stale"
+        if 0 in orders or None in orders:
+            return "skipped_ambiguous"
+        candidates = [publication, *(_publication_watermark(chunk) for chunk in current)]
+        watermark = max((value for value in candidates if value is not None), default=None)
+        if watermark is not None:
+            meta_keys[_PUBLICATION_WATERMARK] = _order_timestamp(watermark)
+        else:
+            meta_keys.pop(_PUBLICATION_WATERMARK, None)
+    elif publication is not None and _current_is_newer(current, publication):
         return "unchanged"
     if same:
         _record_superseded(
@@ -305,6 +334,47 @@ def _mark(
         if superseded_by:
             meta["superseded_by"] = superseded_by
     return ids
+
+
+def _order_timestamp(value: datetime.datetime) -> str:
+    return value.isoformat().replace("+00:00", "Z")
+
+
+def _publication_watermark(chunk: TextChunk) -> datetime.datetime | None:
+    meta = getattr(chunk, "metadata", None) or {}
+    return max(
+        (
+            instant for field in (_PUBLICATION_WATERMARK, "source_timestamp")
+            if (instant := parse_instant(meta.get(field))) is not None
+        ),
+        default=None,
+    )
+
+
+def _publication_order(
+    chunk: TextChunk, published: datetime.datetime | None, received: datetime.datetime,
+) -> int | None:
+    """Compare incoming vs stored order without reading either effective date."""
+    meta = getattr(chunk, "metadata", None) or {}
+    previous_publication = parse_instant(meta.get("source_timestamp"))
+    watermark = _publication_watermark(chunk)
+    if published is not None and watermark is not None:
+        if published < watermark:
+            return -1
+        if published == watermark and previous_publication is None:
+            # This date is not evidence that the dated input postdates the
+            # current undated revision. Preserve it and report the tie.
+            return 0
+    if published is not None and previous_publication is not None and published != previous_publication:
+        return 1 if published > previous_publication else -1
+    previous_received = (
+        parse_instant(meta.get(_REVISION_RECEIVED_AT))
+        or parse_instant(meta.get(RECORDED_AT))
+        or parse_instant(getattr(chunk, "inserted_at", None))
+    )
+    if previous_received is None:
+        return None
+    return (received > previous_received) - (received < previous_received)
 
 
 def _current_is_newer(chunks: list[TextChunk], incoming_at) -> bool:

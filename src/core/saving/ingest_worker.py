@@ -43,6 +43,10 @@ def execute_staged_unit(brain_id, root_id, unit_id, process, *, discovery=False,
                 brain_id, root_id, unit_id, attempt, result, wait_for_sections=wait_for_sections,
             )
         try:
+            if isinstance(result, str) and result in {"skipped_stale", "skipped_ambiguous"}:
+                return commit_output(
+                    brain_id, root_id, unit_id, attempt, operations, revision_status=result,
+                )
             return commit_output(brain_id, root_id, unit_id, attempt, operations)
         except Exception:
             # Failed staging writes must not keep a whole document batch pending forever.

@@ -333,7 +333,7 @@ def renew_claim(brain_id, root_id, unit_id, token):
     return bool(unit and unit.get("token") == token and unit["expires_at"] > time())
 
 
-def complete_unit(brain_id, root_id, unit_id, token, output_ref):
+def complete_unit(brain_id, root_id, unit_id, token, output_ref, *, revision_status=None):
     """Commit a reference to immutable, attempt-scoped staged output."""
     def complete(unit):
         if unit.get("token") != token or unit["expires_at"] <= time():
@@ -343,6 +343,7 @@ def complete_unit(brain_id, root_id, unit_id, token, output_ref):
             "ordinal": unit["ordinal"],
             "attempt": token,
             "output_ref": output_ref,
+            **({"revision_status": revision_status} if revision_status else {}),
         }
 
     unit = _update_unit(brain_id, root_id, unit_id, complete)
@@ -521,7 +522,9 @@ def units_to_unpublish(brain_id, root_id):
 
 def _terminal_units(run):
     return {
-        unit_id: {k: unit[k] for k in ("state", "ordinal", "error") if k in unit}
+        unit_id: {
+            k: unit[k] for k in ("state", "ordinal", "error", "revision_status") if k in unit
+        }
         for unit_id, unit in run["units"].items()
     }
 

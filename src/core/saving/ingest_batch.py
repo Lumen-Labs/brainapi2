@@ -6,6 +6,8 @@ def public_items(run):
 
     def item_state(unit):
         state = unit["state"]
+        if unit.get("revision_status"):
+            return unit["revision_status"]
         if state == "failed":
             return "failed"
         if status in {"completed", "partial_failed"}:

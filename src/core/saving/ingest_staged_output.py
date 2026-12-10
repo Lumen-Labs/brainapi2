@@ -32,12 +32,15 @@ def load_output(brain_id, root_id, output_ref):
     return document["operations"]
 
 
-def commit_output(brain_id, root_id, unit_id, attempt, operations):
+def commit_output(brain_id, root_id, unit_id, attempt, operations, *, revision_status=None):
     """Make immutable output eligible for publication under the current claim."""
     from src.core.saving.ingest_staging import complete_unit
 
     ref = save_output(brain_id, root_id, unit_id, attempt, operations)
-    return complete_unit(brain_id, root_id, unit_id, attempt, ref)
+    return complete_unit(
+        brain_id, root_id, unit_id, attempt, ref,
+        **({"revision_status": revision_status} if revision_status else {}),
+    )
 
 
 def discard_outputs(brain_id, root_id):
