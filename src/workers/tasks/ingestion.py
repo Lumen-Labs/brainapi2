@@ -1495,6 +1495,10 @@ _embedding_slots = None
 _embedding_slots_lock = threading.Lock()
 
 
+class _EmbeddingSlotsFull(Exception):
+    pass
+
+
 def _embedding_limiter():
     global _embedding_slots
     with _embedding_slots_lock:
@@ -1507,13 +1511,15 @@ class _EmbeddingSlot:
     def __init__(self):
         self._released = False
         self._lock = threading.Lock()
-        _embedding_limiter().acquire()
+        self._limiter = _embedding_limiter()
+        if not self._limiter.acquire(blocking=False):
+            raise _EmbeddingSlotsFull()
 
     def release(self):
         with self._lock:
             if not self._released:
                 self._released = True
-                _embedding_limiter().release()
+                self._limiter.release()
 
 
 def _start_embedding(fn, *args):
@@ -1559,14 +1565,13 @@ def _await_started_embedding(
             return current_future.result(timeout=timeout_seconds)
         except FutureTimeoutError as exc:
             last_timeout = exc
-            current_slot.release()
             if resubmit is None or attempt + 1 >= attempts:
                 break
-            _thread, current_future, current_slot = resubmit()
+            try:
+                _thread, current_future, current_slot = resubmit()
+            except _EmbeddingSlotsFull:
+                break
             del _thread
-        except Exception:
-            current_slot.release()
-            raise
     raise last_timeout
 
 
@@ -1819,11 +1824,15 @@ def process_architect_relationships(self, args: dict):
 
         def _fill_rel_jobs():
             while queued_rels and len(in_flight) < EMBEDDING_MAX_WORKERS:
-                rel = queued_rels.popleft()
-                thread, future, slot = _start_embedding(
-                    ingestion_manager.embed_rel_vector,
-                    rel,
-                )
+                rel = queued_rels[0]
+                try:
+                    thread, future, slot = _start_embedding(
+                        ingestion_manager.embed_rel_vector,
+                        rel,
+                    )
+                except _EmbeddingSlotsFull:
+                    break
+                queued_rels.popleft()
                 in_flight.append((thread, future, slot, rel))
 
         _fill_rel_jobs()
@@ -1873,7 +1882,7 @@ def process_architect_relationships(self, args: dict):
                 similar_v_rels = []
                 if v_rel_id is not None:
                     rel_vectors = vector_store_adapter.get_by_ids(
-                        [str(v_rel_id)],
+                        [v_rel_id],
                         store="relationships",
                         brain_id=brain_id,
                     )
@@ -2139,6 +2148,15 @@ def process_architect_relationships(self, args: dict):
                     {"relationship": rel_name, "message": str(e)}
                 )
             _fill_rel_jobs()
+
+        while queued_rels:
+            rel = queued_rels.popleft()
+            item_errors.append(
+                {
+                    "relationship": getattr(rel, "name", "unknown"),
+                    "message": "relationship embedding timed out",
+                }
+            )
 
         if item_errors:
             status = (

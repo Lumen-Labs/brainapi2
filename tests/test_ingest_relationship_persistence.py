@@ -630,6 +630,73 @@ def test_relationship_embeddings_cap_concurrency_at_ten(monkeypatch):
         slot.release()
 
 
+def test_hung_embeddings_never_exceed_ten_live_threads(monkeypatch):
+    from src.workers.tasks import ingestion as ingestion_mod
+
+    graph = RelGraph()
+    vectors = RelVectors()
+    hang = threading.Event()
+    peak = {"n": 0}
+    lock = threading.Lock()
+    stop = threading.Event()
+
+    def _live_embed_threads():
+        return sum(
+            1
+            for thread in threading.enumerate()
+            if thread.name == "ingest-embed" and thread.is_alive()
+        )
+
+    def hang_all(self, rel):
+        live = _live_embed_threads()
+        with lock:
+            peak["n"] = max(peak["n"], live)
+        hang.wait()
+        return _embed_rel(rel)
+
+    def sample():
+        while not stop.wait(0.005):
+            live = _live_embed_threads()
+            with lock:
+                peak["n"] = max(peak["n"], live)
+
+    sampler = threading.Thread(target=sample, daemon=True, name="embed-cap-sample")
+    sampler.start()
+
+    with ingestion_mod._embedding_slots_lock:
+        ingestion_mod._embedding_slots = threading.BoundedSemaphore(
+            ingestion_mod.EMBEDDING_MAX_WORKERS
+        )
+    _patch_persist(monkeypatch, graph, hang_all, vectors=vectors)
+    monkeypatch.delenv("STAGED_INGESTION_ENABLED", raising=False)
+    monkeypatch.setattr(ingestion_mod, "RELATIONSHIP_EMBEDDING_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(ingestion_mod, "RELATIONSHIP_EMBEDDING_TIMEOUT_RETRIES", 1)
+
+    args = _persist_args()
+    args["relationships"] = [
+        _relationship(f"rel-{i}", "WORKS_AT", f"person-{i}", f"org-{i}")
+        for i in range(15)
+    ]
+    try:
+        started = time.monotonic()
+        with pytest.raises(RuntimeError, match="relationship persistence failures"):
+            _run_persist(args)
+        elapsed = time.monotonic() - started
+        assert elapsed < 3.0
+        assert peak["n"] <= ingestion_mod.EMBEDDING_MAX_WORKERS
+        assert peak["n"] <= 10
+        live = [
+            thread
+            for thread in threading.enumerate()
+            if thread.name == "ingest-embed" and thread.is_alive()
+        ]
+        assert len(live) <= 10
+        assert all(thread.daemon for thread in live)
+    finally:
+        stop.set()
+        hang.set()
+
+
 def test_abandoned_embedding_threads_are_daemon(monkeypatch):
     from src.workers.tasks import ingestion as ingestion_mod
 

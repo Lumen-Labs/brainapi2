@@ -81,13 +81,8 @@ def string_to_int64(s: str) -> int:
 
 
 def _to_int_id(value) -> int:
-    if isinstance(value, int):
+    if isinstance(value, int) and not isinstance(value, bool):
         return value
-    if isinstance(value, str):
-        try:
-            return int(value)
-        except ValueError:
-            return string_to_int64(value)
     return string_to_int64(str(value))
 
 
@@ -383,7 +378,9 @@ class MilvusClient(VectorStoreClient):
         if not vector_ids:
             return {}
 
-        expr = "id in [" + ",".join(str(v) for v in vector_ids) + "]"
+        int_ids = [_to_int_id(item) for item in vector_ids]
+        orig_by_int = {_to_int_id(item): item for item in vector_ids}
+        expr = "id in [" + ",".join(str(item) for item in int_ids) + "]"
         queried = client.query(
             collection_name=store,
             filter=expr,
@@ -392,10 +389,18 @@ class MilvusClient(VectorStoreClient):
         id_to_emb: dict[str, list[float]] = {}
 
         for item in queried or []:
-            emb = item.get("embeddings") or item.get("embeddings")
-            uuid = item.get("id")
-            if emb is not None and uuid:
-                id_to_emb[uuid] = emb
+            emb = item.get("embeddings")
+            if emb is None:
+                continue
+            orig = item.get("uuid")
+            if orig in vector_ids:
+                id_to_emb[orig] = emb
+            queried_pk = item.get("id")
+            if queried_pk is None:
+                continue
+            mapped = orig_by_int.get(_to_int_id(queried_pk))
+            if mapped is not None:
+                id_to_emb[mapped] = emb
 
         data_batch = [id_to_emb.get(v_id) for v_id in vector_ids]
         if not any(data_batch):

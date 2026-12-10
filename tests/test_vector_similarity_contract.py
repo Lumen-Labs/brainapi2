@@ -233,6 +233,35 @@ class VectorSimilarityContractTests(unittest.TestCase):
         )
         self.assertEqual(found[0].id, "rel:stable-1")
 
+    def test_milvus_to_int_id_hashes_numeric_strings(self):
+        from src.lib.milvus.client import _to_int_id, string_to_int64
+
+        self.assertEqual(_to_int_id(42), 42)
+        self.assertEqual(_to_int_id("rel:stable-1"), string_to_int64("rel:stable-1"))
+        self.assertEqual(_to_int_id("12345"), string_to_int64("12345"))
+        self.assertNotEqual(_to_int_id("12345"), 12345)
+
+    def test_milvus_search_similar_by_ids_filters_derived_int_key(self):
+        from src.lib.milvus.client import MilvusClient, string_to_int64
+
+        client = MilvusClient.__new__(MilvusClient)
+        milvus = MagicMock()
+        milvus.query.return_value = []
+        client._get_client = MagicMock(return_value=milvus)
+        client._ensure_store = MagicMock()
+
+        result = client.search_similar_by_ids(
+            ["rel:stable-1"], "brain-a", "relationships", 0.5
+        )
+
+        expected = string_to_int64("rel:stable-1")
+        milvus.query.assert_called_once()
+        self.assertEqual(
+            milvus.query.call_args.kwargs["filter"],
+            f"id in [{expected}]",
+        )
+        self.assertEqual(result, {"rel:stable-1": []})
+
 
 if __name__ == "__main__":
     unittest.main()
