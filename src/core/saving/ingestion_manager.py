@@ -9,6 +9,7 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 -----
 """
 
+from src.core.saving.source_revision_lock import source_revision_checkpoint
 from src.adapters.embeddings import EmbeddingsAdapter
 from src.adapters.graph import GraphAdapter
 from src.adapters.embeddings import VectorStoreAdapter
@@ -102,6 +103,7 @@ class IngestionManager:
         if task_ids:
             v_sub.metadata["ingest_task_ids"] = list(task_ids)
         if v_sub.embeddings:
+            source_revision_checkpoint()
             v_ids = self.vector_store.add_vectors(
                 [v_sub], store="nodes", brain_id=brain_id
             )
@@ -153,6 +155,7 @@ class IngestionManager:
             if task_ids:
                 v_rel.metadata["ingest_task_ids"] = list(task_ids)
             if v_rel.embeddings:
+                source_revision_checkpoint()
                 v_ids = self.vector_store.add_vectors(
                     [v_rel], store="relationships", brain_id=brain_id
                 )

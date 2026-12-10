@@ -1,13 +1,16 @@
 """Regression cases for separate publication and valid-time axes."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from threading import Event, Lock
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from src.constants.data import TextChunk
-from src.core.saving import ingest_effects
+from src.core.saving import ingest_effects, source_revision_lock
 from src.core.saving.effective_dates import INGEST_REFERENCE
 from src.core.saving.validity import chunk_is_valid_at, parse_instant
 from src.workers.tasks import ingestion
@@ -15,6 +18,17 @@ from src.workers.tasks import ingestion
 
 @pytest.fixture
 def ingest_revision(monkeypatch, capsys):
+    monkeypatch.delenv("INGEST_PUBLICATION_LOCK_DIR", raising=False)
+    locks = {}
+
+    def redis_lock(key, *, blocking_timeout, **_):
+        mutex = locks.setdefault(key, Lock())
+        return SimpleNamespace(
+            acquire=lambda **_: mutex.acquire(timeout=blocking_timeout),
+            owned=mutex.locked, reacquire=mutex.locked, release=mutex.release,
+        )
+
+    monkeypatch.setattr(source_revision_lock, "_redis_client", lambda: SimpleNamespace(lock=redis_lock))
     monkeypatch.setenv("INGEST_EFFECTIVE_DATES_ENABLED", "1")
     monkeypatch.delenv("PROGRESSIVE_INGESTION_ENABLED", raising=False)
     monkeypatch.setattr(ingest_effects, "remember", Mock())
@@ -52,14 +66,21 @@ def ingest_revision(monkeypatch, capsys):
 
     monkeypatch.setattr(ingestion, "_save_source", save)
 
-    def run(text, *, published=None, received="2027-02-01T10:00:00Z", staged=False):
+    def run(
+        text, *, published=None, received="2027-02-01T10:00:00Z",
+        staged=False, override=False, explicit=None,
+    ):
         task_id = str(len(tasks))
         args = {
             "data": {"data_type": "text", "text_data": text},
             "brain_id": "test-brain",
             "source_timestamp": published,
-            "meta_keys": {"source_id": "test-policy"},
+            "meta_keys": {
+                "source_id": "test-policy",
+                **({"valid_at": explicit} if explicit else {}),
+            },
             "skip_enrichment": True,
+            "revision_override": override,
             INGEST_REFERENCE: received,
         }
         result = ingestion._ingest_data(
@@ -191,3 +212,93 @@ def test_undated_correction_preserves_latest_dated_order(ingest_revision, delaye
                    published="2027-04-05", received="2027-04-09T00:00:00Z")
     assert not newer.get("revision_status")
     assert chunks[-1].text == "Later dated policy says Tier 4."
+
+
+
+def test_named_direct_writers_wait_for_previous_publication(ingest_revision, monkeypatch):
+    run, chunks, _ = ingest_revision
+    first_holds_guard, second_attempted, release = Event(), Event(), Event()
+    observed = []
+    real_guard = source_revision_lock.source_revision_guard
+    real_save = ingestion._save_source
+
+    @contextmanager
+    def guard(brain, source):
+        if first_holds_guard.is_set():
+            second_attempted.set()
+        with real_guard(brain, source):
+            yield
+
+    def save(payload, text, task_id):
+        observed.append(text)
+        if text == "First policy":
+            first_holds_guard.set()
+            assert release.wait(5)
+        return real_save(payload, text, task_id)
+
+    monkeypatch.setattr(source_revision_lock, "source_revision_guard", guard)
+    monkeypatch.setattr(ingestion, "_save_source", save)
+    with ThreadPoolExecutor(2) as workers:
+        first = workers.submit(run, "First policy", published="2027-01-01")
+        try:
+            assert first_holds_guard.wait(5)
+            second = workers.submit(run, "Second policy", published="2027-02-01")
+            assert second_attempted.wait(5)
+            assert observed == ["First policy"]
+        finally:
+            release.set()
+        assert first.result(timeout=5)[0]["status"] == "completed"
+        assert second.result(timeout=5)[0]["status"] == "completed"
+    assert [chunk.text for chunk in chunks if not chunk.metadata.get("valid_to")] == ["Second policy"]
+    assert chunks[0].metadata["valid_to"] == "2027-02-01T00:00:00Z"
+
+
+@pytest.mark.parametrize("coarse", ["March 2027", "2027"])
+def test_coarse_replacement_needs_an_exact_day(ingest_revision, coarse):
+    run, chunks, _ = ingest_revision
+    run("Existing policy", published="2027-01-01", received="2027-01-02T00:00:00Z")
+
+    text = f"The corrected policy is effective in {coarse}."
+    state, _ = run(text, override=True)
+    assert state["revision_status"] == "skipped_ambiguous"
+    assert "meta_keys.valid_at" in state["revision_hint"]
+    assert len(chunks) == 1 and not chunks[0].metadata.get("valid_to")
+
+    state, _ = run(text, explicit="2027-03-15")
+    assert not state.get("revision_status")
+    assert chunks[0].metadata["valid_to"] == chunks[1].metadata["valid_from"] == "2027-03-15T00:00:00Z"
+
+
+def test_override_resolves_tie_without_overriding_known_staleness(ingest_revision):
+    run, chunks, _ = ingest_revision
+    date = "2027-01-01"
+    received = "2027-01-01T10:00:00Z"
+    run("First policy", published=date, received=received)
+    state, _ = run("Replacement policy", published=date, received=received)
+    assert state["revision_status"] == "skipped_ambiguous"
+    assert "revision_override=true" in state["revision_hint"]
+    state, _ = run("Replacement policy", published=date, received=received, override=True)
+    assert not state.get("revision_status")
+    assert chunks[-1].metadata["revision_override_applied"] is True
+    state, _ = run("Stale policy", published="2026-01-01", override=True)
+    assert state["revision_status"] == "skipped_stale"
+    assert len(chunks) == 2
+
+
+
+def test_direct_lock_timeout_is_a_retryable_task_failure(ingest_revision, monkeypatch):
+    run, chunks, _ = ingest_revision
+
+    @contextmanager
+    def busy(*_):
+        raise source_revision_lock.SourceRevisionLockUnavailable(source_revision_lock.LOCK_TIMEOUT)
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(source_revision_lock, "source_revision_guard", busy)
+    with pytest.raises(source_revision_lock.SourceRevisionLockUnavailable):
+        run("Waiting on a named source")
+    state = json.loads(ingestion.cache_adapter.get("task:0", brain_id="test-brain"))
+    assert state["status"] == "failed"
+    assert state["error_code"] == source_revision_lock.LOCK_TIMEOUT
+    assert state["retryable"] is True and "Retry" in state["error"]
+    assert not chunks

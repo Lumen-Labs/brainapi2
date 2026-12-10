@@ -2,6 +2,8 @@
 
 
 def public_items(run):
+    from src.core.saving.effective_dates import REVISION_HINT
+
     status = run["status"]
 
     def item_state(unit):
@@ -29,6 +31,10 @@ def public_items(run):
             "index": unit["ordinal"],
             "status": item_state(unit),
             **({"error": unit["error"]} if unit.get("error") else {}),
+            **({"error_code": unit["error_code"], "retryable": True}
+               if unit.get("retryable") else {}),
+            **({"revision_hint": REVISION_HINT}
+               if unit.get("revision_status") == "skipped_ambiguous" else {}),
         }
         for unit in sorted(run["units"].values(), key=lambda u: u["ordinal"])
     ]

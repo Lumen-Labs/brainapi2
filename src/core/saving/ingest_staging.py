@@ -479,11 +479,45 @@ def next_publication_unit(brain_id, root_id):
     units = _completed_units(run)
     if cursor >= len(units):
         return None
+    unit = units[cursor]
     return {
         "cursor": cursor,
         "operation_id": publication_operation_id(root_id, cursor),
-        "output_ref": units[cursor]["output_ref"],
+        "output_ref": unit["output_ref"],
+        "unit_id": next(key for key, value in run["units"].items() if value is unit),
     }
+
+
+def record_revision_publication_check(brain_id, root_id, cursor, unit_id, outcome):
+    """Persist the decision before replay; a crash must not recheck its own writes."""
+    from src.core.saving.source_revision_lock import LOCK_FAILURES
+
+    failure = {
+        "revision_status": "failed", "error_code": outcome,
+        "error": LOCK_FAILURES[outcome], "retryable": True,
+    } if outcome in LOCK_FAILURES else {}
+    def transition(run):
+        unit = run.get("units", {}).get(unit_id, {})
+        if (
+            run["status"] != "publishing"
+            or run["publication_cursor"] != cursor
+            or unit.get("state") != "complete"
+            or unit.get("revision_publication_check") is not None
+        ):
+            return None
+        revised = {
+            **unit,
+            "revision_publication_check": outcome,
+            **({"revision_status": outcome} if outcome != "approved" else {}),
+            **failure,
+        }
+        return {"units": {**run["units"], unit_id: revised}}
+
+    run = ingest_cancellation._change(brain_id, root_id, transition)
+    decided = (run or {}).get("units", {}).get(unit_id, {}).get("revision_publication_check")
+    if decided is None:
+        raise RuntimeError("Could not record staged source revision check")
+    return decided
 
 
 def advance_publication(brain_id, root_id, cursor):
@@ -523,7 +557,9 @@ def units_to_unpublish(brain_id, root_id):
 def _terminal_units(run):
     return {
         unit_id: {
-            k: unit[k] for k in ("state", "ordinal", "error", "revision_status") if k in unit
+            k: unit[k]
+            for k in ("state", "ordinal", "error", "error_code", "retryable", "revision_status")
+            if k in unit
         }
         for unit_id, unit in run["units"].items()
     }
@@ -532,8 +568,14 @@ def _terminal_units(run):
 def _published_status(run):
     if run.get("mode"):
         return "cancelled"
-    partial = run.get("ocr_partial") or (
-        run.get("text_batch") and any(u["state"] == "failed" for u in run["units"].values())
+    units = run["units"].values()
+    failures = sum(u.get("revision_status") == "failed" for u in units)
+    if failures and all(
+        u.get("revision_status") == "failed" or u["state"] == "failed" for u in units
+    ):
+        return "failed"
+    partial = run.get("ocr_partial") or failures or (
+        run.get("text_batch") and any(u["state"] == "failed" for u in units)
     )
     return "partial_failed" if partial else "completed"
 

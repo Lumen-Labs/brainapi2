@@ -673,6 +673,15 @@ async def ingest_data(
     context = pipeline_context(request, brain_id, task_id)
 
     try:
+        if data.revision_override:
+            from src.core.saving.effective_dates import enabled
+
+            if not enabled():
+                raise HTTPException(409, "Effective-date revisions are not enabled")
+            meta = {key.lower(): value for key, value in (data.meta_keys or {}).items()}
+            source_id = meta.get("source_id")
+            if not isinstance(source_id, str) or not source_id.strip():
+                raise HTTPException(422, "revision_override requires meta_keys.source_id")
         handled = await _maybe_parser_callback(
             data, brain_id, task_id, context, flow_task_identifier,
         )
