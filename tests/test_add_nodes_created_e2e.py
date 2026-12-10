@@ -2,6 +2,7 @@
 
 Skipped unless Neo4j or Postgres is reachable in this environment.
 Run with NEO4J_E2E_REQUIRED=1 or PROGRESSIVE_POSTGRES_TEST_URI / INGEST_TEST_POSTGRES=1.
+Community Neo4j only has the `neo4j` database.
 """
 
 from __future__ import annotations
@@ -14,13 +15,54 @@ import pytest
 
 from src.constants.kg import Node
 
+BRAIN_ID = "neo4j"
+
+ENV_DEFAULTS = {
+    "BRAINPAT_TOKEN": "test-token",
+    "MODELS_MODE": "local",
+    "EMBEDDINGS_LOCAL_MODEL": "local-model",
+    "EMBEDDINGS_SMALL_MODEL": "small-model",
+    "EMBEDDING_NODES_DIMENSION": "3",
+    "EMBEDDING_TRIPLETS_DIMENSION": "3",
+    "EMBEDDING_OBSERVATIONS_DIMENSION": "3",
+    "EMBEDDING_DATA_DIMENSION": "3",
+    "EMBEDDING_RELATIONSHIPS_DIMENSION": "3",
+    "REDIS_HOST": "localhost",
+    "REDIS_PORT": "6379",
+    "NEO4J_HOST": "localhost",
+    "NEO4J_PORT": "7687",
+    "NEO4J_USERNAME": "neo4j",
+    "NEO4J_PASSWORD": "password",
+    "MILVUS_HOST": "localhost",
+    "MILVUS_PORT": "19530",
+    "MONGO_CONNECTION_STRING": "mongodb://localhost:27017",
+    "CELERY_WORKER_CONCURRENCY": "1",
+    "OLLAMA_HOST": "localhost",
+    "OLLAMA_PORT": "11434",
+    "OLLAMA_LLM_SMALL_MODEL": "small",
+    "OLLAMA_LLM_LARGE_MODEL": "large",
+}
+for key, value in ENV_DEFAULTS.items():
+    os.environ.setdefault(key, value)
+
 
 def _neo4j_required() -> bool:
     flag = os.getenv("NEO4J_E2E_REQUIRED", "")
     return flag.lower() in {"1", "true", "yes"} or os.getenv("CI") == "true"
 
 
+def _apply_neo4j_env() -> None:
+    from src.config import config
+
+    config.neo4j.host = os.getenv("NEO4J_HOST", config.neo4j.host)
+    config.neo4j.port = os.getenv("NEO4J_PORT", config.neo4j.port)
+    config.neo4j.username = os.getenv("NEO4J_USERNAME", config.neo4j.username)
+    config.neo4j.password = os.getenv("NEO4J_PASSWORD", config.neo4j.password)
+    config.graph_raw_write_enabled = False
+
+
 def _neo4j_connectable() -> bool:
+    _apply_neo4j_env()
     try:
         from neo4j import GraphDatabase
         from src.config import config
@@ -115,16 +157,15 @@ def test_neo4j_add_nodes_created_flag_under_concurrency():
     from src.lib.neo4j.client import Neo4jClient
 
     client = Neo4jClient()
-    brain_id = f"created{uuid4().hex[:12]}"
     node_uuid = f"alice-{uuid4().hex[:8]}"
     try:
-        client.ensure_database(brain_id)
-        _assert_single_creator(client, brain_id, node_uuid)
+        client.ensure_database(BRAIN_ID)
+        _assert_single_creator(client, BRAIN_ID, node_uuid)
     finally:
         try:
             client._run_query(
                 "MATCH (n {uuid: $uuid}) DETACH DELETE n",
-                brain_id,
+                BRAIN_ID,
                 {"uuid": node_uuid},
             )
         except Exception:
