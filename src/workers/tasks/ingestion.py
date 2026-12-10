@@ -1495,8 +1495,26 @@ _embedding_slots = None
 _embedding_slots_lock = threading.Lock()
 
 
+def _abandoned_embed_count():
+    return sum(
+        1
+        for thread in threading.enumerate()
+        if thread.name == "ingest-embed" and thread.is_alive()
+    )
+
+
+def _capacity_exhausted_message(abandoned=None):
+    if abandoned is None:
+        abandoned = _abandoned_embed_count()
+    return (
+        f"embedding capacity exhausted ({abandoned} abandoned embeddings still running)"
+    )
+
+
 class _EmbeddingSlotsFull(Exception):
-    pass
+    def __init__(self, abandoned=None):
+        self.abandoned = _abandoned_embed_count() if abandoned is None else abandoned
+        super().__init__(_capacity_exhausted_message(self.abandoned))
 
 
 def _embedding_limiter():
@@ -1512,7 +1530,7 @@ class _EmbeddingSlot:
         self._released = False
         self._lock = threading.Lock()
         self._limiter = _embedding_limiter()
-        if not self._limiter.acquire(blocking=False):
+        if not self._limiter.acquire(timeout=RELATIONSHIP_EMBEDDING_TIMEOUT_SECONDS):
             raise _EmbeddingSlotsFull()
 
     def release(self):
@@ -1558,20 +1576,25 @@ def _await_started_embedding(
     )
     retries = RELATIONSHIP_EMBEDDING_TIMEOUT_RETRIES if retries is None else retries
     attempts = 1 + max(0, int(retries))
-    current_future, current_slot = future, slot
+    current_thread, current_future, current_slot = thread, future, slot
     last_timeout = None
     for attempt in range(attempts):
         try:
             return current_future.result(timeout=timeout_seconds)
         except FutureTimeoutError as exc:
             last_timeout = exc
+            if current_thread is not None and current_thread.is_alive():
+                abandoned = _abandoned_embed_count()
+                print(
+                    f"[!] Embedding timed out; {abandoned} abandoned ingest-embed "
+                    f"thread(s) still running"
+                )
             if resubmit is None or attempt + 1 >= attempts:
                 break
             try:
-                _thread, current_future, current_slot = resubmit()
+                current_thread, current_future, current_slot = resubmit()
             except _EmbeddingSlotsFull:
                 break
-            del _thread
     raise last_timeout
 
 
@@ -1830,7 +1853,8 @@ def process_architect_relationships(self, args: dict):
                         ingestion_manager.embed_rel_vector,
                         rel,
                     )
-                except _EmbeddingSlotsFull:
+                except _EmbeddingSlotsFull as exc:
+                    print(f"[!] {exc}")
                     break
                 queued_rels.popleft()
                 in_flight.append((thread, future, slot, rel))
@@ -1995,6 +2019,11 @@ def process_architect_relationships(self, args: dict):
                                 ),
                             )
                         )
+                    except _EmbeddingSlotsFull as exc:
+                        print(
+                            f"[!] Node embedding skipped for {node_data.name}: {exc}"
+                        )
+                        continue
                     except FutureTimeoutError:
                         print(
                             f"[!] Node embedding future timed out for {node_data.name}, skipping"
@@ -2149,12 +2178,13 @@ def process_architect_relationships(self, args: dict):
                 )
             _fill_rel_jobs()
 
+        leftover_message = _capacity_exhausted_message()
         while queued_rels:
             rel = queued_rels.popleft()
             item_errors.append(
                 {
                     "relationship": getattr(rel, "name", "unknown"),
-                    "message": "relationship embedding timed out",
+                    "message": leftover_message,
                 }
             )
 

@@ -697,7 +697,7 @@ def test_hung_embeddings_never_exceed_ten_live_threads(monkeypatch):
         hang.set()
 
 
-def test_abandoned_embedding_threads_are_daemon(monkeypatch):
+def test_abandoned_embedding_threads_are_daemon(monkeypatch, capsys):
     from src.workers.tasks import ingestion as ingestion_mod
 
     graph = RelGraph()
@@ -728,6 +728,82 @@ def test_abandoned_embedding_threads_are_daemon(monkeypatch):
         ]
         assert live
         assert all(thread.daemon for thread in live)
+        captured = capsys.readouterr().out
+        assert "abandoned ingest-embed" in captured
+        assert "still running" in captured
+    finally:
+        hang.set()
+
+
+def test_embedding_waits_when_slots_held_briefly(monkeypatch):
+    from src.workers.tasks import ingestion as ingestion_mod
+
+    graph = RelGraph()
+    vectors = RelVectors()
+    limiter = ingestion_mod._embedding_limiter()
+    held = ingestion_mod.EMBEDDING_MAX_WORKERS
+    for _ in range(held):
+        assert limiter.acquire(blocking=False)
+
+    released = threading.Event()
+
+    def release_soon():
+        time.sleep(0.15)
+        for _ in range(held):
+            limiter.release()
+        released.set()
+
+    threading.Thread(target=release_soon, daemon=True).start()
+    _patch_persist(monkeypatch, graph, vectors=vectors)
+    monkeypatch.delenv("STAGED_INGESTION_ENABLED", raising=False)
+    monkeypatch.setattr(ingestion_mod, "RELATIONSHIP_EMBEDDING_TIMEOUT_SECONDS", 1.0)
+    monkeypatch.setattr(ingestion_mod, "RELATIONSHIP_EMBEDDING_TIMEOUT_RETRIES", 0)
+
+    started = time.monotonic()
+    result = _run_persist(_persist_args())
+    elapsed = time.monotonic() - started
+
+    assert result == "persist-1"
+    assert set(graph.edges) == {"rel-1", "rel-2"}
+    assert elapsed >= 0.1
+    assert elapsed < 2.0
+    assert released.wait(timeout=2)
+
+
+def test_embedding_capacity_exhausted_when_slots_held_by_hung_threads(monkeypatch, capsys):
+    from src.workers.tasks import ingestion as ingestion_mod
+
+    hang = threading.Event()
+    holders = []
+    try:
+        for _ in range(ingestion_mod.EMBEDDING_MAX_WORKERS):
+            holders.append(ingestion_mod._start_embedding(lambda: hang.wait()))
+
+        graph = RelGraph()
+        vectors = RelVectors()
+        store, _vectors = _patch_persist(monkeypatch, graph, vectors=vectors)
+        monkeypatch.delenv("STAGED_INGESTION_ENABLED", raising=False)
+        monkeypatch.setattr(ingestion_mod, "RELATIONSHIP_EMBEDDING_TIMEOUT_SECONDS", 0.2)
+        monkeypatch.setattr(ingestion_mod, "RELATIONSHIP_EMBEDDING_TIMEOUT_RETRIES", 0)
+
+        started = time.monotonic()
+        with pytest.raises(RuntimeError, match="relationship persistence failures"):
+            _run_persist(_persist_args())
+        elapsed = time.monotonic() - started
+        assert elapsed < 2.0
+        assert graph.edges == {}
+
+        payload = json.loads(store[("task:ingest-1", "brain")])
+        messages = [item.get("message", "") for item in payload["errors"]]
+        assert messages
+        assert all("embedding capacity exhausted" in msg for msg in messages)
+        assert all("timed out" not in msg for msg in messages)
+        assert any("10 abandoned embeddings still running" in msg for msg in messages)
+
+        captured = capsys.readouterr().out
+        assert "embedding capacity exhausted" in captured
+        assert "10 abandoned embeddings still running" in captured
+        assert len(holders) == ingestion_mod.EMBEDDING_MAX_WORKERS
     finally:
         hang.set()
 
