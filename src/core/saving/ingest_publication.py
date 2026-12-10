@@ -18,6 +18,7 @@ from src.core.saving.ingest_staging import (
     next_publication_unit,
     publication_operation_id,
     record_graph_touch,
+    record_revision_publication_check,
     rollback_done_ids,
     set_rollback_reason,
     units_to_unpublish,
@@ -598,14 +599,25 @@ def rollback_graph_operation(
     raise GraphRollbackUnsafe(f"Unsupported staged graph rollback {method}")
 
 
+def _starts_with_revision_check(operations):
+    return bool(operations and isinstance(operations[0], dict)
+                and operations[0].get("adapter") == "revision")
+
+
 def publish_next_unit(brain_id, root_id, replay_operation):
     """Advance the cursor only after all replay handlers report durable success."""
     unit = next_publication_unit(brain_id, root_id)
     if unit is None:
         return False
     operations = load_output(brain_id, root_id, unit["output_ref"])
-    for index, operation in enumerate(operations):
-        replay_operation(brain_id, f'{unit["operation_id"]}:{index}', operation)
+    start = 0
+    if _starts_with_revision_check(operations):
+        outcome = replay_operation(
+            brain_id, f'{unit["operation_id"]}:0', {**operations[0], "unit": unit},
+        )
+        start = 1 if outcome == "approved" else len(operations)
+    for index in range(start, len(operations)):
+        replay_operation(brain_id, f'{unit["operation_id"]}:{index}', operations[index])
     advance_publication(brain_id, root_id, unit["cursor"])
     return True
 
@@ -627,6 +639,8 @@ def _collect_prior_conflict_touches(brain_id, root_id, fact_ids, subject_uuids):
     """Add already-published units to ingest conflict scope. True if a read failed."""
     incomplete = False
     for unit in ingest_staging.published_units_before_cursor(brain_id, root_id):
+        if unit.get("revision_publication_check") == "skipped_ambiguous":
+            continue
         try:
             prior = load_output(brain_id, root_id, unit["output_ref"])
         except Exception:
@@ -653,6 +667,29 @@ def publish_staged_run(brain_id, root_id, acquire_gate, data_client, vector_clie
     subject_uuids = []
 
     def replay(target, operation_id, operation):
+        if operation["adapter"] == "revision":
+            from src.core.saving.source_passages import current_revision_ids
+
+            if operation["method"] != "check_basis":
+                raise ValueError("Unsupported staged source revision operation")
+            unit = operation["unit"]
+            run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
+            previous = (run or {}).get("units", {}).get(unit["unit_id"], {})
+            decided = previous.get("revision_publication_check")
+            if decided is not None:
+                return decided
+            args = operation["args"]
+            live = current_revision_ids(data_client, brain_id, args["source_key"])
+            outcome = "approved" if live == args["chunk_ids"] else "skipped_ambiguous"
+            decided = record_revision_publication_check(
+                brain_id, root_id, unit["cursor"], unit["unit_id"], outcome,
+            )
+            if decided != "approved":
+                logger.warning(
+                    "Staged source changed before publication task=%s revision_status=%s",
+                    root_id, decided,
+                )
+            return decided
         fact_id, subject_uuid = _conflict_touches(operation)
         if fact_id:
             fact_ids.append(str(fact_id))
@@ -713,8 +750,15 @@ def _rollback_steps(brain_id, root_id):
     steps = []
     for cursor, unit in reversed(list(enumerate(units_to_unpublish(brain_id, root_id)))):
         operations = load_output(brain_id, root_id, unit["output_ref"])
+        if (
+            _starts_with_revision_check(operations)
+            and unit.get("revision_publication_check") != "approved"
+        ):
+            continue  # This unit never started applying writes.
         base = publication_operation_id(root_id, cursor)
         for index, operation in reversed(list(enumerate(operations))):
+            if operation["adapter"] == "revision":
+                continue
             operation_id = f"{base}:{index}"
             steps.append((operation, ledger.get(operation_id), operation_id))
     return steps

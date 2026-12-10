@@ -192,7 +192,12 @@ does not implement client rate limiting; the checked-in gateway owns the
 
 Set `INGEST_EFFECTIVE_DATES_ENABLED=1` on API and ingestion-worker processes
 together. The flag defaults to off. This affects new ingests only, not a
-migration or a change to the meaning of older undated rows.
+migration or a change to the meaning of older undated rows. Before enabling
+the flag, configure the same shared, writable, flock-capable
+`INGEST_PUBLICATION_LOCK_DIR` on all workers and API replicas, even on a
+non-staged deployment. Keep flag/volume config consistent across replicas
+and drain old staged runs before changing the flag or rolling out mixed worker
+versions.
 
 - Precedence: explicit `valid_at` (or canonical `valid_from` when no
   `valid_at` is supplied) wins. An unambiguous exact day from an explicit
@@ -228,3 +233,18 @@ migration or a change to the meaning of older undated rows.
   before its start has an empty valid-time interval. A task that makes no
   change due to order reports `revision_status: skipped_stale` or
   `skipped_ambiguous` (batch documents report this as their item status).
+- A replacement whose effective date resolves only to a month or year
+  does not publish over an existing source. Do not infer the old revision's
+  end from the conservative read boundary of a coarse date. Provide a real
+  day in `meta_keys.valid_at` to apply the correction. New sources can still
+  record coarse dates without closing another version.
+- Named direct revisions are serialized through publication. Staged runs
+  check that the source still has the same current revision set before any
+  writes; if it changed, the task reports `skipped_ambiguous`. Read the new
+  current version and resubmit to restage against it. Recovery resumes an
+  already approved staged replay under its existing publication gate.
+- For an ambiguous publication tie you have reviewed, resubmit
+  `POST /ingest/` with the same `meta_keys.source_id` and top-level
+  `"revision_override": true`. This is opt-in per request. It cannot
+  override known stale publication, replace a coarse date with an invented
+  day, or bypass a staged publication's source-change check.

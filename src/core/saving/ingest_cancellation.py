@@ -101,6 +101,10 @@ def public_state(brain_id, task_id, payload):
             revision_status = next(iter(units.values())).get("revision_status")
             if revision_status:
                 extra["revision_status"] = revision_status
+                if revision_status == "skipped_ambiguous":
+                    from src.core.saving.effective_dates import REVISION_HINT
+
+                    extra["revision_hint"] = REVISION_HINT
         if run.get("rollback_reason"):
             extra["rollback_reason"] = run["rollback_reason"]
         if run.get("error"):

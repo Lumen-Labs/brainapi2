@@ -2,14 +2,28 @@
 
 import fcntl
 import hashlib
+import json
 import os
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from src.core.saving.ingest_cancellation import _change
 from src.core.saving.pipeline_store import collection
 
 _GATE_ID = "publication"
+_admitted_workers = ContextVar("ingest_admitted_workers", default=frozenset())
+
+
+@contextmanager
+def source_revision_guard(brain_id, source_key):
+    """Serialize named-source writers on the shared deployment lock volume."""
+    directory = Path(os.environ["INGEST_PUBLICATION_LOCK_DIR"])
+    key = hashlib.sha256(json.dumps([brain_id, source_key]).encode()).hexdigest()
+    with (directory / f"source-{key}").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
 
 
 def _gates(brain_id):
@@ -89,9 +103,16 @@ def guard_worker(brain_from_args):
                 return fn(task, *args, **kwargs)
 
             brain_id = brain_from_args(*args, **kwargs)
+            admitted = _admitted_workers.get()
+            if brain_id in admitted:
+                return fn(task, *args, **kwargs)
             try:
                 with brain_access(brain_id):
-                    return fn(task, *args, **kwargs)
+                    token = _admitted_workers.set(admitted | {brain_id})
+                    try:
+                        return fn(task, *args, **kwargs)
+                    finally:
+                        _admitted_workers.reset(token)
             except BrainPublicationBusy as exc:
                 raise task.retry(exc=exc, countdown=5, max_retries=17_280) from exc
 

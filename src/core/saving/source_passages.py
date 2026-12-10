@@ -129,6 +129,17 @@ def source_key_from_meta(meta: dict | None) -> str | None:
     return text or None
 
 
+def shared_source_key(meta: dict | None) -> str | None:
+    key = source_key_from_meta(meta)
+    return key if key and (
+        not key.startswith(UNTITLED_KEY_PREFIX) or (meta or {}).get("source_id")
+    ) else None
+
+
+def current_revision_ids(adapter, brain_id, source_key) -> list[str]:
+    return sorted(_chunk_ids(_current_chunks(adapter, brain_id, source_key)))
+
+
 def visible_passage_body(
     metadata: dict | None,
     text: str | None,
@@ -197,6 +208,8 @@ def prepare_source_revision(
     recorded_at: str | None = None,
     effective_close_at: str | None = None,
     order_by_publication: bool = False,
+    revision_override: bool = False,
+    on_revision_basis: Callable[[str, list[str]], None] | None = None,
     out_superseded: list[str] | None = None,
 ) -> Revision:
     """Collect older current chunk ids for this key, or report an unchanged hash.
@@ -241,11 +254,19 @@ def prepare_source_revision(
     same = [chunk for chunk in current if str(chunk.id) in same_ids]
     closed_at = effective_close_at or (_stamp(source_timestamp) if source_timestamp else ingest_at)
     if order_by_publication:
+        from src.core.saving.effective_dates import COARSE_PRECISIONS
+
+        # Do not let a caller-supplied metadata key masquerade as an override.
+        meta_keys.pop("revision_override_applied", None)
         orders = [_publication_order(chunk, publication, received) for chunk in stale]
         if -1 in orders:
             return "skipped_stale"
-        if 0 in orders or None in orders:
+        if stale and meta_keys.get("valid_at_precision") in COARSE_PRECISIONS:
             return "skipped_ambiguous"
+        if 0 in orders or None in orders:
+            if not revision_override:
+                return "skipped_ambiguous"
+            meta_keys["revision_override_applied"] = True
         candidates = [publication, *(_publication_watermark(chunk) for chunk in current)]
         watermark = max((value for value in candidates if value is not None), default=None)
         if watermark is not None:
@@ -254,6 +275,8 @@ def prepare_source_revision(
             meta_keys.pop(_PUBLICATION_WATERMARK, None)
     elif publication is not None and _current_is_newer(current, publication):
         return "unchanged"
+    if on_revision_basis and (not same or stale):
+        on_revision_basis(source_key, sorted(_chunk_ids(current)))
     if same:
         _record_superseded(
             out_superseded,

@@ -15,7 +15,6 @@ import os
 import tempfile
 import time
 import tomllib
-from contextvars import copy_context
 from concurrent.futures import (
     Future,
     ThreadPoolExecutor,
@@ -23,6 +22,8 @@ from concurrent.futures import (
 from concurrent.futures import (
     TimeoutError as FutureTimeoutError,
 )
+from contextlib import ExitStack
+from contextvars import copy_context
 from pathlib import Path
 from typing import List, Optional, Tuple, TypedDict
 from uuid import uuid4
@@ -784,12 +785,15 @@ def _invalidate_superseded_relationships(
     neighbors = _relationship_neighbor_map(
         relationship, brain_id=brain_id, neighbors=neighbors
     )
+    from src.core.saving.effective_dates import COARSE_PRECISIONS, enabled
     from src.core.saving.numeric_literals import amounts_differ
     from src.core.saving.validity_cardinality import (
         existing_edge_from_superseded_source,
         should_close_outgoing_edge,
     )
 
+    if enabled() and (relationship.properties or {}).get("valid_at_precision") in COARSE_PRECISIONS:
+        return
     pairs = (neighbors or {}).get(relationship.tail.uuid) or []
     valid_at = (relationship.properties or {}).get("valid_at") or (
         relationship.properties or {}
@@ -1138,6 +1142,7 @@ def _ingest_data(self, args, *, staged=False):
     started_at_ms = now_ms()
     cost_ledger = None
     new_chunk_id = None
+    revision_guards = ExitStack()
     try:
         payload = IngestionTaskArgs(**args)
         from src.config import validate_pipeline_mode
@@ -1183,12 +1188,13 @@ def _ingest_data(self, args, *, staged=False):
         from src.core.saving.source_passages import (
             assign_revision_source_key,
             prepare_source_revision,
+            shared_source_key,
             source_key_from_meta,
         )
         from src.core.saving.validity import format_instant, parse_instant, stamp_valid_from, utc_now
 
         from src.core.saving.effective_dates import (
-            EffectiveEvidence, apply_effective_stamp, enabled as effective_dates_enabled,
+            REVISION_HINT, EffectiveEvidence, apply_effective_stamp, enabled as effective_dates_enabled,
         )
 
         superseded_ids: list[str] = []
@@ -1233,6 +1239,22 @@ def _ingest_data(self, args, *, staged=False):
                 recorded_at=recorded_at,
                 extracted=evidence.for_passage(),
             )
+        shared_key = shared_source_key(payload.meta_keys) if effective_dates else None
+        if shared_key and not staged:
+            from src.core.saving.ingest_access_gate import source_revision_guard
+
+            revision_guards.enter_context(source_revision_guard(payload.brain_id, shared_key))
+
+        def capture_basis(key, chunk_ids):
+            from src.core.saving.ingest_write_buffer import capture_operation
+
+            if not capture_operation(payload.brain_id, {
+                "adapter": "revision",
+                "method": "check_basis",
+                "args": {"source_key": key, "chunk_ids": chunk_ids},
+            }):
+                raise RuntimeError("Missing staging buffer for source revision")
+
         revision = prepare_source_revision(
             data_adapter,
             brain_id=payload.brain_id,
@@ -1243,6 +1265,11 @@ def _ingest_data(self, args, *, staged=False):
             effective_close_at=_source_revision_time(payload.source_timestamp, payload.meta_keys)
             if effective_dates else None,
             order_by_publication=effective_dates,
+            revision_override=bool(
+                shared_key and payload.revision_override
+                and str(payload.meta_keys.get("source_id") or "").strip() == shared_key
+            ),
+            on_revision_basis=capture_basis if staged and shared_key else None,
             out_superseded=superseded_ids,
         )
         if revision in {"unchanged", "skipped_stale", "skipped_ambiguous"}:
@@ -1260,7 +1287,12 @@ def _ingest_data(self, args, *, staged=False):
                 "completed",
                 stage="completed",
                 group_tracking=payload.group_tracking,
-                **({"extra": {"revision_status": revision}} if skipped else {}),
+                **({
+                    "extra": {
+                        "revision_status": revision,
+                        **({"revision_hint": REVISION_HINT} if revision == "skipped_ambiguous" else {}),
+                    },
+                } if skipped else {}),
             )
             return revision if staged and skipped else self.request.id
 
@@ -1407,7 +1439,9 @@ def _ingest_data(self, args, *, staged=False):
                 new_chunk_id,
             )
         )
-        if staged:
+        if staged or shared_key:
+            # Named direct revisions must keep the same guard through closure
+            # and finalization, not release it before a queued child starts.
             for step in steps:
                 checkpoint()
                 step.type.run(*step.args, **step.kwargs)
@@ -1455,7 +1489,8 @@ def _ingest_data(self, args, *, staged=False):
             extra=extra,
         )
         raise
-
+    finally:
+        revision_guards.close()
 
 
 @ingestion_app.task(bind=True)

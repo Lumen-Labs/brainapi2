@@ -479,11 +479,38 @@ def next_publication_unit(brain_id, root_id):
     units = _completed_units(run)
     if cursor >= len(units):
         return None
+    unit = units[cursor]
     return {
         "cursor": cursor,
         "operation_id": publication_operation_id(root_id, cursor),
-        "output_ref": units[cursor]["output_ref"],
+        "output_ref": unit["output_ref"],
+        "unit_id": next(key for key, value in run["units"].items() if value is unit),
     }
+
+
+def record_revision_publication_check(brain_id, root_id, cursor, unit_id, outcome):
+    """Persist the decision before replay; a crash must not recheck its own writes."""
+    def transition(run):
+        unit = run.get("units", {}).get(unit_id, {})
+        if (
+            run["status"] != "publishing"
+            or run["publication_cursor"] != cursor
+            or unit.get("state") != "complete"
+            or unit.get("revision_publication_check") is not None
+        ):
+            return None
+        revised = {
+            **unit,
+            "revision_publication_check": outcome,
+            **({"revision_status": outcome} if outcome != "approved" else {}),
+        }
+        return {"units": {**run["units"], unit_id: revised}}
+
+    run = ingest_cancellation._change(brain_id, root_id, transition)
+    decided = (run or {}).get("units", {}).get(unit_id, {}).get("revision_publication_check")
+    if decided is None:
+        raise RuntimeError("Could not record staged source revision check")
+    return decided
 
 
 def advance_publication(brain_id, root_id, cursor):
