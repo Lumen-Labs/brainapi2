@@ -542,6 +542,27 @@ def main():
             ], state
             print("OFFLINE_CORRECTION_BATCH", state["items"])
 
+            brain, local = new_brain()
+            mixed_revisions = (
+                ("Mulberry applies from May 1, 2027: dated policy.", "2026-04-04", None),
+                ("Corrected Mulberry policy: undated revision.", None, None),
+                ("Delayed Mulberry policy: stale revision.", "2026-04-03", "skipped_stale"),
+            )
+            for line, published, expected in mixed_revisions:
+                accepted = local.ingest_text(
+                    line, brain, source_timestamp=published, skip_enrichment=True,
+                    meta_keys={"source_id": "mulberry-mixed-dates"},
+                )
+                task = local.wait_for_task(accepted.data["task_id"], brain).data
+                assert task["status"] == "completed" and task.get("revision_status") == expected
+            chunks, count = data_adapter.get_text_chunks(
+                brain_id=brain, query_text="Mulberry",
+            )
+            assert count == len(chunks) == 2
+            live = [chunk.text for chunk in chunks if not chunk.metadata.get("valid_to")]
+            assert live == [mixed_revisions[1][0]], live
+            print("OFFLINE_CORRECTION_MIXED", live, mixed_revisions[-1][2])
+
         brain, local = new_brain()
         triple = lambda actor, org: {
             "subject": {"name": actor, "type": "PERSON"},

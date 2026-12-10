@@ -159,3 +159,35 @@ def test_revisions_received_within_one_second_still_have_order(ingest_revision, 
     assert not status.get("revision_status")
     assert len(chunks) == 2
     assert chunks[0].metadata["valid_to"] == "2027-01-01T10:00:00Z"
+
+
+@pytest.mark.parametrize("delayed_first", [False, True])
+def test_undated_correction_preserves_latest_dated_order(ingest_revision, delayed_first):
+    run, chunks, _ = ingest_revision
+    run("Effective on May 1, 2027, the policy sets Tier 1.",
+        published="2027-04-04", received="2027-04-05T00:00:00Z")
+
+    def undated():
+        state, _ = run("Corrected policy says Tier 2.", received="2027-04-06T00:00:00Z")
+        assert not state.get("revision_status")
+
+    def delayed():
+        state, _ = run("Delayed policy says Tier 3.",
+                       published="2027-04-03", received="2027-04-07T00:00:00Z")
+        assert state["revision_status"] == "skipped_stale"
+
+    operations = (delayed, undated) if delayed_first else (undated, delayed)
+    for perform in operations:
+        perform()
+    assert len(chunks) == 2
+    assert chunks[-1].text == "Corrected policy says Tier 2."
+    assert chunks[-1].metadata["valid_at_source"] == "ingest_fallback"
+    assert "source_timestamp" not in chunks[-1].metadata
+
+    tied, _ = run("Conflicting policy at the earlier publication time.",
+                  published="2027-04-04", received="2027-04-08T00:00:00Z")
+    assert tied["revision_status"] == "skipped_ambiguous"
+    newer, _ = run("Later dated policy says Tier 4.",
+                   published="2027-04-05", received="2027-04-09T00:00:00Z")
+    assert not newer.get("revision_status")
+    assert chunks[-1].text == "Later dated policy says Tier 4."

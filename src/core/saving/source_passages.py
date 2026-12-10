@@ -29,6 +29,7 @@ from src.core.saving.validity import (
 
 Revision = Literal["plain", "insert", "unchanged", "skipped_stale", "skipped_ambiguous"]
 _REVISION_RECEIVED_AT = "source_revision_received_at"
+_PUBLICATION_WATERMARK = "source_revision_latest_publication"
 SHARED_PASTE_KEY = "text:paste"
 UNTITLED_KEY_PREFIX = "text:untitled:"
 _PAGE = 100
@@ -245,6 +246,12 @@ def prepare_source_revision(
             return "skipped_stale"
         if 0 in orders or None in orders:
             return "skipped_ambiguous"
+        candidates = [publication, *(_publication_watermark(chunk) for chunk in current)]
+        watermark = max((value for value in candidates if value is not None), default=None)
+        if watermark is not None:
+            meta_keys[_PUBLICATION_WATERMARK] = _order_timestamp(watermark)
+        else:
+            meta_keys.pop(_PUBLICATION_WATERMARK, None)
     elif publication is not None and _current_is_newer(current, publication):
         return "unchanged"
     if same:
@@ -333,12 +340,31 @@ def _order_timestamp(value: datetime.datetime) -> str:
     return value.isoformat().replace("+00:00", "Z")
 
 
+def _publication_watermark(chunk: TextChunk) -> datetime.datetime | None:
+    meta = getattr(chunk, "metadata", None) or {}
+    return max(
+        (
+            instant for field in (_PUBLICATION_WATERMARK, "source_timestamp")
+            if (instant := parse_instant(meta.get(field))) is not None
+        ),
+        default=None,
+    )
+
+
 def _publication_order(
     chunk: TextChunk, published: datetime.datetime | None, received: datetime.datetime,
 ) -> int | None:
     """Compare incoming vs stored order without reading either effective date."""
     meta = getattr(chunk, "metadata", None) or {}
     previous_publication = parse_instant(meta.get("source_timestamp"))
+    watermark = _publication_watermark(chunk)
+    if published is not None and watermark is not None:
+        if published < watermark:
+            return -1
+        if published == watermark and previous_publication is None:
+            # This date is not evidence that the dated input postdates the
+            # current undated revision. Preserve it and report the tie.
+            return 0
     if published is not None and previous_publication is not None and published != previous_publication:
         return 1 if published > previous_publication else -1
     previous_received = (
