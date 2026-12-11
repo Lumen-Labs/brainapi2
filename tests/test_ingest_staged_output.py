@@ -6,6 +6,117 @@ import pytest
 from src.core.saving import ingest_staged_output as staged
 
 
+def test_identical_output_survives_store_normalization(monkeypatch):
+    from datetime import datetime
+
+    from bson import decode, encode
+
+    documents = {}
+
+    def update_one(query, update, *, upsert):
+        assert upsert and "$set" not in update
+        documents.setdefault(query["_id"], decode(encode({**query, **update["$setOnInsert"]})))
+
+    storage = Mock(update_one=update_one, find_one=lambda query: documents.get(query["_id"]))
+    monkeypatch.setattr(staged, "collection", lambda brain, name: storage)
+    operations = [{
+        "adapter": "graph",
+        "method": "update_properties",
+        "args": {
+            "ids": (1, 2),
+            "seen": datetime(2026, 12, 11, 6, 40, 14, 592583),
+            "score": float("nan"),
+        },
+    }]
+    ref = staged.save_output("brain", "root", "unit", "attempt", operations)
+    stored = documents[ref]["operations"]
+    assert stored != operations
+    assert stored[0]["args"]["ids"] == [1, 2]
+    assert staged.save_output("brain", "root", "unit", "attempt", operations) == ref
+    assert documents[ref]["operations"] == stored
+    assert staged.load_output("brain", "root", ref) == stored
+
+
+def test_different_output_for_one_attempt_is_not_replaced(monkeypatch):
+    documents = {}
+
+    def update_one(query, update, *, upsert):
+        assert upsert and "$set" not in update
+        documents.setdefault(query["_id"], {**query, **update["$setOnInsert"]})
+
+    storage = Mock(update_one=update_one, find_one=lambda query: documents.get(query["_id"]))
+    monkeypatch.setattr(staged, "collection", lambda brain, name: storage)
+    ref = staged.save_output("brain", "root", "unit", "attempt", [{"flag": True}])
+    before = documents[ref]["operations"]
+    with pytest.raises(ValueError, match="different output"):
+        staged.save_output("brain", "root", "unit", "attempt", [{"flag": 1}])
+    with pytest.raises(ValueError, match="different output"):
+        staged.save_output("brain", "root", "unit", "attempt", [{"flag": False}])
+    documents[ref]["operations"] = [{"score": 1}]
+    assert staged.save_output("brain", "root", "unit", "attempt", [{"score": 1.0}]) == ref
+    assert documents[ref]["operations"] == [{"score": 1}]
+    documents[ref]["operations"] = before
+    assert staged.load_output("brain", "root", ref) == before
+
+
+def test_follow_up_read_uses_primary_when_available(monkeypatch):
+    from pymongo.read_preferences import ReadPreference
+
+    documents = {}
+
+    class Storage:
+        def update_one(self, query, update, *, upsert):
+            assert upsert and "$set" not in update
+            documents.setdefault(query["_id"], {**query, **update["$setOnInsert"]})
+
+        def find_one(self, _query):
+            raise AssertionError("follow-up read must use the primary")
+
+        def with_options(self, *, read_preference):
+            assert read_preference is ReadPreference.PRIMARY
+            return Primary()
+
+    class Primary:
+        def find_one(self, query):
+            return documents[query["_id"]]
+
+    monkeypatch.setattr(staged, "collection", lambda brain, name: Storage())
+    operations = [{"flag": True}]
+    ref = staged.save_output("brain", "root", "unit", "attempt", operations)
+    assert staged.save_output("brain", "root", "unit", "attempt", operations) == ref
+    assert documents[ref]["operations"] == operations
+
+
+def test_json_text_document_matches_normalized_output(monkeypatch):
+    import json
+
+    saved = {}
+
+    def update_one(query, update, *, upsert):
+        assert upsert and "$set" not in update
+        document = {**query, **update["$setOnInsert"]}
+        document["operations"] = json.loads(json.dumps(document["operations"]))
+        saved["text"] = json.dumps(document)
+
+    storage = Mock(update_one=update_one, find_one=lambda query: saved["text"])
+    monkeypatch.setattr(staged, "collection", lambda brain, name: storage)
+    operations = [{"ids": (1, 2), "score": 1.0}]
+    ref = staged.save_output("brain", "root", "unit", "attempt", operations)
+    assert staged.save_output("brain", "root", "unit", "attempt", operations) == ref
+    assert json.loads(saved["text"])["operations"] == [{"ids": [1, 2], "score": 1.0}]
+
+
+def test_missing_stored_output_is_rejected(monkeypatch):
+    storage = Mock(
+        update_one=Mock(),
+        find_one=Mock(return_value=None),
+    )
+    monkeypatch.setattr(staged, "collection", lambda brain, name: storage)
+    with pytest.raises(ValueError, match="different output"):
+        staged.save_output("brain", "root", "unit", "attempt", [])
+    storage.update_one.assert_called_once()
+
+
 def test_staged_output_is_immutable_and_scoped(monkeypatch):
     documents = {}
 

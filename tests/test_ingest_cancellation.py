@@ -1616,6 +1616,30 @@ def test_text_batch_all_failed_and_settlement_uncertainty(run):
     assert public_items({**sample, "status": "failed"})[0]["status"] == "not_published"
 
 
+def test_commit_output_failure_releases_then_fails_the_claim(run, monkeypatch):
+    from src.core.saving import ingest_staged_output, ingest_staging as staging, ingest_worker
+
+    unit = staging.create_run("brain", "job", message={"payload": {}})
+    monkeypatch.setattr(
+        ingest_staged_output,
+        "save_output",
+        Mock(side_effect=ValueError("Staging attempt already has different output")),
+    )
+    with pytest.raises(ValueError, match="different output"):
+        ingest_worker.execute_staged_unit("brain", "job", unit, lambda: None)
+    released = cancellation._runs("brain").find_one({"_id": "job"})["units"][unit]
+    assert released["state"] == "pending"
+    assert released["expires_at"] == 0
+    assert released["failures"] == 1
+    for _ in range(staging.MAX_UNIT_FAILURES - 1):
+        with pytest.raises(ValueError, match="different output"):
+            ingest_worker.execute_staged_unit("brain", "job", unit, lambda: None)
+    failed = cancellation._runs("brain").find_one({"_id": "job"})
+    assert failed["status"] == "discarding"
+    assert failed["discard_result"] == "failed"
+    assert staging.claim_unit("brain", "job", unit) is None
+
+
 def test_text_batch_immutable_output_failure_exhausts_only_one_item(run, monkeypatch):
     from src.core.saving import ingest_staging as staging
     from src.core.saving import ingest_worker
