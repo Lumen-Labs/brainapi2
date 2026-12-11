@@ -116,6 +116,7 @@ class RedisClient(CacheClient):
             self.client.delete(
                 f"system:brain:{brain_id}",
                 f"system:brainpat:{brain_id}",
+                f"system:brainpat-scopes:{brain_id}",
             )
         )
 

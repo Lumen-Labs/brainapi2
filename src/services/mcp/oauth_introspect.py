@@ -1,3 +1,4 @@
+import asyncio
 import hmac
 import os
 
@@ -45,6 +46,6 @@ def make_introspect_handler(get_provider):
         if provider is None:
             return JSONResponse({"active": False}, headers=dict(_NO_STORE))
         token = bearer_from_request(request)
-        return JSONResponse(provider.introspect_bearer(token), headers=dict(_NO_STORE))
+        return JSONResponse(await asyncio.to_thread(provider.introspect_bearer, token), headers=dict(_NO_STORE))
 
     return oauth_introspect

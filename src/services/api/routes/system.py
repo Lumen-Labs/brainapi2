@@ -8,7 +8,10 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 -----
 """
 
-from fastapi import APIRouter, Query, Request
+import asyncio
+import os
+
+from fastapi import APIRouter, Query, Request, Response
 from src.services.api.constants.requests import CreateBrainRequest
 from src.services.api.controllers.system import (
     clear_brain as clear_brain_controller,
@@ -21,6 +24,7 @@ from src.services.api.controllers.system import (
 from src.constants.data import Brain
 from src.services.api.constants.responses import (
     BrainLifecycleResponse,
+    BrainPatRotationResponse,
     ConflictKeyBackfillAcceptedResponse,
 )
 from src.services.api.errors import error_response
@@ -28,6 +32,7 @@ from src.services.brain_lifecycle import (
     BrainCleanupError,
     BrainLifecycleBusyError,
     BrainNotFoundError,
+    BrainPatRotationUnavailable,
     InvalidBrainIdError,
 )
 
@@ -150,6 +155,32 @@ async def delete_brain(brain_id: str, request: Request):
             resolution="Retry the idempotent operation after checking backend health.",
             extra={"failed_backends": error.failed_backends},
         )
+
+
+@system_router.post(
+    path="/brains/{brain_id}/rotate-pat",
+    response_model=BrainPatRotationResponse,
+    include_in_schema=os.getenv("BRAIN_PAT_ROTATION_ENABLED") == "true",
+)
+async def rotate_brain_pat(brain_id: str, request: Request, response: Response):
+    """Replace the primary BrainPAT. System PAT only."""
+    if os.getenv("BRAIN_PAT_ROTATION_ENABLED") != "true":
+        return error_response(request, status_code=404, detail="Brain key rotation is disabled.")
+    try:
+        service = get_brain_lifecycle_service()
+        result = await asyncio.to_thread(service.rotate_primary_pat, brain_id)
+    except InvalidBrainIdError:
+        return error_response(request, status_code=400, detail="Invalid brain identifier.", code="BRAIN_ID_INVALID")
+    except BrainNotFoundError:
+        return error_response(request, status_code=404, detail="Brain was not found.", code="BRAIN_NOT_FOUND")
+    except BrainLifecycleBusyError:
+        return error_response(request, status_code=409, detail="Another lifecycle operation is running.", code="BRAIN_LIFECYCLE_BUSY")
+    except BrainPatRotationUnavailable:
+        return error_response(request, status_code=503, detail="Brain key rotation prerequisites are not ready.")
+    except Exception:
+        return error_response(request, status_code=503, detail="Could not confirm brain key rotation. Verify the current key before retrying.")
+    response.headers["Cache-Control"] = "no-store"
+    return result
 
 
 @system_router.post(

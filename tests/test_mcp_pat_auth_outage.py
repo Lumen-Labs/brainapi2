@@ -247,7 +247,7 @@ def test_guard_brainpat_does_not_swallow_operational_error():
 
     with patch.object(
         mcp_utils.data_adapter,
-        "get_brains_list",
+        "get_brain_by_pat",
         side_effect=psycopg2.OperationalError(OUTAGE),
     ):
         with pytest.raises(psycopg2.OperationalError, match=OUTAGE):
