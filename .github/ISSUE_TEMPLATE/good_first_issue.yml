@@ -1,0 +1,95 @@
+name: Good first issue (maintainers)
+description: A small, well-scoped task that a new contributor can pick up
+title: "[Good first issue]: "
+labels: ["good first issue", "help wanted"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This form is for **maintainers** to publish beginner-friendly tasks in a consistent format.
+        If you found a bug or want a feature, use one of the other forms.
+
+        Contributors: comment on the issue to claim it, and read CONTRIBUTING.md first.
+  - type: textarea
+    id: background
+    attributes:
+      label: Background
+      description: Why this task exists and what the reader needs to know. Two to five sentences, no internal planning details.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: What is in scope and, separately, what is out of scope.
+      placeholder: |
+        In scope:
+        - ...
+        Out of scope:
+        - ...
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Files and paths involved
+      description: Real paths in this repository. Check that each one exists on main before you publish.
+      placeholder: |
+        - src/...
+        - tests/...
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Suggested steps
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: A checklist a reviewer can verify.
+      placeholder: |
+        - [ ] ...
+        - [ ] ...
+    validations:
+      required: true
+  - type: textarea
+    id: testing
+    attributes:
+      label: How to test
+      description: The exact local commands and the output that means success.
+    validations:
+      required: true
+  - type: dropdown
+    id: difficulty
+    attributes:
+      label: Difficulty
+      options:
+        - XS (under 1 hour)
+        - S (a few hours)
+        - M (a day or two)
+        - L (longer; discuss first)
+    validations:
+      required: true
+  - type: input
+    id: mentor
+    attributes:
+      label: Maintainer to ask for help
+      description: GitHub handle of the person who answers questions on this issue.
+      placeholder: "@handle"
+  - type: checkboxes
+    id: publish-checks
+    attributes:
+      label: Publishing checklist
+      options:
+        - label: Every path above exists on main.
+          required: true
+        - label: The text contains no pricing, investor, roadmap or other non-public planning information.
+          required: true
+        - label: The text does not make performance or ranking claims.
+          required: true

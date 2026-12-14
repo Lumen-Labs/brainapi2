@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability (private)
+    url: https://github.com/Lumen-Labs/brainapi2/security/advisories/new
+    about: Do not open a public issue for security problems. Report them privately through GitHub Security Advisories. See SECURITY.md.
+  - name: Documentation
+    url: https://brainapi.lumen-labs.ai/docs/v2
+    about: Guides and API reference. Documentation fixes belong in the brainapi-docs repository.
+  - name: Questions and chat (Discord)
+    url: https://discord.gg/VTngQTaeDf
+    about: Ask a question or talk to other users and contributors before you open an issue.

@@ -1,0 +1,105 @@
+name: Bug report
+description: Something does not work as documented
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug.
+        **Do not report security vulnerabilities here.** Use the private process in SECURITY.md.
+        **Never paste real API keys, tokens, passwords or private data** into this form. Redact them first.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched existing issues and did not find this bug.
+          required: true
+        - label: I removed all secrets and private data from this report.
+          required: true
+        - label: I have read the Code of Conduct.
+          required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A short, clear description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest set of steps that triggers the bug. Include the request or command you ran.
+      placeholder: |
+        1. Start BrainAPI with ...
+        2. Call ...
+        3. See ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: What happened instead. Include the error message or status code.
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - API
+        - MCP server
+        - Worker (Celery)
+        - Ingestion
+        - Retrieval / search
+        - Plugins
+        - Console (web UI)
+        - TUI (brainapi CLI)
+        - MCP stdio bridge
+        - Deployment (Docker Compose, deploy/)
+        - Tests / tooling
+        - Documentation in this repository
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: run-mode
+    attributes:
+      label: How are you running BrainAPI?
+      options:
+        - TUI (brainapi init / brainapi start)
+        - From source (make start-all)
+        - Docker Compose, light profile
+        - Docker Compose, heavy profile
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: BrainAPI version or commit
+      description: The release tag, the image tag, or the output of git rev-parse --short HEAD.
+      placeholder: "for example the version shown by GET /health"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Operating system, Python version, Docker version, and which graph, data and vector backends you use (for example neo4j / mongo / milvus or networkx / postgresql / postgresql).
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and output
+      description: Relevant log lines or traceback. Redact secrets.
+      render: shell
