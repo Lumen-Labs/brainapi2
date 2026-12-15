@@ -329,22 +329,35 @@ def recall_facts(
     instant = _as_of_instant(as_of)
     page = clamp_page(limit, response_format)
     offset = max(0, int(skip or 0))
-    scored, _distances = collect_intent_facts(
-        query=question,
-        brain_id=brain_id,
-        graph=graph,
-        data=data,
-        as_of=instant,
-        include_rejected=include_rejected,
-        recall=True,
-    )
+    from src.services.api.controllers import retrieve as retrieve_mod
+
+    health = retrieve_mod._RetrievalHealth()
+    token = retrieve_mod._health_var.set(health)
+    try:
+        scored, _distances = collect_intent_facts(
+            query=question,
+            brain_id=brain_id,
+            graph=graph,
+            data=data,
+            as_of=instant,
+            include_rejected=include_rejected,
+            recall=True,
+        )
+    finally:
+        retrieve_mod._health_var.reset(token)
+    degraded = bool(health.failed_stages)
     matched = bool(scored)
     page_items = scored[offset : offset + page]
     heading = f"What's true for: {question.strip()}"
     if instant is not None:
         heading = f"{heading} (as of {format_instant(instant)})"
     text = render_facts(page_items, response_format=response_format, heading=heading)
-    if matched and not page_items:
+    if not matched:
+        text = (
+            "Recall was incomplete; no match could be determined."
+            if degraded else f"No matching facts in this brain for: {question.strip()}"
+        )
+    elif not page_items:
         text = f"{heading}\nNo more facts on this page."
     next_skip = offset + page if offset + page < len(scored) else None
     return RecallResult(
@@ -353,7 +366,7 @@ def recall_facts(
         brain_id=brain_id,
         facts=page_items,
         matched=matched,
-        no_match=not matched,
+        no_match=None if degraded else not matched,
         total=len(scored),
         skip=offset,
         limit=page,

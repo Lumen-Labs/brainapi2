@@ -16,13 +16,13 @@ _TEMPLATE = re.compile(
 _WINDOW_SUFFIX = re.compile(
     r"\b(?:(?:in|over|within|during)\s+(?:the\s+)?(?:(?:last|past|next|previous)\s+)?|"
     r"(?:last|past|next|previous)\s+)\d+\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)"
-    r"\s*[?!.]*$"
+    r" ?[?!.]*\Z"
 )
 _CURRENCY_CODES = (
     "usd|eur|gbp|cad|aud|jpy|chf|inr|dollars?|euros?|pounds?|francs?|yen|rupees?"
 )
-_CURRENCY_BEFORE = re.compile(rf"(?:([$€£¥₹])\s*|\b({_CURRENCY_CODES})\s+)$")
-_CURRENCY_AFTER = re.compile(rf"^\s*({_CURRENCY_CODES})\b")
+_CURRENCY_BEFORE = re.compile(rf"(?:([$€£¥₹])|\b({_CURRENCY_CODES}))\Z")
+_CURRENCY_AFTER = re.compile(rf"^ ?({_CURRENCY_CODES})\b")
 _CURRENCIES = {
     "$": "usd",
     "dollar": "usd",
@@ -41,9 +41,9 @@ _CURRENCIES = {
     "rupee": "inr",
     "rupees": "inr",
 }
-_PERCENT = re.compile(r"^\s*(?:%|percent\b|per\s+cent\b)")
+_PERCENT = re.compile(r"^ ?(?:%|percent\b|per cent\b)")
 _UNIT = re.compile(
-    r"^\s*-?\s*(°\s*[cf]\b|(?:mm|cm|m|km|mg|g|kg|lb|lbs|ml|l|mls|"
+    r"^(?: ?-)? ?(° ?[cf]\b|(?:mm|cm|m|km|mg|g|kg|lb|lbs|ml|l|mls|"
     r"meters?|metres?|kilometers?|kilometres?|grams?|kilograms?|liters?|litres?|"
     r"miles?|feet|foot|inches?|oz|seconds?|minutes?|hours?|days?|weeks?|months?|years?|"
     r"ms|sec|min|hrs?|bytes?|[kmgt]b|[kmgt]ib|hz|khz|mhz|ghz|watts?|kw|kwh|volts?|amps?)\b)"
@@ -89,27 +89,27 @@ _PLURAL_UNITS = {
     "amps",
 }
 _TIME = re.compile(
-    r"^\s*-?\s*(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b"
+    r"^(?: ?-)? ?(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b"
 )
 _RELATIVE_BEFORE = re.compile(
-    r"\b(?:last|past|previous|next|following|within|over|in)\s+$"
+    r"\b(?:last|past|previous|next|following|within|over|in)\Z"
 )
 _AGO = re.compile(r"^\s+ago\b")
 _LAYOUT_BEFORE = re.compile(
     r"\b(?:top|first|last|next|list|name|give|provide|show|summari[sz]e|enumerate|"
-    r"ticket|case|invoice|item|page|row|section|figure)\s+(?:(?:the|me|us)\s+){0,2}$"
+    r"ticket|case|invoice|item|page|row|section|figure)(?: (?:the|me|us)){0,2}\Z"
 )
-_LAYOUT_AFTER = re.compile(r"^\s+(?:results|items|examples|bullets|points|matches)\b")
+_LAYOUT_AFTER = re.compile(r"^ (?:results|items|examples|bullets|points|matches)\b")
 _ATTR_BEFORE = re.compile(
-    rf"\b(price|cost|plan|version|date|tier)\s*(?:(?:is|was|at|of)\b\s*|[:=#]\s*){{0,2}}"
-    rf"(?:(?:[$€£¥₹]|\b(?:{_CURRENCY_CODES})\b)\s*)?$"
+    rf"\b(price|cost|plan|version|date|tier)(?: (?:is|was|at|of)\b| ?[:=#]){{0,2}}"
+    rf"(?: ?(?:[$€£¥₹]|\b(?:{_CURRENCY_CODES})\b))?\Z"
 )
 _MONTH = (
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
     r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 )
-_MONTH_BEFORE = re.compile(rf"\b({_MONTH})\.?\s+$")
-_MONTH_AFTER = re.compile(rf"^(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTH})\b")
+_MONTH_BEFORE = re.compile(rf"\b({_MONTH})\.?\Z")
+_MONTH_AFTER = re.compile(rf"^(?:st|nd|rd|th)? (?:of )?({_MONTH})\b")
 _MONTH_NUMBERS = {
     name: str(i)
     for i, name in enumerate(
@@ -131,10 +131,10 @@ _MONTH_NUMBERS = {
     )
 }
 _COUNT_NOUN = re.compile(
-    r"^\s*[-–‑]?\s*(seats?|users?|licen[cs]es?|members?|agents?|units?)\b"
+    r"^(?: ?[-–‑])? ?(seats?|users?|licen[cs]es?|members?|agents?|units?)\b"
 )
 _REQUESTS_PER_MINUTE = re.compile(
-    r"^\s*[-–‑]?\s*requests?\s*(?:/\s*|per\s+)(?:min|minutes?)\b"
+    r"^(?: ?[-–‑])? ?requests?(?: ?/ ?| per )(?:min|minutes?)\b"
 )
 _CLOCK = re.compile(
     r"(?<![\w.:])(?:"
@@ -143,10 +143,11 @@ _CLOCK = re.compile(
     r")(?![\w:])"
 )
 _COUNT_BEFORE = re.compile(
-    r"\b(?:counted|catalogu?ed|logged|tallied|measured|weighed|recorded|enumerated)\s+$"
+    r"\b(?:counted|catalogu?ed|logged|tallied|measured|weighed|recorded|enumerated)\Z"
 )
-_COUNT_AFTER = re.compile(r"^\s+(?:[a-z]+\s+){0,2}([a-z]{3,}s)\b")
+_COUNT_AFTER = re.compile(r"^ (?:[a-z]+ ){0,2}([a-z]{3,}s)\b")
 _ISO_DATE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
+_CONTEXT_CHARS = 48
 _YEAR = re.compile(r"(?:19|20)\d{2}")
 
 
@@ -161,7 +162,7 @@ def strip_template(text: str) -> str:
 def lexical_query(text: str) -> str:
     # A terminal horizon is not wording we require in an answer. Its numeral
     # still participates in the independent rank-only number parser.
-    return _WINDOW_SUFFIX.sub("", strip_template(text))
+    return _WINDOW_SUFFIX.sub("", " ".join(strip_template(text).split()))
 
 
 def _canonical_number(token: str) -> str:
@@ -272,7 +273,10 @@ def number_anchors(text: str) -> tuple[dict[str, set[str]], set[str]]:
         if match.start() in clock_digits:
             continue
         value = _canonical_number(match.group())
-        before, after = text[: match.start()], text[match.end() :]
+        start, end = match.span()
+        before = " ".join(text[max(0, start - _CONTEXT_CHARS):start].split())
+        tail = text[end:end + _CONTEXT_CHARS]
+        after = (" " if tail[:1].isspace() else "") + " ".join(tail.split())
         iso_slot = date_slots.get(match.start())
         slot = _numeric_slot(before, after, match.group(), value, iso_slot)
         if slot == "date-day" and iso_slot is None:

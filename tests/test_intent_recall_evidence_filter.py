@@ -304,6 +304,8 @@ def collect_fixture(
     *,
     recall: bool = True,
     verified=(),
+    service=False,
+    degraded=False,
 ):
     """Call the actual collector/reranker and passage fusion with local adapter stubs."""
     from src.services.api.controllers import retrieve as controller
@@ -363,6 +365,20 @@ def collect_fixture(
             search_relationships=lambda *_, **__: [],
         ),
     )
+    if degraded:
+        def unavailable(*_args, **_kwargs):
+            raise TimeoutError("fixture backend unavailable")
+
+        monkeypatch.setattr(controller, "_seed_nodes_for_text", unavailable)
+    if service:
+        from src.core.intent.service import recall_facts
+
+        return recall_facts(
+            question=question,
+            brain_id="fixture-brain",
+            graph=FixtureGraph(rows),
+            data=data if kind == "passage" else None,
+        )
     return intent.collect_intent_facts(
         query=question,
         brain_id="fixture-brain",
@@ -610,3 +626,74 @@ def test_invalid_clock_forms_do_not_create_constraints():
     for value in ("15 pm", "25:00", "1:60", "12:30:45"):
         hard, _ = number_anchors(value)
         assert "time:clock" not in hard
+
+
+@pytest.mark.parametrize("kind", ["graph", "passage"])
+@pytest.mark.parametrize(
+    "question,evidence,unrelated",
+    [
+        ("How much does the premium subscription cost?", "The Pro plan is priced at $49 monthly.", "The Pro plan renewed on Tuesday."),
+        ("Which company runs our salaries?", "Gusto handles payroll.", "Gusto opened a new office."),
+        ("What is the Acme license cost?", "Acme licences are priced at €25 a month.", "Acme licences renew in July."),
+        ("Who processes Boreal salaries?", "Boreal payroll is run by Nina.", "Boreal moved its headquarters."),
+        ("What is the new warranty pricing?", "The protection policy costs £40 per year.", "The protection policy is managed by Noor."),
+        ("Where do I file the salary change?", "Payroll updates go in the employee portal.", "The employee portal lists holidays."),
+        ("Who approves the Atlas subscription cost?", "Atlas plan pricing is approved by Vera.", "Atlas plan is owned by Kaia."),
+        ("How much is the Ceres support plan priced at?", "Ceres support costs $40.", "Ceres support starts on Thursday."),
+    ],
+)
+def test_supported_paraphrase_proxy(monkeypatch, kind, question, evidence, unrelated):
+    facts, _ = collect_fixture(monkeypatch, kind, question, [
+        ("expected", evidence, 0.15),
+        ("noise", unrelated, 0.30),
+    ])
+    assert [fact.fact_id for fact in facts] == ["expected"]
+
+
+@pytest.mark.parametrize("kind", ["graph", "passage"])
+@pytest.mark.parametrize(
+    "question,candidates,expected",
+    [
+        ("How many seats on the Acme plan?", [("seat-record", "Acme has 25 seats.", 0.15)], {"seat-record"}),
+        ("Does the Acme plan have 25 seats?", [("seat-record", "Acme has 25 seats.", 0.15), ("wrong", "Acme has 20 seats.", 0.02)], {"seat-record"}),
+        ("What time is the standup?", [("first", "Standup at 9:30am.", 0.15), ("second", "Standup at 09:30.", 0.15)], {"first", "second"}),
+        ("Is the standup at 09:30?", [("first", "Standup at 9:30am.", 0.15), ("second", "Standup at 09:30.", 0.15), ("wrong", "Standup at 10am.", 0.02)], {"first", "second"}),
+    ],
+)
+def test_requested_seat_and_clock_examples(monkeypatch, kind, question, candidates, expected):
+    facts, _ = collect_fixture(monkeypatch, kind, question, candidates)
+    assert {fact.fact_id for fact in facts} == expected
+
+
+@pytest.mark.parametrize("kind", ["graph", "passage"])
+@pytest.mark.parametrize(
+    "question,candidates,degraded,expected",
+    [
+        ("Anything about Acme?", [], False, True),
+        ("What is our office dog's name?", [("invoice", "Acme invoice is due Friday.", 0.48)], False, True),
+        ("What is the Acme renewal price?", [("owner", "Acme renewal is owned by Elena.", 0.04), ("date", "Acme renewal is due Friday.", 0.15)], False, True),
+        ("Anything about Acme?", [], True, None),
+    ],
+)
+def test_recall_no_match_tri_state(monkeypatch, kind, question, candidates, degraded, expected):
+    result = collect_fixture(monkeypatch, kind, question, candidates, service=True, degraded=degraded)
+    assert result.no_match is expected
+    assert not result.facts
+    if expected is True:
+        assert result.text == f"No matching facts in this brain for: {question}"
+
+
+@pytest.mark.parametrize(
+    "template",
+    ["{} 7", "top {} 3", "May {} 5", "counted {} 25 objects", "USD {} 5",
+     "tier {} 2", "7 {} seats", "7 {} requests/min", "7 {} GB", "in the last {} 2 weeks"],
+)
+@pytest.mark.parametrize("filler", [" " * 50_000, "a " * 20_000], ids=["spaces", "words"])
+def test_numeric_context_processing_is_bounded(filler, template):
+    from time import perf_counter
+
+    text = template.format(filler)
+    start = perf_counter()
+    number_anchors(text)
+    intent.lexical_query(text)
+    assert (perf_counter() - start) < 0.050

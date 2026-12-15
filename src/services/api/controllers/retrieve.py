@@ -2497,8 +2497,8 @@ def _retrieve_passages(
                     )
                     for chunk in chunks:
                         id_to_text[str(chunk.id)] = chunk.text or ""
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _note_degraded("data.fetch_chunks", brain_id, exc)
 
         passages: list[tuple[str, float, str]] = []
         for chunk_id in ranked_ids:

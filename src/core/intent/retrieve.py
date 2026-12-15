@@ -70,6 +70,23 @@ _QUERY_STOPWORDS = frozenset(
 
 _RECALL_STOPWORDS = _QUERY_STOPWORDS | {"we", "our", "my", "me", "it", "about", "know", "have"}
 _CLOSE_RECALL_DISTANCE = 0.12
+# Validated on a controlled distance proxy, not a cross-provider score guarantee.
+# The expanded tier requires independent evidence from the text.
+_SUPPORTED_RECALL_DISTANCE = 0.16
+_RECALL_ALIASES = {
+    "cost": "price", "costs": "price", "priced": "price", "pricing": "price",
+    "salary": "payroll", "salaries": "payroll", "payroll": "payroll",
+}
+
+def _recall_token(token: str) -> str:
+    return _RECALL_ALIASES.get(token, token[:-1] if len(token) > 3 and token.endswith("s") else token)
+
+def _record_recall_partial(stage: str, brain_id: str, exc: Exception) -> None:
+    from src.services.api.controllers import retrieve as retrieve_mod
+
+    if retrieve_mod._health() is not None:
+        retrieve_mod._note_degraded(stage, brain_id, exc)
+
 
 def query_terms(text: str, *, recall: bool = False) -> list[str]:
     stopwords = _RECALL_STOPWORDS if recall else _QUERY_STOPWORDS
@@ -80,8 +97,8 @@ def query_terms(text: str, *, recall: bool = False) -> list[str]:
     for token in dict.fromkeys(re.findall(r"[^\W_]+", text.casefold())):
         if len(token) < 2 and not token.isdecimal():
             continue
-        variants = [token]
-        if len(token) > 3 and token.endswith("s"):
+        variants = [token, _recall_token(token)] if recall else [token]
+        if not recall and len(token) > 3 and token.endswith("s"):
             variants.append(token[:-1])
         for item in variants:
             if item in stopwords or item in seen:
@@ -207,7 +224,7 @@ def _anchors(text: str) -> set[str]:
     text = NUMBER.sub(" ", without_as_of(text))
     text = re.sub(r"(\w)[’']s\b", r"\1", text)
     return {
-        t[:-1] if len(t) > 3 and t.endswith("s") else t
+        _recall_token(t)
         for t in re.findall(r"[^\W_]+", text)
         if t not in _RECALL_STOPWORDS and len(t) > 1
     }
@@ -248,9 +265,11 @@ def _keyword_graph_hits(
             except TypeError:
                 try:
                     found = search_rel(brain_id, 40, 0, None, None, None, text)
-                except Exception:
+                except Exception as exc:
+                    _record_recall_partial("recall.backend", brain_id, exc)
                     found = []
-            except Exception:
+            except Exception as exc:
+                _record_recall_partial("recall.backend", brain_id, exc)
                 found = []
             for item in _search_rows(found):
                 row = _row_from_triple(item) if not isinstance(item, dict) else item
@@ -271,9 +290,11 @@ def _keyword_graph_hits(
             except TypeError:
                 try:
                     found = search_ent(brain_id, 20, 0, None, text)
-                except Exception:
+                except Exception as exc:
+                    _record_recall_partial("recall.backend", brain_id, exc)
                     found = []
-            except Exception:
+            except Exception as exc:
+                _record_recall_partial("recall.backend", brain_id, exc)
                 found = []
             for node in _search_rows(found):
                 uid = str(getattr(node, "uuid", None) or (node.get("uuid") if isinstance(node, dict) else "") or "")
@@ -282,7 +303,8 @@ def _keyword_graph_hits(
         if callable(search_bm25) and text:
             try:
                 hits = search_bm25(text, brain_id, limit=20) or []
-            except Exception:
+            except Exception as exc:
+                _record_recall_partial("recall.backend", brain_id, exc)
                 hits = []
             for hit in hits:
                 uid = str(getattr(hit, "uuid", None) or (hit.get("uuid") if isinstance(hit, dict) else "") or "")
@@ -304,7 +326,8 @@ def _vector_graph_hits(
         from src.services.api.controllers import retrieve as retrieve_mod
 
         hits = retrieve_mod._seed_nodes_for_text(query, brain_id)
-    except Exception:
+    except Exception as exc:
+        _record_recall_partial("recall.backend", brain_id, exc)
         return [], {}
     as_of_stamp = None
     if as_of is not None:
@@ -326,9 +349,11 @@ def _vector_graph_hits(
         except TypeError:
             try:
                 triples = expander(seeds, brain_id)
-            except Exception:
+            except Exception as exc:
+                _record_recall_partial("recall.backend", brain_id, exc)
                 triples = []
-        except Exception:
+        except Exception as exc:
+            _record_recall_partial("recall.backend", brain_id, exc)
             triples = []
         for triple in triples or []:
             if isinstance(triple, (list, tuple)) and len(triple) >= 5:
@@ -371,9 +396,11 @@ def _expand_neighbors(
     except TypeError:
         try:
             neighbors = getter(seed_list, brain_id)
-        except Exception:
+        except Exception as exc:
+            _record_recall_partial("recall.backend", brain_id, exc)
             return []
-    except Exception:
+    except Exception as exc:
+        _record_recall_partial("recall.backend", brain_id, exc)
         return []
     rows: list[dict[str, Any]] = []
     for subject_uuid, pairs in (neighbors or {}).items():
@@ -420,7 +447,8 @@ def _hydrate_rows(graph: Any, brain_id: str, rows: Iterable[dict[str, Any]]) -> 
         if callable(getter):
             try:
                 full = getter(fact_id, brain_id)
-            except Exception:
+            except Exception as exc:
+                _record_recall_partial("recall.backend", brain_id, exc)
                 full = None
         hydrated.append(full or row)
     return hydrated
@@ -461,7 +489,8 @@ def _passage_facts(
             query, brain_id, limit=40,
             **({"dense_distances_out": dense_by_chunk} if dense_fact_distances is not None else {}),
         )
-    except Exception:
+    except Exception as exc:
+        _record_recall_partial("recall.passages", brain_id, exc)
         # Keep the independent, brain-scoped lexical channel if dense lookup fails.
         hits = []
     missing = list(dict.fromkeys(str(cid) for cid, _, _ in hits if str(cid) not in chunks_by_id))
@@ -567,13 +596,14 @@ def collect_intent_facts(
         terms = _anchors(lexical_query(query))
         hard_numbers, soft_numbers = number_anchors(query_content)
         min_overlap = min(len(terms), 2) if query_content != query.casefold() else 1
-        directly_close = {
-            str(row.get("uuid"))
-            for row in rows
-            if any(
-                vector_distances.get(str(row.get(key)), math.inf) <= _CLOSE_RECALL_DISTANCE
-                for key in ("subject_uuid", "object_uuid")
+        # A graph seed is weaker evidence than an embedded passage. Use the
+        # direct fact/endpoint distance, never a keyword or fusion placeholder.
+        graph_dense = {
+            str(row.get("uuid")): min(
+                vector_distances.get(str(row.get(key)), math.inf)
+                for key in ("uuid", "subject_uuid", "object_uuid")
             )
+            for row in rows
         }
         kept: list[tuple[tuple[int, float, float, str], IntentFact]] = []
         for fact in filtered:
@@ -583,7 +613,15 @@ def collect_intent_facts(
             if numeric_state == "conflict":
                 continue
             evidence_numbers = fact_soft.union(*fact_hard.values())
-            overlap = len(terms & _anchors(blob))
+            fact_terms = _anchors(blob)
+            # A requested price is not answered by ownership/date evidence on
+            # the same entity, even when the dense seed is exceptionally close.
+            if "price" in terms and "price" not in fact_terms and not any(
+                slot.startswith("currency:") or slot == "attribute:price" for slot in fact_hard
+            ):
+                continue
+            aligned = terms & fact_terms
+            overlap = len(aligned)
             coverage = overlap / max(len(terms), 1)
             # Removing a conversational prefix must not make "Acme" alone
             # substantiate "what do we know about Acme renewal?" Keep the
@@ -594,9 +632,14 @@ def collect_intent_facts(
                 distance = (passage_distances or {}).get(fact.fact_id, math.inf)
                 if math.isfinite(distance):
                     distances[fact.fact_id] = distance
-                close = distance <= _CLOSE_RECALL_DISTANCE
+                dense_distance = distance
             else:
-                close = fact.fact_id in directly_close
+                dense_distance = graph_dense.get(fact.fact_id, math.inf)
+            supported = overlap >= 2 or bool(aligned & {"price", "payroll"})
+            close = dense_distance <= _CLOSE_RECALL_DISTANCE or (
+                dense_distance <= _SUPPORTED_RECALL_DISTANCE and supported
+            )
+            # TODO: evaluate a calibrated reranker against held-out real retrieval.
             if not lexical_match and not close:
                 continue
             tier = 0 if lexical_match else 1
