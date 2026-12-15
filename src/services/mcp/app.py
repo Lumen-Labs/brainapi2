@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -153,9 +154,10 @@ class AuthContextMiddleware:
                 if bearer:
                     if oauth_provider:
                         access = await oauth_provider.load_access_token(bearer)
-                        pat = oauth_provider.get_pat_for_access_token(bearer)
+                        pat = (await asyncio.to_thread(oauth_provider.get_pat_for_access_token, bearer)
+                               if access and access.client_id != "brainpat" else None)
                         token = pat if pat else bearer
-                        if access is not None:
+                        if access is not None and (access.client_id == "brainpat" or pat):
                             from src.core.auth.scopes import (
                                 principal_for_oauth,
                                 resolve_token_identity,

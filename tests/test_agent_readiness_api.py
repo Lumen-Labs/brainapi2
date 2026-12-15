@@ -141,7 +141,7 @@ class StructuredErrorTests(unittest.TestCase):
             return {"ok": True}
 
         with patch.dict(os.environ, {"BRAINPAT_TOKEN": "system-token"}), patch(
-            "src.services.api.middlewares.auth.cache_adapter.get",
+            "src.services.api.middlewares.auth.data_adapter.get_brain",
             side_effect=ConnectionError("mongo secret"),
         ):
             response = TestClient(app).get(
@@ -151,6 +151,96 @@ class StructuredErrorTests(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json()["error"]["code"], "SERVICE_UNAVAILABLE")
         self.assertNotIn("mongo secret", response.text)
+
+    def test_rest_reloads_the_registry_after_key_replacement(self):
+        from src.constants.data import Brain
+
+        app = FastAPI()
+        app.add_middleware(BrainPATMiddleware)
+
+        @app.middleware("http")
+        async def inject_brain(request, call_next):
+            request.state.brain_id = "validbrain"
+            return await call_next(request)
+
+        @app.get("/protected")
+        async def protected():
+            return {"ok": True}
+
+        # The registry changes between requests without process/Redis restart.
+        brain = Brain(name_key="validbrain", pat="old-primary")
+        with patch("src.services.api.middlewares.auth.data_adapter.get_brain", return_value=brain):
+            client = TestClient(app)
+            self.assertEqual(client.get("/protected", headers={"BrainPAT": "old-primary"}).status_code, 200)
+            brain.pat = "new-primary"
+            self.assertEqual(client.get("/protected", headers={"BrainPAT": "old-primary"}).status_code, 401)
+            self.assertEqual(client.get("/protected", headers={"BrainPAT": "new-primary"}).status_code, 200)
+
+    def test_primary_rotation_is_system_only_opt_in_and_noncacheable(self):
+        from src.services.api.routes.system import system_router
+
+        app = FastAPI()
+        app.add_middleware(BrainPATMiddleware)
+        app.include_router(system_router)
+        path = "/system/brains/demo/rotate-pat"
+        service = Mock()
+        service.rotate_primary_pat.return_value = {"pat": "replacement", "rotated_at": "2026-12-06T00:00:00+00:00"}
+        with patch("src.services.api.routes.system.get_brain_lifecycle_service", return_value=service):
+            client = TestClient(app)
+            with patch.dict(os.environ, {"BRAINPAT_TOKEN": "sys", "BRAIN_PAT_ROTATION_ENABLED": "false"}):
+                self.assertEqual(client.post(path, headers={"BrainPAT": "sys"}).status_code, 404)
+            service.rotate_primary_pat.assert_not_called()
+            with patch.dict(os.environ, {"BRAINPAT_TOKEN": "sys", "BRAIN_PAT_ROTATION_ENABLED": "true"}):
+                self.assertEqual(client.post(path, headers={"BrainPAT": "ordinary"}).status_code, 401)
+                service.rotate_primary_pat.assert_not_called()
+                response = client.post(path, headers={"BrainPAT": "sys"})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers["cache-control"], "no-store")
+                self.assertEqual(response.json(), service.rotate_primary_pat.return_value)
+                service.rotate_primary_pat.assert_called_once_with("demo")
+
+    def test_mongo_rotation_requires_unique_name_before_atomic_update(self):
+        from pymongo import ReadPreference, ReturnDocument
+        from pymongo.write_concern import WriteConcern
+
+        from src.lib.mongo.client import MongoClient
+
+        client = object.__new__(MongoClient)
+        with patch.object(client, "get_collection") as get_collection:
+            primary = get_collection.return_value.with_options.return_value
+            collection = primary.with_options.return_value
+            collection.index_information.return_value = {"duplicate-risk": {"key": [("name_key", 1)]}}
+            with self.assertRaises(NotImplementedError):
+                client.rotate_brain_pat("demo", "replacement")
+            collection.find_one_and_update.assert_not_called()
+            collection.index_information.return_value["duplicate-risk"]["unique"] = True
+            collection.find_one_and_update.return_value = {"_id": "stable-id"}
+            self.assertTrue(client.rotate_brain_pat("demo", "replacement"))
+            get_collection.return_value.with_options.assert_called_with(read_preference=ReadPreference.PRIMARY)
+            primary.with_options.assert_called_with(write_concern=WriteConcern(w="majority"))
+            collection.find_one_and_update.assert_called_once_with(
+                {"name_key": "demo"}, {"$set": {"pat": "replacement"}},
+                projection={"_id": 1}, return_document=ReturnDocument.AFTER,
+            )
+
+    def test_postgres_rotation_updates_both_representations_in_one_transaction(self):
+        from unittest.mock import MagicMock
+
+        from src.lib.postgresql.data import PostgreSQLDataClient
+
+        client = PostgreSQLDataClient()
+        with patch.object(client, "_system_connection") as connection:
+            driver = connection.return_value.__enter__.return_value
+            driver.cursor.return_value = MagicMock()
+            cursor = driver.cursor.return_value.__enter__.return_value
+            cursor.fetchone.return_value = ("stable-id",)
+            self.assertTrue(client.rotate_brain_pat("demo", "replacement"))
+            statement, params = cursor.execute.call_args.args
+            self.assertIn("SET pat = %s", statement)
+            self.assertIn("jsonb_set(document", statement)
+            self.assertEqual(params, ("replacement", "replacement", "demo"))
+            cursor.execute.assert_called_once()
+            driver.commit.assert_called_once()
 
     def test_brain_middleware_validates_before_backing_store_access(self):
         app = FastAPI()

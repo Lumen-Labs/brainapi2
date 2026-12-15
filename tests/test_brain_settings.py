@@ -166,10 +166,6 @@ def test_settings_require_brain_pat():
         return await call_next(request)
 
     with patch.dict(os.environ, {"BRAINPAT_TOKEN": "system-token"}), patch(
-        "src.services.api.middlewares.auth.cache_adapter.get", return_value=None
-    ), patch(
-        "src.services.api.middlewares.auth.cache_adapter.set", return_value=None
-    ), patch(
         "src.services.api.middlewares.auth.data_adapter", store
     ), patch(
         "src.services.api.controllers.settings.data_adapter", store

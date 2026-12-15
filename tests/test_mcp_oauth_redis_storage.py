@@ -84,7 +84,7 @@ class FakeRedis:
 
 def make_provider(
     redis_client,
-    pat_verifier=lambda _pat: False,
+    pat_verifier=lambda pat: pat == "brain-pat",
     valid_scopes=None,
     default_scopes=None,
     pat_scope_resolver=None,
@@ -115,7 +115,8 @@ def _client_info(client_id="client-1"):
 
 
 def _mint_oauth_token(redis_client, credential_secret=None, brainpat="brain-pat"):
-    provider = make_provider(redis_client, credential_secret=credential_secret)
+    provider = make_provider(redis_client, credential_secret=credential_secret,
+                             pat_verifier=lambda pat: pat == brainpat)
     client = _client_info()
     asyncio.run(provider.register_client(client))
     code = provider.issue_auth_code(
@@ -511,6 +512,32 @@ class BrainapiMcpOAuthProviderRedisTests(unittest.TestCase):
         self.assertEqual(redis_client.get(access_pat_key), stored)
         self.assertIsNotNone(asyncio.run(recreated.load_access_token(token.access_token)))
         self.assertEqual(recreated.get_pat_for_access_token(token.access_token), "brain-pat")
+
+    def test_all_grants_linked_to_retired_primary_key_are_inactive(self):
+        redis_client = FakeRedis()
+        provider, client, token = _mint_oauth_token(redis_client, credential_secret="secret")
+        pending = provider.issue_auth_code(
+            client_id=client.client_id,
+            redirect_uri=AnyUrl(CALLBACK),
+            code_challenge="challenge",
+            scopes=["brainapi"],
+            resource=RESOURCE,
+            state=None,
+            brainpat="brain-pat",
+        )
+        code = asyncio.run(provider.load_authorization_code(client, pending))
+        refresh = asyncio.run(provider.load_refresh_token(client, token.refresh_token))
+        live = {"brain-pat"}
+        fresh = make_provider(redis_client, credential_secret="secret", pat_verifier=live.__contains__)
+        self.assertIsNotNone(asyncio.run(fresh.load_access_token(token.access_token)))
+        live.clear()
+        self.assertIsNone(asyncio.run(fresh.load_access_token(token.access_token)))
+        self.assertIsNone(fresh.get_pat_for_access_token(token.access_token))
+        self.assertEqual(fresh.introspect_bearer(token.access_token), {"active": False})
+        with self.assertRaises(TokenError):
+            asyncio.run(fresh.exchange_refresh_token(client, refresh, ["brainapi"]))
+        with self.assertRaises(TokenError):
+            asyncio.run(fresh.exchange_authorization_code(client, code))
 
     def test_introspect_bearer_returns_mapped_pat(self):
         redis_client = FakeRedis()

@@ -230,13 +230,47 @@ class MongoClient(DataClient):
         brain.id = str(result.inserted_id)
         return brain
 
+    def _brain_registry_for_auth(self) -> Collection:
+        from pymongo import ReadPreference
+
+        # A connection URL may allow replica reads for dataset queries. Those
+        # are not safe for credential decisions immediately after rotation.
+        return self.get_collection("brains", config.mongo.system_database).with_options(
+            read_preference=ReadPreference.PRIMARY
+        )
+
     def get_brain(self, name_key: str) -> Brain:
-        collection = self.get_collection("brains", config.mongo.system_database)
+        collection = self._brain_registry_for_auth()
         result = collection.find_one({"name_key": name_key})
         return self._brain_from_mongo_doc(result)
 
+    def rotate_brain_pat(self, name_key: str, new_pat: str) -> bool:
+        from pymongo import ReturnDocument
+        from pymongo.write_concern import WriteConcern
+
+        collection = self._brain_registry_for_auth().with_options(
+            write_concern=WriteConcern(w="majority")
+        )
+        # Old Mongo installations have no unique registry identity. Never
+        # choose an arbitrary duplicate or create an index during a rotation.
+        if not any(
+            index.get("key") == [("name_key", 1)]
+            and index.get("unique")
+            and not index.get("sparse")
+            and "partialFilterExpression" not in index
+            and index.get("collation", {}).get("locale", "simple") == "simple"
+            for index in collection.index_information().values()
+        ):
+            raise NotImplementedError("Unique brain registry index is required")
+        return collection.find_one_and_update(
+            {"name_key": name_key},
+            {"$set": {"pat": new_pat}},
+            projection={"_id": 1},
+            return_document=ReturnDocument.AFTER,
+        ) is not None
+
     def get_brain_by_pat(self, pat: str) -> Brain | None:
-        collection = self.get_collection("brains", config.mongo.system_database)
+        collection = self._brain_registry_for_auth()
         result = collection.find_one({"pat": pat})
         return self._brain_from_mongo_doc(result)
 

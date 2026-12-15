@@ -776,6 +776,24 @@ class PostgreSQLDataClient(DataClient):
             return None
         return Brain.model_validate(row["document"])
 
+    def rotate_brain_pat(self, name_key: str, new_pat: str) -> bool:
+        # Keep lookup and serialized registry state in sync atomically.
+        with self._system_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE data_brains
+                    SET pat = %s,
+                        document = jsonb_set(document, '{pat}', to_jsonb(%s::text), true)
+                    WHERE name_key = %s
+                    RETURNING id
+                    """,
+                    (new_pat, new_pat, name_key),
+                )
+                updated = cur.fetchone() is not None
+            conn.commit()
+        return updated
+
     def get_brain_by_pat(self, pat: str) -> Optional[Brain]:
         with self._system_connection() as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:

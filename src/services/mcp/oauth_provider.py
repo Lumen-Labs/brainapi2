@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hmac
 import json
@@ -103,6 +104,13 @@ class BrainapiMcpOAuthProvider(
 
     def _load_pat(self, key: str) -> str | None:
         return self._decode_pat(self._get_text(key), key=key)
+
+    def _active_pat(self, pat: str | None) -> str | None:
+        # Redis proves this grant was issued, not that its primary key remains
+        # active. The verifier checks the current brain registry without a cache.
+        if pat and self._pat_verifier(pat):
+            return pat
+        return None
 
     def _drop_undecryptable_pat(self, key: str) -> None:
         token = key.rsplit(":", 1)[-1]
@@ -304,8 +312,8 @@ class BrainapiMcpOAuthProvider(
         self._redis.delete(self._auth_code_key(authorization_code.code))
         code_pat_key = self._code_pat_key(authorization_code.code)
         brainpat = self._decode_pat(self._redis.getdel(code_pat_key), key=code_pat_key)
-        if not brainpat:
-            raise TokenError(error="invalid_grant", error_description="missing credentials")
+        if not await asyncio.to_thread(self._active_pat, brainpat):
+            raise TokenError(error="invalid_grant", error_description="Inactive brain credentials")
 
         access = secrets.token_urlsafe(32)
         refresh = secrets.token_urlsafe(48)
@@ -356,8 +364,8 @@ class BrainapiMcpOAuthProvider(
         refresh_pat_key = self._refresh_pat_key(refresh_token.token)
         brainpat = self._decode_pat(self._redis.getdel(refresh_pat_key), key=refresh_pat_key)
         self._redis.delete(self._refresh_key(refresh_token.token))
-        if not brainpat:
-            raise TokenError(error="invalid_grant", error_description="refresh token not found")
+        if not await asyncio.to_thread(self._active_pat, brainpat):
+            raise TokenError(error="invalid_grant", error_description="Inactive brain credentials")
 
         client_id = client.client_id or ""
         for token in self._client_access_tokens(client_id):
@@ -401,7 +409,7 @@ class BrainapiMcpOAuthProvider(
     async def load_access_token(self, token: str) -> AccessToken | None:
         at = self._get_model(self._access_key(token), AccessToken)
         if at is None:
-            if self._pat_verifier(token):
+            if await asyncio.to_thread(self._active_pat, token):
                 scopes = list(self._default_scopes)
                 if self._pat_scope_resolver is not None:
                     resolved = self._pat_scope_resolver(token)
@@ -420,7 +428,7 @@ class BrainapiMcpOAuthProvider(
             return None
         if at.resource != self._resource_server_url:
             return None
-        if self._credential_cipher and not self._load_pat(self._access_pat_key(token)):
+        if not await asyncio.to_thread(self.get_pat_for_access_token, token):
             self._delete_access_token(token, at.client_id)
             return None
         return at
@@ -436,7 +444,7 @@ class BrainapiMcpOAuthProvider(
 
     def get_pat_for_access_token(self, token: str) -> str | None:
         key = self._access_pat_key(token)
-        return self._decode_pat(self._get_text(key), key=key)
+        return self._active_pat(self._load_pat(key))
 
     def introspect_bearer(self, token: str) -> dict:
         token = (token or "").strip()
@@ -450,11 +458,9 @@ class BrainapiMcpOAuthProvider(
             return {"active": False}
         if at.resource != self._resource_server_url:
             return {"active": False}
-        pat = self._load_pat(self._access_pat_key(token))
-        if self._credential_cipher and not pat:
-            self._delete_access_token(token, at.client_id)
-            return {"active": False}
+        pat = self.get_pat_for_access_token(token)
         if not pat:
+            self._delete_access_token(token, at.client_id)
             return {"active": False}
         return {"active": True, "token_type": "oauth", "pat": pat}
 
