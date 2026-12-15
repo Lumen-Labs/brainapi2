@@ -162,7 +162,7 @@ def strip_template(text: str) -> str:
 def lexical_query(text: str) -> str:
     # A terminal horizon is not wording we require in an answer. Its numeral
     # still participates in the independent rank-only number parser.
-    return _WINDOW_SUFFIX.sub("", " ".join(strip_template(text).split()))
+    return _WINDOW_SUFFIX.sub("", strip_template(" ".join(text.split())))
 
 
 def _canonical_number(token: str) -> str:
@@ -246,7 +246,9 @@ def _numeric_slot(
 
 def number_anchors(text: str) -> tuple[dict[str, set[str]], set[str]]:
     """Return explicit values by recognized slot, plus unbound/rank-only values."""
-    text = without_as_of(text)
+    # Collapse long runs without touching a single narrow/nonbreaking space
+    # used as a numeric thousands separator. Derive offsets afterwards.
+    text = re.sub(r"\s{2,}", " ", without_as_of(text))
     date_slots = {
         date.start(index): label
         for date in _ISO_DATE.finditer(text)

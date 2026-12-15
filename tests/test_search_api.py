@@ -72,17 +72,16 @@ class SearchApiTests(unittest.IsolatedAsyncioTestCase):
         install_error_handlers(app)
         app.include_router(routes.retrieve_router)
         app.dependency_overrides[routes.get_brain_id] = lambda: "fixture"
-        with patch.object(search_mod.config, "search_enabled", False):
-            with TestClient(app) as client:
-                for response in (
-                    client.get("/retrieve/search", params={"query": "license"}),
-                    client.post("/retrieve/search", json={"query": "license"}),
-                ):
-                    self.assertEqual(response.status_code, 404)
-                    payload = response.json()
-                    self.assertIn("Search is disabled", payload["detail"])
-                    self.assertEqual(payload["error"]["code"], "search_disabled")
-                    self.assertIn("GET /retrieve/recall", payload["error"]["resolution"])
+        with patch.object(search_mod.config, "search_enabled", False), TestClient(app) as client:
+            for response in (
+                client.get("/retrieve/search", params={"query": "license"}),
+                client.post("/retrieve/search", json={"query": "license"}),
+            ):
+                self.assertEqual(response.status_code, 404)
+                payload = response.json()
+                self.assertIn("Search is disabled", payload["detail"])
+                self.assertEqual(payload["error"]["code"], "search_disabled")
+                self.assertIn("GET /retrieve/recall", payload["error"]["resolution"])
 
     async def test_no_match_is_null_when_a_graph_channel_is_partial(self):
         from src.services.api.controllers import search as search_mod
