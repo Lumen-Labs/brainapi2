@@ -123,6 +123,10 @@ def _build_embeddings(provider: str):
         from src.lib.embeddings.client_bedrock import _embeddings_bedrock_client
 
         return _embeddings_bedrock_client
+    if provider == "gemini":
+        from src.lib.embeddings.client_gemini import _embeddings_gemini_client
+
+        return _embeddings_gemini_client
     raise ValueError(f"Unsupported embeddings provider: {provider}")
 
 

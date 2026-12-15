@@ -342,6 +342,39 @@ class BedrockConfig:
             raise ValueError("Bedrock embeddings configuration is not complete")
 
 
+class GeminiConfig:
+    """
+    Configuration class for the Gemini API (API key) embeddings configuration.
+    """
+
+    def __init__(self):
+        self.api_key = _optional_env("GEMINI_API_KEY")
+        self.embedding_model = _optional_env("GEMINI_EMBEDDING_MODEL")
+        self._output_dimensionality_raw = _optional_env(
+            "GEMINI_EMBEDDING_OUTPUT_DIMENSIONALITY"
+        )
+        self.output_dimensionality: int | None = None
+        if self._output_dimensionality_raw is not None:
+            try:
+                parsed = int(self._output_dimensionality_raw)
+            except (TypeError, ValueError):
+                parsed = 0
+            self.output_dimensionality = parsed if parsed > 0 else None
+
+    def validate_embeddings(self):
+        if not self.api_key:
+            raise ValueError("Gemini API key is not set")
+        if not self.embedding_model:
+            raise ValueError("Gemini embedding model is not set")
+        if (
+            self._output_dimensionality_raw is not None
+            and self.output_dimensionality is None
+        ):
+            raise ValueError(
+                "GEMINI_EMBEDDING_OUTPUT_DIMENSIONALITY must be a positive integer"
+            )
+
+
 class RedisConfig:
     """
     Configuration class for the Redis configuration.
@@ -575,6 +608,7 @@ _PROVIDERS = (
     "deepseek",
     "gcp_vertex",
     "amazon_bedrock",
+    "gemini",
 )
 
 
@@ -639,6 +673,7 @@ class Config:
         )
         use_openai_large = self.llm_large_provider == "openai"
         use_openai_embeddings = self.embeddings_provider == "openai"
+        use_gemini_embeddings = self.embeddings_provider == "gemini"
         use_anthropic_llm = (
             self.llm_small_provider == "anthropic"
             or self.llm_large_provider == "anthropic"
@@ -690,6 +725,10 @@ class Config:
         self.deepseek = DeepSeekConfig() if use_deepseek_llm else None
         if self.deepseek is not None:
             self.deepseek.validate_llm(require_large=use_deepseek_large)
+
+        self.gemini = GeminiConfig() if use_gemini_embeddings else None
+        if self.gemini is not None:
+            self.gemini.validate_embeddings()
 
         self.ollama = OllamaConfig() if use_ollama else None
         self.embeddings = EmbeddingsConfig(mode=self.models_mode)
