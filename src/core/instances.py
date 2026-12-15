@@ -127,6 +127,10 @@ def _build_embeddings(provider: str):
         from src.lib.embeddings.client_gemini import _embeddings_gemini_client
 
         return _embeddings_gemini_client
+    if provider == "cohere":
+        from src.lib.embeddings.client_cohere import _embeddings_cohere_client
+
+        return _embeddings_cohere_client
     raise ValueError(f"Unsupported embeddings provider: {provider}")
 
 
