@@ -8,6 +8,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from test_ingest_publish_graph_rollback import (
+    FakeGraph,
+    _MemoryCollection,
+    _node_op,
+    _person,
+    _rel,
+    _rel_op,
+)
 
 from src.core.saving import batch_resolution as resolution
 from src.core.saving import ingest_cancellation as cancellation
@@ -15,7 +23,6 @@ from src.core.saving import ingest_publication as publication
 from src.core.saving import ingest_staging as staging
 from src.core.saving.batch_resolve_lock import BatchLeaseLost
 from src.core.saving.ingest_write_buffer import capture_operation
-from test_ingest_publish_graph_rollback import FakeGraph, _MemoryCollection, _node_op, _person, _rel, _rel_op
 
 
 def _mention(mid, surface, kind):
