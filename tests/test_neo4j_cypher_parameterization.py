@@ -129,6 +129,20 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
         self.assertNotIn("'alice-1'", query)
         self.assertNotIn("'Alice'", query)
 
+    def test_add_nodes_reports_created_from_on_create(self):
+        created_record = _DriverRecord({"created": True})
+        client = _client(records=[created_record])
+        added = client.add_nodes([_person()], "braina")
+        query, _params, _db = client.driver.calls[0]
+        self.assertIn("ON CREATE SET n._ingest_created = true", query)
+        self.assertIn("coalesce(created, false) AS created", query)
+        self.assertTrue(added[0].metadata["_created_this_write"])
+
+        matched_record = _DriverRecord({"created": False})
+        client = _client(records=[matched_record])
+        added = client.add_nodes([_person()], "braina")
+        self.assertFalse(added[0].metadata["_created_this_write"])
+
     def test_add_nodes_merges_ingest_task_ids(self):
         client = _client()
         node = _person()
@@ -1036,6 +1050,16 @@ class Neo4jQueryParameterizationTests(unittest.TestCase):
         query, params, _db = client.driver.calls[0]
         self.assertIn("DELETE n", query)
         self.assertEqual(params["uuids"], ["node-1"])
+
+    def test_remove_orphan_nodes_deletes_only_disconnected_nodes(self):
+        client = _client()
+        client.remove_orphan_nodes(["node-1", "node-2"], "braina")
+        query, params, _db = client.driver.calls[0]
+        self.assertIn("AND NOT (n)--()", query)
+        self.assertIn("DELETE n", query)
+        self.assertNotIn("DETACH DELETE", query)
+        self.assertEqual(params["uuids"], ["node-1", "node-2"])
+        self.assertNotIn("'node-1'", query)
 
     def test_list_incident_relationship_uuids_uses_params(self):
         payload = "'; MATCH (n) DETACH DELETE n //"
