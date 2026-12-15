@@ -2,12 +2,18 @@
 
 import json
 import os
+from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
+from src.core.saving.batch_resolve_lock import (
+    BATCH_RESOLVE_MAX_CHARS,
+    BATCH_RESOLVE_MAX_UNITS,
+    batch_enabled,
+)
 from src.core.saving.ingest_manifest import pipeline_context
 from src.core.saving.ingest_staging import create_batch_run
 from src.services.api.constants.responses import IngestionAcceptedResponse
@@ -30,6 +36,7 @@ class BatchEnvelope(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     documents: list[object] = Field(min_length=1, max_length=MAX_DOCUMENTS)
     skip_enrichment: bool = False
+    resolve_mode: Literal["batch", "legacy"] | None = None
 
 
 def _request_schema():
@@ -114,7 +121,10 @@ async def ingest_text_batch(request: Request, brain_id: str = Depends(get_brain_
 
     Up to 1 MiB per JSON request (or the lower configured staged upload limit),
     256 KiB UTF-8 per text. Poll GET /tasks/{task_id} for zero-based item indexes.
-    Only retry failed items after the batch settles; never resubmit a pending batch.
+    With batch resolution enabled, `resolve_mode="batch"` (the installation's
+    default) accepts 1–32 documents and 256 Ki characters in total. Pass
+    `resolve_mode="legacy"` for independent staged units. Only retry failed
+    items after the batch settles; never resubmit a pending batch.
     """
     from src.services.api.routes.ingest import staged_upload_max_bytes
 
@@ -128,12 +138,28 @@ async def ingest_text_batch(request: Request, brain_id: str = Depends(get_brain_
             409,
             "Enriched batches require staged enrichment; or set skip_enrichment=true",
         )
+    mode = envelope.resolve_mode or ("batch" if batch_enabled() else "legacy")
+    if mode == "batch":
+        if not batch_enabled():
+            raise HTTPException(409, "Batch resolution is disabled on this installation")
+        if (
+            len(envelope.documents) > BATCH_RESOLVE_MAX_UNITS
+            or sum(
+                len(doc["text"]) for doc in envelope.documents
+                if isinstance(doc, dict) and isinstance(doc.get("text"), str)
+            ) > BATCH_RESOLVE_MAX_CHARS
+        ):
+            raise HTTPException(
+                413, f"Resolved batches accept at most {BATCH_RESOLVE_MAX_UNITS} documents "
+                f"and {BATCH_RESOLVE_MAX_CHARS} total text characters",
+            )
     task_id = str(uuid4())
     messages = list(
         _messages(envelope, pipeline_context(request, brain_id, task_id), brain_id)
     )
     # No broker calls before persistence: normal reconciliation dispatches these durable intents.
     await run_in_threadpool(
-        create_batch_run, brain_id, task_id, messages, text_batch=True
+        create_batch_run, brain_id, task_id, messages, text_batch=True,
+        **({"resolve_mode": "batch"} if mode == "batch" else {}),
     )
     return {"message": "Text batch accepted", "task_id": task_id}

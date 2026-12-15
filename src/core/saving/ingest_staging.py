@@ -5,6 +5,7 @@ from time import time
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from src.core.saving import ingest_cancellation
+from src.core.saving.ingest_batch import active_status, ingest_phase
 from src.core.saving.effective_dates import stamp_dispatch
 
 CLAIM_SECONDS = 120
@@ -63,7 +64,7 @@ def create_run(
 def expire_file_upload(brain_id, root_id):
     def transition(run):
         deadline = run.get("upload_deadline")
-        if run["status"] == "staging" and not run["units"] and deadline and deadline <= time():
+        if ingest_phase(run) == "staging" and not run["units"] and deadline and deadline <= time():
             return {"status": "discarding", "discard_result": "failed"}
         return None
 
@@ -77,7 +78,7 @@ def register_unit(brain_id, root_id, key, message, *, seal=False, task_id=None):
     message = stamp_dispatch(message)
 
     def transition(run):
-        if run["status"] != "staging" or run.get("sealed") or unit_id in run["units"]:
+        if ingest_phase(run) != "staging" or run.get("sealed") or unit_id in run["units"]:
             return None
         return {"sealed": seal, "units": {
             **run["units"],
@@ -89,7 +90,7 @@ def register_unit(brain_id, root_id, key, message, *, seal=False, task_id=None):
         }}
 
     run = ingest_cancellation._change(brain_id, root_id, transition)
-    if run and run["status"] == "staging" and unit_id in run["units"]:
+    if run and ingest_phase(run) == "staging" and unit_id in run["units"]:
         return unit_id
     return None
 
@@ -191,7 +192,7 @@ def register_ocr_callback(brain_id, root_id, message, page_index=None, total_pag
         deadline = run.get("callback_deadline")
         pages = dict(run.get("ocr_pages") or {})
         closed = (
-            run["status"] != "staging"
+            ingest_phase(run) != "staging"
             or run.get("sealed")
             or (deadline is not None and deadline <= time())
         )
@@ -296,7 +297,7 @@ def _sync_ocr_task_status(brain_id, task_id, run):
 def _update_unit(brain_id, root_id, unit_id, update):
     def transition(run):
         unit = run.get("units", {}).get(unit_id)
-        if run["status"] != "staging" or unit is None:
+        if ingest_phase(run) != "staging" or unit is None:
             return None
         replacement = update(unit)
         if replacement is None:
@@ -304,7 +305,7 @@ def _update_unit(brain_id, root_id, unit_id, update):
         return {"units": {**run["units"], unit_id: replacement}}
 
     run = ingest_cancellation._change(brain_id, root_id, transition)
-    if run and run["status"] == "staging":
+    if run and ingest_phase(run) == "staging":
         return run["units"].get(unit_id)
     return None
 
@@ -359,7 +360,7 @@ def record_unit_failure(brain_id, root_id, unit_id, token):
         unit = run.get("units", {}).get(unit_id, {})
         now = time()
         if (
-            run["status"] != "staging"
+            ingest_phase(run) != "staging"
             or unit.get("token") != token
             or unit["expires_at"] <= now
         ):
@@ -408,7 +409,7 @@ def reserve_dispatch(brain_id, root_id, unit_id):
 
 def pending_dispatches(brain_id, root_id):
     run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
-    if not run or run["status"] != "staging":
+    if not run or ingest_phase(run) != "staging":
         return []
     now = time()
     return [
@@ -426,7 +427,7 @@ def close_staging(brain_id, root_id, mode=None):
         raise ValueError("Unknown cancellation mode")
 
     def transition(run):
-        if run["status"] != "staging":
+        if ingest_phase(run) != "staging":
             return None
         terminal_units = {"complete", "failed"} if run.get("text_batch") else {"complete"}
         if mode is None and (
@@ -438,7 +439,7 @@ def close_staging(brain_id, root_id, mode=None):
         if mode is None and run.get("text_batch") and not _completed_units(run):
             # No live writes to undo; the cleanup sweep removes abandoned attempt output.
             return {"status": "failed", "units": _terminal_units(run), "pending_cleanup": True}
-        return {"status": "discarding" if mode == "rollback" else "publishing", "mode": mode}
+        return {"status": "discarding" if mode == "rollback" else active_status(run, "publishing"), "mode": mode}
 
     return ingest_cancellation._change(brain_id, root_id, transition)
 
@@ -448,7 +449,7 @@ def seal_units(brain_id, root_id):
     return ingest_cancellation._change(
         brain_id, root_id,
         lambda run: {"sealed": True}
-        if run["status"] == "staging" and not run.get("sealed") else None,
+        if ingest_phase(run) == "staging" and not run.get("sealed") else None,
     )
 
 
@@ -473,8 +474,10 @@ def publication_operation_id(root_id, cursor):
 def next_publication_unit(brain_id, root_id):
     """Read the durable cursor. Replaying the same position uses the same ID."""
     run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
-    if not run or run["status"] != "publishing":
+    if not run or ingest_phase(run) != "publishing":
         return None
+    if run.get("resolve_mode") == "batch" and run.get("resolve_state") != "resolved":
+        raise RuntimeError("Batch extraction is not publishable until resolution commits")
     cursor = run["publication_cursor"]
     units = _completed_units(run)
     if cursor >= len(units):
@@ -499,7 +502,7 @@ def record_revision_publication_check(brain_id, root_id, cursor, unit_id, outcom
     def transition(run):
         unit = run.get("units", {}).get(unit_id, {})
         if (
-            run["status"] != "publishing"
+            ingest_phase(run) != "publishing"
             or run["publication_cursor"] != cursor
             or unit.get("state") != "complete"
             or unit.get("revision_publication_check") is not None
@@ -523,7 +526,7 @@ def record_revision_publication_check(brain_id, root_id, cursor, unit_id, outcom
 def advance_publication(brain_id, root_id, cursor):
     """Advance after the adapter confirms the operation is durable."""
     def transition(run):
-        if run["status"] != "publishing" or run["publication_cursor"] != cursor:
+        if ingest_phase(run) != "publishing" or run["publication_cursor"] != cursor:
             return None
         if cursor >= len(_completed_units(run)):
             return None
@@ -535,7 +538,7 @@ def advance_publication(brain_id, root_id, cursor):
 def published_units_before_cursor(brain_id, root_id):
     """Completed units already applied before the current publication cursor."""
     run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
-    if not run or run.get("status") != "publishing":
+    if not run or ingest_phase(run) != "publishing":
         return []
     units = _completed_units(run)
     cursor = int(run.get("publication_cursor") or 0)
@@ -545,7 +548,7 @@ def published_units_before_cursor(brain_id, root_id):
 def units_to_unpublish(brain_id, root_id):
     """Units that reached live stores, including the partially applied cursor unit."""
     run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
-    if not run or run["status"] not in {"publish_partial", "rollback_failed"}:
+    if not run or ingest_phase(run) not in {"publish_partial", "rollback_failed"}:
         return []
     units = _completed_units(run)
     if not units:
@@ -583,7 +586,7 @@ def _published_status(run):
 def finish_publication(brain_id, root_id):
     """Record completion once every selected unit has been applied."""
     def transition(run):
-        if run["status"] != "publishing":
+        if ingest_phase(run) != "publishing":
             return None
         if run["publication_cursor"] != len(_completed_units(run)):
             return None
@@ -604,20 +607,22 @@ def finish_discard(brain_id, root_id):
         lambda run: {
             "status": run.get("discard_result", "cancelled"),
             "units": _terminal_units(run),
-        } if run["status"] == "discarding" else None,
+        } if ingest_phase(run) == "discarding" else None,
     )
 
 
 def _terminal_settlement_status(run):
-    if run["status"] == "publishing":
+    if ingest_phase(run) == "publishing":
+        if run.get("resolve_mode") == "batch" and run.get("resolve_state") != "resolved":
+            return "failed"  # No graph publication can precede the atomic bind.
         if run.get("publication_cursor", 0) >= len(_completed_units(run)):
             return _published_status(run)
         return "publish_partial"
-    if run["status"] == "publish_partial":
+    if ingest_phase(run) == "publish_partial":
         return "rollback_failed"
-    if run["status"] == "discarding" and run.get("mode") == "rollback":
+    if ingest_phase(run) == "discarding" and run.get("mode") == "rollback":
         return "rollback_failed"
-    if run["status"] == "discarding":
+    if ingest_phase(run) == "discarding":
         return run.get("discard_result", "failed")
     return "failed"
 
@@ -625,16 +630,16 @@ def _terminal_settlement_status(run):
 def record_settlement_failure(brain_id, root_id, phase):
     """Bound discard and publish retries, then fail without holding the brain gate."""
     def transition(run):
-        if run["status"] != phase or phase not in {"discarding", "publishing", "publish_partial"}:
+        if ingest_phase(run) != phase or phase not in {"discarding", "publishing", "publish_partial"}:
             return None
         failures = run.get("settlement_failures", 0) + 1
         changes = {"settlement_failures": failures}
         if failures >= MAX_SETTLEMENT_FAILURES:
             status = _terminal_settlement_status(run)
-            changes["status"] = status
+            changes["status"] = active_status(run, status)
             if status == "publish_partial":
                 changes["settlement_failures"] = 0
-            elif status == "rollback_failed" and run["status"] == "publish_partial":
+            elif status == "rollback_failed" and ingest_phase(run) == "publish_partial":
                 changes["pending_cleanup"] = False
                 if run.get("rollback_reason"):
                     changes["rollback_reason"] = run["rollback_reason"]
@@ -643,7 +648,7 @@ def record_settlement_failure(brain_id, root_id, phase):
         return changes
 
     run = ingest_cancellation._change(brain_id, root_id, transition)
-    return bool(run and run["status"] != phase)
+    return bool(run and ingest_phase(run) != phase)
 
 
 def finish_publish_rollback(brain_id, root_id):
@@ -654,7 +659,7 @@ def finish_publish_rollback(brain_id, root_id):
             "status": "failed",
             "units": _terminal_units(run),
             "pending_cleanup": True,
-        } if run["status"] in {"publish_partial", "rollback_failed"} else None,
+        } if ingest_phase(run) in {"publish_partial", "rollback_failed"} else None,
     )
 
 
@@ -675,7 +680,7 @@ def graph_touches(brain_id, root_id):
 def record_graph_touch(brain_id, root_id, operation_id, touches):
     """Persist created/reused markers before a graph MERGE is applied."""
     def transition(run):
-        if run["status"] not in {"publishing", "publish_partial"}:
+        if ingest_phase(run) not in {"publishing", "publish_partial"}:
             return None
         ledger = dict(run.get("graph_touches") or {})
         if operation_id in ledger:
@@ -695,7 +700,7 @@ def rollback_done_ids(brain_id, root_id):
 
 def mark_rollback_done(brain_id, root_id, item_ids):
     def transition(run):
-        if run["status"] not in {"publish_partial", "rollback_failed"}:
+        if ingest_phase(run) not in {"publish_partial", "rollback_failed"}:
             return None
         done = list(run.get("rollback_done") or [])
         known = set(done)
@@ -715,7 +720,7 @@ def mark_rollback_done(brain_id, root_id, item_ids):
 
 def set_rollback_reason(brain_id, root_id, reason):
     def transition(run):
-        if run["status"] not in {"publish_partial", "rollback_failed"}:
+        if ingest_phase(run) not in {"publish_partial", "rollback_failed"}:
             return None
         if run.get("rollback_reason") == reason:
             return None
@@ -727,10 +732,10 @@ def set_rollback_reason(brain_id, root_id, reason):
 def abort_publish_rollback(brain_id, root_id, reason):
     """Fail closed without mutating live data when undo cannot be completed safely."""
     def transition(run):
-        if run["status"] not in {"publish_partial", "rollback_failed"}:
+        if ingest_phase(run) not in {"publish_partial", "rollback_failed"}:
             return None
         if (
-            run["status"] == "rollback_failed"
+            ingest_phase(run) == "rollback_failed"
             and run.get("rollback_reason") == reason
             and run.get("pending_cleanup") is False
         ):
@@ -765,7 +770,7 @@ def complete_discovery(brain_id, root_id, unit_id, token, messages, *, wait_for_
     messages = [stamp_dispatch(message) for message in messages]
 
     def transition(run):
-        if run["status"] != "staging" or run.get("sealed"):
+        if ingest_phase(run) != "staging" or run.get("sealed"):
             return None
         units = run["units"]
         discovery = units.get(unit_id, {})
@@ -871,7 +876,7 @@ def expire_remote_ocr(brain_id, root_id, *, rejected=False):
 
     def transition(run):
         deadline = run.get("callback_deadline")
-        if run["status"] != "staging" or not deadline:
+        if ingest_phase(run) != "staging" or not deadline:
             return None
         now = time()
         changes = _apply_ocr_close({}, run, now, rejected=rejected)
@@ -898,7 +903,7 @@ def record_ocr_page_failure(
     """Keep accepted pages. Fail the run only when nothing usable has arrived."""
 
     def transition(run):
-        if run["status"] != "staging":
+        if ingest_phase(run) != "staging":
             return None
         pages = dict(run.get("ocr_pages") or {})
         key = _ocr_page_key(page_index, pages)
@@ -986,8 +991,13 @@ def fail_expired_remote_ocr(brain_id, task_id, cached=None, *, rejected=False):
     )
 
 
-def create_batch_run(brain_id, root_id, messages, *, text_batch=False):
+def create_batch_run(brain_id, root_id, messages, *, text_batch=False, resolve_mode=None):
     """Persist all batch dispatch intents and seal the run in one write."""
+    from src.core.saving.batch_resolve_lock import batch_extract_concurrency
+
+    batch = resolve_mode == "batch"
+    if batch and not text_batch:
+        raise ValueError("Batch resolution currently accepts only text units")
     units = {}
     for index, message in enumerate(messages):
         unit_id = uuid5(NAMESPACE_URL, f"brainapi:ingest:{root_id}:batch:{index}").hex
@@ -1000,18 +1010,57 @@ def create_batch_run(brain_id, root_id, messages, *, text_batch=False):
                 message = {**message, "headers": {**headers, "pipeline_operation": {
                     **context, "task_id": unit_id, "section_id": unit_id,
                 }}}
+            if batch:
+                message = {**message, "kind": "batch_extract_v1"}
             unit = {"state": "pending", "message": stamp_dispatch(message)}
         units[unit_id] = {"ordinal": index, **unit}
     ingest_cancellation._runs(brain_id).update_one(
         {"_id": root_id},
         {"$setOnInsert": {
-            "status": "staging",
+            "status": "batch_staging" if batch else "staging",
             "staged": True,
             "revision": "",
             "units": units,
             "publication_cursor": 0,
             "sealed": True,
             **({"text_batch": True} if text_batch else {}),
+            **({
+                "resolve_mode": "batch",
+                "resolve_state": "extracting",
+                "extract_concurrency": batch_extract_concurrency(),
+            } if batch else {}),
         }},
         upsert=True,
     )
+
+
+def bind_resolved_batch(brain_id, root_id, original_refs, resolved_refs, ledger, usage=None):
+    """Atomically switch every unit from an immutable extract to resolved output."""
+    def transition(run):
+        if (
+            ingest_phase(run) != "publishing"
+            or run.get("resolve_mode") != "batch"
+            or run.get("resolve_state") == "resolved"
+            or run.get("publication_cursor") != 0
+        ):
+            return None
+        units = run["units"]
+        if {
+            uid: unit["output_ref"] for uid, unit in units.items()
+            if unit.get("state") == "complete"
+        } != original_refs or original_refs.keys() != resolved_refs.keys():
+            return None
+        return {
+            "resolve_state": "resolved",
+            "merge_ledger": ledger,
+            "resolve_usage": usage or {},
+            "units": {
+                uid: {
+                    **unit, "extract_output_ref": unit["output_ref"],
+                    "output_ref": resolved_refs[uid],
+                } if uid in resolved_refs else unit
+                for uid, unit in units.items()
+            },
+        }
+
+    return ingest_cancellation._change(brain_id, root_id, transition)

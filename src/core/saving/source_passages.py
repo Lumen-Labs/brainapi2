@@ -240,7 +240,7 @@ def prepare_source_revision(
     try:
         current = _current_chunks(adapter, brain_id, source_key)
     except Exception as exc:
-        if order_by_publication:
+        if order_by_publication or on_revision_basis:
             raise
         print(f"[!] source revision lookup failed for {source_key}: {exc}")
         meta_keys["source_content_hash"] = digest
