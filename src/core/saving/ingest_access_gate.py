@@ -4,12 +4,14 @@ import fcntl
 import hashlib
 import os
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from src.core.saving.ingest_cancellation import _change
 from src.core.saving.pipeline_store import collection
 
 _GATE_ID = "publication"
+_admitted_workers = ContextVar("ingest_admitted_workers", default=frozenset())
 
 
 def _gates(brain_id):
@@ -88,10 +90,22 @@ def guard_worker(brain_from_args):
             if os.getenv("STAGED_INGESTION_ENABLED") != "1" or writes_are_staged():
                 return fn(task, *args, **kwargs)
 
+            from src.core.saving.effective_dates import enabled
+
             brain_id = brain_from_args(*args, **kwargs)
+            reentrant = enabled()
+            admitted = _admitted_workers.get()
+            if reentrant and brain_id in admitted:
+                return fn(task, *args, **kwargs)
             try:
                 with brain_access(brain_id):
-                    return fn(task, *args, **kwargs)
+                    if not reentrant:
+                        return fn(task, *args, **kwargs)
+                    token = _admitted_workers.set(admitted | {brain_id})
+                    try:
+                        return fn(task, *args, **kwargs)
+                    finally:
+                        _admitted_workers.reset(token)
             except BrainPublicationBusy as exc:
                 raise task.retry(exc=exc, countdown=5, max_retries=17_280) from exc
 

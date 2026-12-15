@@ -18,6 +18,7 @@ from src.core.saving.ingest_staging import (
     next_publication_unit,
     publication_operation_id,
     record_graph_touch,
+    record_revision_publication_check,
     rollback_done_ids,
     set_rollback_reason,
     units_to_unpublish,
@@ -598,15 +599,58 @@ def rollback_graph_operation(
     raise GraphRollbackUnsafe(f"Unsupported staged graph rollback {method}")
 
 
+def _starts_with_revision_check(operations):
+    return bool(operations and isinstance(operations[0], dict)
+                and operations[0].get("adapter") == "revision")
+
+
 def publish_next_unit(brain_id, root_id, replay_operation):
     """Advance the cursor only after all replay handlers report durable success."""
     unit = next_publication_unit(brain_id, root_id)
     if unit is None:
         return False
     operations = load_output(brain_id, root_id, unit["output_ref"])
-    for index, operation in enumerate(operations):
-        replay_operation(brain_id, f'{unit["operation_id"]}:{index}', operation)
-    advance_publication(brain_id, root_id, unit["cursor"])
+    if not _starts_with_revision_check(operations):
+        for index, operation in enumerate(operations):
+            replay_operation(brain_id, f'{unit["operation_id"]}:{index}', operation)
+        advance_publication(brain_id, root_id, unit["cursor"])
+        return True
+
+    from src.core.saving.ingest_access_gate import BrainPublicationBusy
+    from src.core.saving.source_revision_lock import (
+        SourceRevisionLockUnavailable,
+        source_revision_checkpoint,
+        source_revision_guard,
+    )
+
+    marker = operations[0]
+    try:
+        # Keep the Redis lease through the check, replay and cursor commit.
+        # The legacy brain gate alone does not serialize workers across volumes.
+        with source_revision_guard(brain_id, marker["args"]["source_key"]):
+            if next_publication_unit(brain_id, root_id) != unit:
+                return True  # A publisher on another host advanced while we waited.
+            outcome = replay_operation(
+                brain_id, f'{unit["operation_id"]}:0', {**marker, "unit": unit},
+            )
+            if outcome == "approved":
+                for index, operation in enumerate(operations[1:], 1):
+                    source_revision_checkpoint()
+                    replay_operation(brain_id, f'{unit["operation_id"]}:{index}', operation)
+            source_revision_checkpoint()
+            advance_publication(brain_id, root_id, unit["cursor"])
+    except SourceRevisionLockUnavailable as exc:
+        if next_publication_unit(brain_id, root_id) != unit:
+            return True
+        outcome = record_revision_publication_check(
+            brain_id, root_id, unit["cursor"], unit["unit_id"], exc.code,
+        )
+        if outcome == "approved":
+            # Never fail/skip an attempt that may already have written data.
+            # The durable brain reservation remains until replay/recovery.
+            raise BrainPublicationBusy from exc
+        logger.warning("Staged source lease not acquired task=%s code=%s", root_id, exc.code)
+        advance_publication(brain_id, root_id, unit["cursor"])
     return True
 
 
@@ -627,6 +671,8 @@ def _collect_prior_conflict_touches(brain_id, root_id, fact_ids, subject_uuids):
     """Add already-published units to ingest conflict scope. True if a read failed."""
     incomplete = False
     for unit in ingest_staging.published_units_before_cursor(brain_id, root_id):
+        if unit.get("revision_publication_check") not in {None, "approved"}:
+            continue
         try:
             prior = load_output(brain_id, root_id, unit["output_ref"])
         except Exception:
@@ -653,6 +699,31 @@ def publish_staged_run(brain_id, root_id, acquire_gate, data_client, vector_clie
     subject_uuids = []
 
     def replay(target, operation_id, operation):
+        if operation["adapter"] == "revision":
+            from src.core.saving.source_passages import current_revision_ids
+            from src.core.saving.source_revision_lock import source_revision_checkpoint
+
+            if operation["method"] != "check_basis":
+                raise ValueError("Unsupported staged source revision operation")
+            unit = operation["unit"]
+            run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
+            previous = (run or {}).get("units", {}).get(unit["unit_id"], {})
+            decided = previous.get("revision_publication_check")
+            if decided is not None:
+                return decided
+            args = operation["args"]
+            live = current_revision_ids(data_client, brain_id, args["source_key"])
+            outcome = "approved" if live == args["chunk_ids"] else "skipped_ambiguous"
+            source_revision_checkpoint()
+            decided = record_revision_publication_check(
+                brain_id, root_id, unit["cursor"], unit["unit_id"], outcome,
+            )
+            if decided != "approved":
+                logger.warning(
+                    "Staged source changed before publication task=%s revision_status=%s",
+                    root_id, decided,
+                )
+            return decided
         fact_id, subject_uuid = _conflict_touches(operation)
         if fact_id:
             fact_ids.append(str(fact_id))
@@ -713,8 +784,15 @@ def _rollback_steps(brain_id, root_id):
     steps = []
     for cursor, unit in reversed(list(enumerate(units_to_unpublish(brain_id, root_id)))):
         operations = load_output(brain_id, root_id, unit["output_ref"])
+        if (
+            _starts_with_revision_check(operations)
+            and unit.get("revision_publication_check") != "approved"
+        ):
+            continue  # This unit never started applying writes.
         base = publication_operation_id(root_id, cursor)
         for index, operation in reversed(list(enumerate(operations))):
+            if operation["adapter"] == "revision":
+                continue
             operation_id = f"{base}:{index}"
             steps.append((operation, ledger.get(operation_id), operation_id))
     return steps

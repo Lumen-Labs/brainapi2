@@ -563,6 +563,105 @@ def main():
             assert live == [mixed_revisions[1][0]], live
             print("OFFLINE_CORRECTION_MIXED", live, mixed_revisions[-1][2])
 
+            def submit_revision(text, source, timestamp, *, override=False, explicit=None):
+                return local._request("POST", "/ingest/", json={
+                    "data": {"data_type": "text", "text_data": text},
+                    "meta_keys": {
+                        "source_id": source, **({"valid_at": explicit} if explicit else {}),
+                    },
+                    "source_timestamp": timestamp, "revision_override": override,
+                    "skip_enrichment": True,
+                }).data["task_id"]
+
+            tied = submit_revision("Reviewed Mulberry override.", "mulberry-mixed-dates", "2026-04-04")
+            state = local.wait_for_task(tied, brain).data
+            assert state["revision_status"] == "skipped_ambiguous"
+            assert "revision_override=true" in state["revision_hint"]
+            overridden = submit_revision(
+                "Reviewed Mulberry override.", "mulberry-mixed-dates", "2026-04-04",
+                override=True,
+            )
+            state = local.wait_for_task(overridden, brain).data
+            assert state["status"] == "completed" and not state.get("revision_status")
+            chunks, _ = data_adapter.get_text_chunks(brain_id=brain, query_text="Mulberry")
+            live = [chunk for chunk in chunks if not chunk.metadata.get("valid_to")]
+            assert len(live) == 1 and live[0].metadata["revision_override_applied"] is True
+
+            for coarse in ("March 2027", "2027"):
+                brain, local = new_brain()
+                prev = submit_revision("Existing Quince policy.", "quince", "2026-01-01")
+                assert local.wait_for_task(prev, brain).data["status"] == "completed"
+                text = f"The Quince policy is effective in {coarse}."
+                coarse_id = submit_revision(text, "quince", None)
+                state = local.wait_for_task(coarse_id, brain).data
+                assert state["revision_status"] == "skipped_ambiguous"
+                assert "meta_keys.valid_at" in state["revision_hint"]
+                chunks, count = data_adapter.get_text_chunks(brain_id=brain, query_text="Quince")
+                assert count == len(chunks) == 1 and not chunks[0].metadata.get("valid_to")
+                exact = submit_revision(text, "quince", None, explicit="2027-03-15")
+                state = local.wait_for_task(exact, brain).data
+                assert state["status"] == "completed" and not state.get("revision_status")
+                chunks, count = data_adapter.get_text_chunks(brain_id=brain, query_text="Quince")
+                before = next(chunk for chunk in chunks if chunk.text.startswith("Existing"))
+                assert count == 2 and before.metadata["valid_to"] == "2027-03-15T00:00:00Z"
+            print("OFFLINE_REVISION_OVERRIDE_COARSE", "verified")
+
+            # Both HTTP tasks stage against an empty source while publication
+            # is withheld. Release them in order using the real publication gate.
+            from src.core.saving import (
+                ingest_access_gate,
+                ingest_cancellation,
+                ingest_publication,
+            )
+
+            brain, local = new_brain()
+            first = submit_revision("First Tamarind policy.", "tamarind", "2027-01-01")
+            second = submit_revision("Second Tamarind policy.", "tamarind", "2027-02-01")
+            runs = ingest_cancellation._runs(brain)
+            for _ in range(160):
+                staged = [runs.find_one({"_id": task}) for task in (first, second)]
+                if all(run and run["status"] == "publishing" for run in staged):
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("Both test revisions did not stage")
+            _, count = data_adapter.get_text_chunks(brain_id=brain, query_text="Tamarind")
+            assert count == 0
+            def publish(task):
+                return ingest_publication.publish_staged_run(
+                    brain, task, ingest_access_gate.publication_gate, data_adapter.data,
+                    vector_store_adapter.vector_store, graph_adapter.graph,
+                )
+
+            with patch.object(
+                ingest_publication, "replay_vector_operation",
+                side_effect=RuntimeError("test interruption after the first passage write"),
+            ):
+                try:
+                    publish(first)
+                except RuntimeError as exc:
+                    assert str(exc) == "test interruption after the first passage write"
+                else:
+                    raise AssertionError("Expected replay interruption")
+            _, count = data_adapter.get_text_chunks(brain_id=brain, query_text="Tamarind")
+            assert count == 1
+            publish(first)  # Its own persisted passage must not cause a second basis check.
+            publish(second)
+            state = local.get_task(second, brain).data
+            assert state["status"] == "completed"
+            assert state["revision_status"] == "skipped_ambiguous" and state["revision_hint"]
+            chunks, count = data_adapter.get_text_chunks(brain_id=brain, query_text="Tamarind")
+            assert count == len(chunks) == 1 and chunks[0].text == "First Tamarind policy."
+            retry = submit_revision("Second Tamarind policy.", "tamarind", "2027-02-01")
+            state = local.wait_for_task(retry, brain).data
+            assert state["status"] == "completed" and not state.get("revision_status")
+            chunks, count = data_adapter.get_text_chunks(brain_id=brain, query_text="Tamarind")
+            assert count == len(chunks) == 2
+            assert [chunk.text for chunk in chunks if not chunk.metadata.get("valid_to")] == [
+                "Second Tamarind policy."
+            ]
+            print("OFFLINE_REVISION_STAGE_RACE", "stale basis skipped before writes; restage succeeded")
+
         brain, local = new_brain()
         triple = lambda actor, org: {
             "subject": {"name": actor, "type": "PERSON"},

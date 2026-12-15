@@ -87,6 +87,12 @@ def enabled() -> bool:
 
 
 INGEST_REFERENCE = "_effective_ingest_reference"
+COARSE_PRECISIONS = frozenset({"month", "year"})
+REVISION_HINT = (
+    "If the date is only a month or year, provide an exact meta_keys.valid_at. "
+    "Otherwise read the current source and retry with newer provenance or, after review, "
+    "resubmit the same source_id with revision_override=true."
+)
 
 
 def utc_now() -> datetime:

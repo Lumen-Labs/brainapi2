@@ -98,9 +98,16 @@ def public_state(brain_id, task_id, payload):
         extra = {"status": status, "stage": run["status"]}
         units = run.get("units") or {}
         if not run.get("text_batch") and len(units) == 1:
-            revision_status = next(iter(units.values())).get("revision_status")
+            unit = next(iter(units.values()))
+            revision_status = unit.get("revision_status")
             if revision_status:
                 extra["revision_status"] = revision_status
+                if unit.get("retryable"):
+                    extra.update(error=unit["error"], error_code=unit["error_code"], retryable=True)
+                if revision_status == "skipped_ambiguous":
+                    from src.core.saving.effective_dates import REVISION_HINT
+
+                    extra["revision_hint"] = REVISION_HINT
         if run.get("rollback_reason"):
             extra["rollback_reason"] = run["rollback_reason"]
         if run.get("error"):
@@ -149,8 +156,10 @@ def record_terminal(brain_id, task_id, status):
 
 def checkpoint():
     from src.core.saving.ingest_write_buffer import check_staged_claim
+    from src.core.saving.source_revision_lock import source_revision_checkpoint
 
     check_staged_claim()
+    source_revision_checkpoint()
     scope = _current.get()
     if scope and _runs(scope[0]).find_one({"_id": scope[1]})["status"] != "active":
         raise Ignore()

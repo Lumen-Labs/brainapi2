@@ -87,6 +87,12 @@ class IngestionTaskArgs(BaseModel):
             "Used to resolve relative dates like 'yesterday' into absolute dates."
         ),
     )
+    revision_override: bool = Field(
+        default=False,
+        strict=True,
+        description="Resolve ambiguous revision order for an explicitly named source. "
+        "Does not bypass stale, coarse-date or concurrent publication checks.",
+    )
     skip_enrichment: bool = Field(
         default=False,
         description=(
