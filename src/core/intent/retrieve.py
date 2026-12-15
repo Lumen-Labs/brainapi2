@@ -1,14 +1,34 @@
 from __future__ import annotations
 
+import math
 import re
+from collections.abc import Iterable
 from datetime import datetime
-from typing import Any, Iterable
+from typing import Any
 
 from src.core.intent.models import IntentFact
 from src.core.intent.parse import lexical_score
+from src.core.intent.recall_numeric import (
+    NUMBER,
+    constraint_state,
+    lexical_query,
+    number_anchors,
+    strip_template,
+    without_as_of,
+)
 from src.core.intent.status import intent_fact_from_chunk, intent_fact_from_row
-from src.core.saving.validity import VALID_FROM, VALID_TO, SUPERSEDED_BY, chunk_is_valid_at, is_valid_at
-from src.core.verification.facts import chunk_ids_with_only_rejected_support, verification_scope, verified_rank_boost
+from src.core.saving.validity import (
+    SUPERSEDED_BY,
+    VALID_FROM,
+    VALID_TO,
+    chunk_is_valid_at,
+    is_valid_at,
+)
+from src.core.verification.facts import (
+    chunk_ids_with_only_rejected_support,
+    verification_scope,
+    verified_rank_boost,
+)
 
 _QUERY_STOPWORDS = frozenset(
     {
@@ -48,7 +68,13 @@ _QUERY_STOPWORDS = frozenset(
 )
 
 
-def query_terms(text: str) -> list[str]:
+_RECALL_STOPWORDS = _QUERY_STOPWORDS | {"we", "our", "my", "me", "it", "about", "know", "have"}
+_CLOSE_RECALL_DISTANCE = 0.12
+
+def query_terms(text: str, *, recall: bool = False) -> list[str]:
+    stopwords = _RECALL_STOPWORDS if recall else _QUERY_STOPWORDS
+    if recall:
+        text = lexical_query(text)
     terms: list[str] = []
     seen: set[str] = set()
     for token in dict.fromkeys(re.findall(r"[^\W_]+", text.casefold())):
@@ -58,7 +84,7 @@ def query_terms(text: str) -> list[str]:
         if len(token) > 3 and token.endswith("s"):
             variants.append(token[:-1])
         for item in variants:
-            if item in _QUERY_STOPWORDS or item in seen:
+            if item in stopwords or item in seen:
                 continue
             seen.add(item)
             terms.append(item)
@@ -178,18 +204,17 @@ def rank_key(fact: IntentFact, query: str, distances: dict[str, float] | None = 
 
 
 def _anchors(text: str) -> set[str]:
-    # Preserve grouped quantities as a single piece of evidence rather than
-    # matching two unrelated numbers; normalize conservative plural variants.
-    text = re.sub(r"(?<=\d)[,\u202f](?=\d{3}(?:\D|$))", "", text.casefold())
-    text = re.sub(r"\bas of \d{4}-\d{2}-\d{2}\b", "", text)
+    text = NUMBER.sub(" ", without_as_of(text))
     text = re.sub(r"(\w)[’']s\b", r"\1", text)
-    terms = re.findall(r"[^\W_]+", text)
-    return {t[:-1] if len(t) > 3 and t.endswith("s") else t for t in terms
-            if t not in _QUERY_STOPWORDS and (len(t) > 1 or t.isdecimal())}
+    return {
+        t[:-1] if len(t) > 3 and t.endswith("s") else t
+        for t in re.findall(r"[^\W_]+", text)
+        if t not in _RECALL_STOPWORDS and len(t) > 1
+    }
 
 
-def _keyword_queries(query: str) -> list[str]:
-    terms = query_terms(query)
+def _keyword_queries(query: str, *, recall: bool = False) -> list[str]:
+    terms = query_terms(query, recall=recall)
     ordered = [query.strip()] if query.strip() else []
     for term in terms:
         if term not in {item.lower() for item in ordered}:
@@ -203,6 +228,7 @@ def _keyword_graph_hits(
     query: str,
     *,
     as_of: datetime | None,
+    recall: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, float]]:
     rows: dict[str, dict[str, Any]] = {}
     seeds: list[str] = []
@@ -210,7 +236,7 @@ def _keyword_graph_hits(
     search_rel = getattr(graph, "search_relationships", None)
     search_ent = getattr(graph, "search_entities", None)
     search_bm25 = getattr(graph, "search_nodes_bm25", None)
-    for text in _keyword_queries(query):
+    for text in _keyword_queries(query, recall=recall):
         if callable(search_rel):
             try:
                 found = search_rel(
@@ -408,6 +434,7 @@ def _passage_facts(
     *,
     include_rejected: bool,
     as_of: datetime | None,
+    dense_fact_distances: dict[str, float] | None = None,
 ) -> list[IntentFact]:
     # A vector index supplies candidates, never authoritative text or validity.
     # Hydrate using the resolved brain, including candidates the exact-string
@@ -418,16 +445,22 @@ def _passage_facts(
         # Both ILIKE and regex-backed adapters accept these literals. Search
         # individual anchors: a full question almost never occurs verbatim.
         # Cap lookups and candidates even on an installation without embeddings.
-        anchors = sorted(query_terms(query), key=lambda t: (-len(t), t))[:3]
+        anchors = sorted(
+            query_terms(query, recall=dense_fact_distances is not None), key=lambda t: (-len(t), t)
+        )[:3]
         for anchor in anchors:
             chunks, _ = getter(brain_id=brain_id, limit=25, skip=0, query_text=anchor)
             chunks_by_id.update({str(c.id): c for c in chunks})
     # Use the configured retrieval pipeline for dense/BM25; don't call a
     # Postgres-only index separately on installations where it's disabled.
+    dense_by_chunk: dict[str, float] = {}
     try:
         from src.services.api.controllers import retrieve as retrieve_mod
 
-        hits = retrieve_mod._retrieve_passages(query, brain_id, limit=40)
+        hits = retrieve_mod._retrieve_passages(
+            query, brain_id, limit=40,
+            **({"dense_distances_out": dense_by_chunk} if dense_fact_distances is not None else {}),
+        )
     except Exception:
         # Keep the independent, brain-scoped lexical channel if dense lookup fails.
         hits = []
@@ -451,6 +484,11 @@ def _passage_facts(
         fact = intent_fact_from_chunk(chunk, as_of=as_of)
         if fact.status != "rejected" or include_rejected:
             facts.append(fact)
+            distance = dense_by_chunk.get(cid)
+            if dense_fact_distances is not None and distance is not None:
+                dense_fact_distances[fact.fact_id] = min(
+                    distance, dense_fact_distances.get(fact.fact_id, math.inf)
+                )
     return facts
 
 
@@ -476,9 +514,10 @@ def collect_intent_facts(
     recall: bool = False,
 ) -> tuple[list[IntentFact], dict[str, float]]:
     """Hybrid recall/check retrieval: keyword + vector + neighbor expand as available."""
+    passage_distances: dict[str, float] | None = {} if recall else None
     with verification_scope(include_rejected=True):
         keyword_rows, keyword_seeds, keyword_distances = _keyword_graph_hits(
-            graph, brain_id, query, as_of=as_of
+            graph, brain_id, query, as_of=as_of, recall=recall
         )
         vector_seeds, vector_distances = _vector_graph_hits(
             query, brain_id, graph, as_of=as_of
@@ -507,6 +546,7 @@ def collect_intent_facts(
             query,
             include_rejected=include_rejected,
             as_of=as_of,
+            dense_fact_distances=passage_distances,
         ) if data is not None else []
     merged = _merge_facts(graph_facts, passages)
     rejected_ids = {fact.fact_id for fact in [*graph_facts, *passages] if fact.status == "rejected"}
@@ -521,32 +561,52 @@ def collect_intent_facts(
     distances = dict(keyword_distances)
     distances.update({f.fact_id: vector_distances[f.fact_id] for f in filtered if f.fact_id in vector_distances})
     if recall:
-        # Neighbours nominate candidates; a graph hop by itself is not evidence
-        # of relevance. Only a genuinely close vector seed may stand in for
-        # missing lexical anchors. Rank source coverage before graph distance.
-        terms = _anchors(query)
-        quantities = {t for t in terms if t.isdecimal()}
+        # Lexical Tier 1 outranks close-vector Tier 2. A conflicting value
+        # in the requested numeric slot excludes a candidate before either.
+        query_content = strip_template(query)
+        terms = _anchors(lexical_query(query))
+        hard_numbers, soft_numbers = number_anchors(query_content)
+        min_overlap = min(len(terms), 2) if query_content != query.casefold() else 1
         directly_close = {
             str(row.get("uuid"))
             for row in rows
             if any(
-                vector_distances.get(str(row.get(key)), 1.0) <= 0.12
+                vector_distances.get(str(row.get(key)), math.inf) <= _CLOSE_RECALL_DISTANCE
                 for key in ("subject_uuid", "object_uuid")
             )
         }
-        kept = []
+        kept: list[tuple[tuple[int, float, float, str], IntentFact]] = []
         for fact in filtered:
-            words = _anchors(f"{fact.text} {fact.subject} {fact.predicate} {fact.object}")
-            if quantities - words:
-                # A similar sentence about a different quantity isn't evidence
-                # of the specific quantity in the question.
+            blob = f"{fact.text} {fact.subject} {fact.predicate} {fact.object}"
+            fact_hard, fact_soft = number_anchors(blob)
+            numeric_state = constraint_state(hard_numbers, fact_hard)
+            if numeric_state == "conflict":
                 continue
-            coverage = len(terms & words) / max(len(terms), 1)
-            if coverage >= 0.45 or fact.fact_id in directly_close:
-                boost = verified_rank_boost() if fact.status == "verified" else 0.0
-                kept.append((coverage + boost, fact))
-        kept.sort(key=lambda item: (-item[0], distances.get(item[1].fact_id, 1.0), item[1].fact_id))
-        return [f for _, f in kept], distances
+            evidence_numbers = fact_soft.union(*fact_hard.values())
+            overlap = len(terms & _anchors(blob))
+            coverage = overlap / max(len(terms), 1)
+            # Removing a conversational prefix must not make "Acme" alone
+            # substantiate "what do we know about Acme renewal?" Keep the
+            # previous sparse lexical path for direct and as-of lookups.
+            lexical_match = coverage >= 0.45 and overlap >= min_overlap
+            distance = distances.get(fact.fact_id, math.inf)
+            if fact.kind == "passage":
+                distance = (passage_distances or {}).get(fact.fact_id, math.inf)
+                if math.isfinite(distance):
+                    distances[fact.fact_id] = distance
+                close = distance <= _CLOSE_RECALL_DISTANCE
+            else:
+                close = fact.fact_id in directly_close
+            if not lexical_match and not close:
+                continue
+            tier = 0 if lexical_match else 1
+            verification = verified_rank_boost() if fact.status == "verified" else 0.0
+            numeric_boost = 0.05 * len(soft_numbers & evidence_numbers) / max(len(soft_numbers), 1)
+            if numeric_state == "match":
+                numeric_boost += 0.05
+            kept.append(((tier, -(coverage + verification + numeric_boost), distance, fact.fact_id), fact))
+        kept.sort(key=lambda item: item[0])
+        return [fact for _, fact in kept], distances
     relevant = [
         fact
         for fact in filtered

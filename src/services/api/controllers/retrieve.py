@@ -11,6 +11,7 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 import asyncio
 import contextvars
 import logging
+import math
 import os
 import re
 import threading
@@ -2394,8 +2395,9 @@ def _retrieve_passages(
     *,
     limit: int,
     embeddings: list[float] | None = None,
+    dense_distances_out: dict[str, float] | None = None,
 ) -> list[tuple[str, float, str]]:
-    """Return (chunk_id, score, text) ranked passages via vector + keyword fusion."""
+    """Return the existing ranked tuples; optionally report real dense distances separately."""
     mode = (
         config.context_passage_mode if config.search_enabled else "ilike"
     )
@@ -2505,6 +2507,10 @@ def _retrieve_passages(
                 continue
             score = id_to_distance.get(chunk_id, 1.0 / (1.0 + len(passages)))
             passages.append((chunk_id, float(score), body))
+            if dense_distances_out is not None and chunk_id in id_to_distance:
+                distance = id_to_distance[chunk_id]
+                if math.isfinite(distance):
+                    dense_distances_out[chunk_id] = distance
         return passages
 
 
