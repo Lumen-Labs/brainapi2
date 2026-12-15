@@ -1,8 +1,67 @@
 """Immutable, brain-scoped output for a single staging attempt."""
 
+import json
+import math
+from datetime import datetime, timezone
 from uuid import NAMESPACE_URL, uuid5
 
+from pymongo.read_preferences import ReadPreference
+
 from src.core.saving.pipeline_store import collection
+
+
+def _canonical(value):
+    """Value equality after the normalization Mongo and JSON stores apply."""
+    if value is None:
+        normalized = ("none",)
+    elif isinstance(value, str):
+        normalized = ("str", value)
+    elif isinstance(value, bool):
+        normalized = ("bool", bool(value))
+    elif isinstance(value, (int, float)):
+        normalized = (
+            "number",
+            "nan" if isinstance(value, float) and math.isnan(value) else value,
+        )
+    elif isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(timezone.utc).replace(tzinfo=None)
+        normalized = (
+            "datetime",
+            value.replace(microsecond=(value.microsecond // 1000) * 1000).isoformat(),
+        )
+    elif isinstance(value, (list, tuple)):
+        normalized = [_canonical(item) for item in value]
+    elif isinstance(value, dict):
+        normalized = {str(key): _canonical(item) for key, item in value.items()}
+    elif isinstance(value, (bytes, bytearray)):
+        normalized = ("bytes", bytes(value).hex())
+    else:
+        raise TypeError(f"Staging output is not JSON-compatible: {type(value).__name__}")
+    return normalized
+
+
+def _as_document(stored):
+    if isinstance(stored, str):
+        return json.loads(stored)
+    return stored
+
+
+def _matches(stored, document):
+    if stored is None:
+        return False
+    stored = _as_document(stored)
+    return all(
+        _canonical(stored.get(key)) == _canonical(value)
+        for key, value in document.items()
+    )
+
+
+def _read_stored(outputs, output_ref):
+    reader = outputs
+    if callable(getattr(type(outputs), "with_options", None)):
+        reader = outputs.with_options(read_preference=ReadPreference.PRIMARY)
+    return reader.find_one({"_id": output_ref})
 
 
 def save_output(brain_id, root_id, unit_id, attempt, operations):
@@ -18,8 +77,7 @@ def save_output(brain_id, root_id, unit_id, attempt, operations):
         "operations": operations,
     }
     outputs.update_one({"_id": output_ref}, {"$setOnInsert": document}, upsert=True)
-    stored = outputs.find_one({"_id": output_ref})
-    if stored is None or any(stored.get(key) != value for key, value in document.items()):
+    if not _matches(_read_stored(outputs, output_ref), document):
         raise ValueError("Staging attempt already has different output")
     return output_ref
 

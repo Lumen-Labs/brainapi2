@@ -4,7 +4,7 @@ from threading import Event, Thread
 
 from celery.exceptions import Ignore
 
-from src.core.saving import ingest_cancellation, ingest_staging
+from src.core.saving import ingest_staging
 from src.core.saving.ingest_staged_output import commit_output
 from src.core.saving.ingest_write_buffer import capture_writes
 
@@ -49,10 +49,7 @@ def execute_staged_unit(brain_id, root_id, unit_id, process, *, discovery=False,
                 )
             return commit_output(brain_id, root_id, unit_id, attempt, operations)
         except Exception:
-            # Failed staging writes must not keep a whole document batch pending forever.
-            run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
-            if run and run.get("text_batch"):
-                ingest_staging.record_unit_failure(brain_id, root_id, unit_id, attempt)
+            ingest_staging.record_unit_failure(brain_id, root_id, unit_id, attempt)
             raise
     finally:
         stop.set()
