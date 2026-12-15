@@ -127,6 +127,10 @@ def _build_embeddings(provider: str):
         from src.lib.embeddings.client_gemini import _embeddings_gemini_client
 
         return _embeddings_gemini_client
+    if provider == "voyage":
+        from src.lib.embeddings.client_voyage import _embeddings_voyage_client
+
+        return _embeddings_voyage_client
     raise ValueError(f"Unsupported embeddings provider: {provider}")
 
 
