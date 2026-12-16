@@ -752,6 +752,21 @@ class GetContextRequestBody(BaseModel):
     historical_limit: int = 10
     max_facts: int = Field(40, ge=0)
     max_passages: int = 8
+    context_format: Literal["full", "compact"] = Field(
+        "full",
+        description="Compact mode shortens only the rendered text_context.",
+    )
+    token_budget: int | None = Field(
+        None,
+        ge=1,
+        le=32768,
+        strict=True,
+        description="Compact text_context token cap (default 3000, cl100k_base).",
+    )
+    compact_query_expansion: bool = Field(
+        True,
+        description="Enable deterministic keyword expansion for compact ranking.",
+    )
     apply_fact_filter: bool = True
     use_ppr: bool = True
     sufficiency_retry: bool = False
