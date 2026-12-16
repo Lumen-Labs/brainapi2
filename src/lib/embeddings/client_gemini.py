@@ -115,6 +115,17 @@ def _extract_vectors(
     return vectors
 
 
+def _l2_normalize(vector: list[float], index: int = 0) -> list[float]:
+    """Return ``vector`` scaled to unit L2 length; raise on a zero-length vector."""
+    norm = math.sqrt(math.fsum(v * v for v in vector))
+    if norm == 0.0 or not math.isfinite(norm):
+        raise EmbeddingError(
+            f"Gemini embedding item at index {index} has zero length and "
+            "cannot be normalized"
+        )
+    return [v / norm for v in vector]
+
+
 class GeminiEmbeddingsClient(EmbeddingsClient):
     """Lazy, thread-safe, fork-safe Gemini Developer API embeddings client."""
 
@@ -229,11 +240,15 @@ class GeminiEmbeddingsClient(EmbeddingsClient):
                 output_dimensionality=output_dim
             )
         response = self.client.models.embed_content(**kwargs)
-        return _extract_vectors(
+        vectors = _extract_vectors(
             response,
             expected_count=len(texts),
             expected_dimension=output_dim if output_dim is not None else expected_dimension,
         )
+        if output_dim is not None:
+            # Truncated (Matryoshka) vectors are no longer unit length.
+            vectors = [_l2_normalize(vec, i) for i, vec in enumerate(vectors)]
+        return vectors
 
     def _run_batch(
         self,
