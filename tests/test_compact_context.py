@@ -17,13 +17,13 @@ def test_list_chunks_retain_intro_heading_items_and_order():
     )
     units = list(_passage_units(text))
     assert len(units) > 1
-    assert all(heads == ("## Procedure",) for heads, _ in units)
+    assert all(heads == ("## Procedure",) for heads, _, _, _ in units)
     assert all(
         body.startswith("The operator must complete these steps:\n")
-        for _, body in units
+        for _, body, _, _ in units
     )
-    assert all(count_context_tokens(body) <= 710 for _, body in units)
-    assert all(sum(item in body for _, body in units) == 1 for item in items)
+    assert all(count_context_tokens(body) <= 710 for _, body, _, _ in units)
+    assert all(sum(item in body for _, body, _, _ in units) == 1 for item in items)
     result = render_compact_context(
         "What is the procedure?", [text], [], token_budget=9500
     )
@@ -32,18 +32,19 @@ def test_list_chunks_retain_intro_heading_items_and_order():
     )
 
 
-def test_atomic_table_is_never_truncated_and_citations_remain_eligible():
+def test_atomic_tables_stay_whole_and_only_standalone_fr_citations_are_removed():
     table = (
         "| Status | Deadline |\n| --- | --- |\n| Alert | 72 hours |\n| Hold | 30 days |"
     )
     one_column = "| Key |\n| --- |\n| A |"
     citation = "[91 FR 8642, February 5, 2026]"
-    p = f"## Reporting\n\n{table}\n\n{one_column}\n\n{citation}"
+    inline = "See 91 FR 8642 for the applicable date."
+    p = f"## Reporting\n\n{table}\n\n{one_column}\n\n{citation}\n\n{inline}"
     result = render_compact_context(
         "Alert deadline and Federal Register citation", [p], []
     )
-    assert table in result and one_column in result and citation in result
-    assert "## Reporting" in result
+    assert table in result and one_column in result and citation not in result
+    assert "## Reporting" in result and inline in result
     short = render_compact_context("Alert deadline", [p], [], token_budget=17)
     assert "| Alert" not in short and "72 hours" not in short
     assert count_context_tokens(short) <= 17
@@ -119,7 +120,7 @@ def test_query_expansion_is_local_and_can_be_disabled():
         "secretary",
         "notification",
     } <= terms
-    assert _query_terms("Who do we notify?", False) == {"who", "do", "we", "notify"}
+    assert _query_terms("Who do we notify?", False) == {"notify"}
     for question in ("What is an incident?", "What are these?", "Define incident"):
         assert {"means", "definition"} <= _query_terms(question, True)
 
@@ -150,3 +151,154 @@ def test_source_header_does_not_expose_raw_url_or_local_filename_directory():
     result = render_compact_context("answer", [passage], [], sources={passage: source})
     assert "[source 1] guide.md" in result
     assert not any(term in result for term in ("secret", "/private/", "user:pass"))
+
+
+def test_cfr_nested_list_keeps_flight_crew_rule_with_eight_hour_evidence():
+    passage = (
+        "§ 91.17 Alcohol or drugs.\n\n"
+        "(a) No person may act as a civil aircraft crewmember—\n\n"
+        "(1) Within 8 hours after the consumption of any alcoholic beverage;\n\n"
+        "(2) While under the influence of alcohol; or\n\n"
+        "(3) While using any drug that affects the person's faculties.\n\n"
+        "(b) Separate carriage requirements."
+    )
+    facts = ["Actor: Air carrier | Event: routine records | Target: Civil aircraft"]
+    distractors = [
+        f"## Appendix {i}\n\n"
+        + "\n\n".join(
+            f"Item {i}-{j}: The person may act and there are records; " * 12
+            for j in range(8)
+        )
+        for i in range(7)
+    ]
+    output = render_compact_context(
+        "How many hours after consuming alcohol can a crewmember act?",
+        [*distractors[:5], passage, *distractors[5:]],
+        facts,
+        token_budget=55,
+    )
+    assert "§ 91.17 Alcohol or drugs." in output
+    assert (
+        "(a) No person may act as a civil aircraft crewmember—\n(1) Within 8 hours"
+        in output
+    )
+    assert count_context_tokens(output) <= 55
+
+
+def test_cfr_roman_uppercase_and_large_sibling_lists_keep_all_ancestors():
+    items = [
+        f"({chr(65 + i)}) " + (f"required entry number {i} " * 39) for i in range(12)
+    ]
+    passage = (
+        "## Records\n\nThe operator reports the following—\n\n"
+        "(a) A flight record is required—\n"
+        "(1) For the principal log—\n"
+        "(i) List these fields—\n"
+        + "\n".join(items)
+        + "\n(c) Non-recordkeeping requirement."
+    )
+    units = list(_passage_units(passage))
+    required = [
+        (heading, text) for heading, text, _, _ in units if "required entry" in text
+    ]
+    assert len(required) > 1
+    for headings, body in required:
+        assert headings == ("## Records",)
+        assert "(a) A flight record is required—" in body
+        assert "(1) For the principal log—" in body
+        assert "(i) List these fields—" in body
+        assert "The operator reports the following—" in body
+        assert "(c)" not in body
+        assert count_context_tokens(body) <= 710
+    root_sibling = next(
+        text for _, text, _, _ in units if "(c) Non-recordkeeping requirement." in text
+    )
+    assert root_sibling.endswith("(c) Non-recordkeeping requirement.")
+    assert "(a) A flight record" not in root_sibling
+    assert all(
+        sum(item.rstrip() in body for _, body in required) == 1 for item in items
+    )
+
+
+def test_embedded_headers_dedup_without_exposing_urls_or_erasing_labels():
+    boilerplate = "[Source: Example Rules | https://example.test/long?token=redacted]"
+    full = [
+        "## Part A\n\nFirst operative rule.\n\n[78 FR 5695, Jan. 25, 2013]\n"
+        + boilerplate,
+        "## Part B\n\nSecond operative rule. See 78 FR 5695 for context.\n"
+        + boilerplate,
+    ]
+    out = render_compact_context("operative rule", full, [])
+    assert out.count("Example Rules") == 1
+    assert "[Source:" not in out and "token=redacted" not in out
+    assert "[78 FR" not in out and "See 78 FR 5695" in out
+    assert "First operative rule." in out and "Second operative rule." in out
+
+
+def test_cjk_bigrams_rank_answer_over_unrelated_text():
+    unrelated = "## 東京観光\n\n美術館は火曜日に閉まります。"
+    answer = "## 経費申請\n\n領収書を添付してください。"
+    out = render_compact_context(
+        "経費申請には領収書が必要ですか", [unrelated, answer], [], token_budget=35
+    )
+    assert "領収書を添付" in out
+
+
+def test_adjacent_evidence_can_survive_a_tied_distractor():
+    first = "## Quality\n\nReview the inspection threshold."
+    second = "\n\nThe limit is 28 millimeters."
+    unrelated = "The size is 19 millimeters."
+    out = render_compact_context(
+        "inspection threshold millimeters",
+        [unrelated, first + second],
+        [],
+        token_budget=22,
+    )
+    assert "28 millimeters" in out
+    assert "19 millimeters" not in out
+
+
+def test_hipaa_replay_retains_distinct_recipients_thresholds_and_section_citations():
+    # Synthetic wording, based on 45 CFR §§ 164.406 and 164.408. This tests
+    # preservation of the governing text, not legal conclusions or answer quality.
+    media = (
+        "§ 164.406 Notification to the media.\n\n"
+        "(a) Notification must go to media outlets serving that State or jurisdiction "
+        "if more than 500 residents of that State or jurisdiction are affected.\n\n"
+        "[74 FR 42767, Aug. 24, 2009]\n"
+        "[Source: Breach notification rule | https://example.test/164.406]"
+    )
+    secretary = (
+        "§ 164.408 Notification to the Secretary.\n\n"
+        "(a) Breaches involving 500 or more individuals require notice to the Secretary.\n\n"
+        "(b) Maintain a log for incidents below that threshold.\n"
+        "[Source: Breach notification rule | https://example.test/164.408]"
+    )
+    distractors = [
+        f"## Notice timing and general records {i}\n\n"
+        + "\n\n".join(
+            f"Records {i}-{j}. An office may report attendance and maintain notice history. "
+            * 18
+            for j in range(10)
+        )
+        for i in range(6)
+    ]
+    passages = [*distractors[:3], media, distractors[3], secretary, *distractors[4:]]
+    full = "\n".join(f"[passage] {p}" for p in passages)
+    for count in (500, 501):
+        question = f"Who must be notified if a breach affects exactly {count} residents of one state: the Secretary, local media, or both?"
+        for expand in (True, False):
+            compact = render_compact_context(
+                question, passages, [], expand_query=expand
+            )
+            for block in (full, compact):
+                assert "§ 164.406 Notification to the media." in block
+                assert (
+                    "more than 500 residents of that State or jurisdiction are affected"
+                    in block
+                )
+                assert "§ 164.408 Notification to the Secretary." in block
+                assert (
+                    "500 or more individuals require notice to the Secretary" in block
+                )
+            assert count_context_tokens(compact) <= 3000

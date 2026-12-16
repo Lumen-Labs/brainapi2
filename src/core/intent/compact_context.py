@@ -3,8 +3,9 @@
 import math
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
+from heapq import heapify, heappop, heappush
 
 import tiktoken
 
@@ -14,10 +15,106 @@ _LIST_TARGET = 700
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 _HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+\S")
 _LIST = re.compile(r"^(?P<indent>[ \t]*)(?:[-+*]|\d{1,9}[.)])[ \t]+\S")
+_CFR_ITEM = re.compile(
+    r"^[ \t]*(?P<markers>(?:\((?:[0-9]{1,6}|[A-Za-z]{1,6})\)){1,6})[ \t]+\S"
+)
+_CFR_HEADING = re.compile(r"^§{1,2}[ \t]*\d+[A-Za-z0-9.()–-]*[. \t]")
+_CFR_MARKER = re.compile(r"\(([A-Za-z0-9]+)\)")
+_ROMAN = re.compile(r"[ivxlcdm]+")
+_SOURCE_NOTE = re.compile(
+    r"\[Source:[ \t]*(?P<label>[^|\]]{1,512})(?:\|[^\]]*)?\]", re.IGNORECASE
+)
+_FR_CITATION = re.compile(
+    r"(?:Source:[ \t]*)?\d{1,3}[ \t]+FR[ \t]+[\d,]+(?:[ \t]*[,;].*)?\.?", re.IGNORECASE
+)
+_STOPWORDS = frozenset(
+    [
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "been",
+        "being",
+        "both",
+        "by",
+        "can",
+        "could",
+        "did",
+        "do",
+        "does",
+        "doing",
+        "each",
+        "for",
+        "from",
+        "had",
+        "has",
+        "have",
+        "having",
+        "he",
+        "her",
+        "here",
+        "him",
+        "his",
+        "how",
+        "i",
+        "if",
+        "in",
+        "is",
+        "it",
+        "its",
+        "may",
+        "me",
+        "might",
+        "my",
+        "of",
+        "on",
+        "or",
+        "our",
+        "ours",
+        "she",
+        "should",
+        "so",
+        "some",
+        "such",
+        "than",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "to",
+        "us",
+        "was",
+        "we",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "whom",
+        "why",
+        "will",
+        "with",
+        "would",
+        "you",
+        "your",
+    ]
+)
+# Keep constraint words (not, only, more, less, within, after, before, unless).
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\U00020000-\U000323af]+")
 _TABLE_CELL = re.compile(r":?-{3,}:?")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _INTRO = re.compile(
-    r"(?::|\b(?:as follows|the following|are listed below)\.?)[ \t]*$", re.IGNORECASE
+    r"(?::|—|\b(?:as follows|the following|are listed below)\.?)[ \t]*$", re.IGNORECASE
 )
 _LABEL = re.compile(r"(^| \| )(Actor|Event|Target|Context): ")
 # Ignore rendered support counters, not quantities, times, or dates in the fact.
@@ -37,8 +134,8 @@ class PassageSource:
         values = metadata if isinstance(metadata, dict) else {}
 
         def meta(*fields: str) -> str:
-            for field in fields:
-                val = values.get(field)
+            for key in fields:
+                val = values.get(key)
                 if isinstance(val, str) and val.strip():
                     return val.strip()
             return ""
@@ -58,8 +155,11 @@ class PassageSource:
 @dataclass(frozen=True)
 class _Span:
     source: int
+    passage: int
     headings: tuple[str, ...]
     text: str
+    intro: str
+    items: tuple[str, ...]
 
 
 @lru_cache(maxsize=1)
@@ -81,23 +181,51 @@ def count_context_tokens(text: str) -> int:
 
 
 def _words(text: str) -> list[str]:
-    return _WORD.findall(text.casefold())
+    terms = [
+        word
+        for word in _WORD.findall(_CJK.sub(" ", text.casefold()))
+        if word not in _STOPWORDS
+    ]
+    for match in _CJK.finditer(text):
+        run = match[0]
+        if len(run) == 1:
+            terms.append(run)
+        else:
+            terms.extend(run[i : i + 2] for i in range(len(run) - 1))
+    return terms
 
 
 def _query_terms(question: str, expand: bool) -> set[str]:
     terms = set(_words(question))
+    who = bool(re.search(r"\bwho\b", question, re.IGNORECASE))
     if expand and (
-        "who" in terms
-        or re.search(r"\b(?:what\s+(?:is|are)|define)\b", question, re.IGNORECASE)
+        who or re.search(r"\b(?:what\s+(?:is|are)|define)\b", question, re.IGNORECASE)
     ):
         terms.update(("means", "definition"))
-    if expand and "who" in terms and terms.intersection({"notify", "inform", "report"}):
+    if (
+        expand
+        and who
+        and terms.intersection(
+            {
+                "notify",
+                "notified",
+                "notifies",
+                "notification",
+                "notifications",
+                "inform",
+                "informed",
+                "report",
+                "reported",
+                "reporting",
+            }
+        )
+    ):
         terms.update(("notify", "notification", "individuals", "media", "secretary"))
     return terms
 
 
-def _rank(documents: list[str], query: set[str]) -> list[int]:
-    """BM25 over this render pool; stable tie-break by input position."""
+def _scores(documents: list[str], query: set[str]) -> list[float]:
+    """BM25 within a render pool, on the same tokens for query and evidence."""
     if not documents:
         return []
     tokens = [_words(document) for document in documents]
@@ -118,7 +246,48 @@ def _rank(documents: list[str], query: set[str]) -> list[int]:
             for term in sorted(counts[i].keys() & idf.keys())
         )
 
-    return sorted(range(len(tokens)), key=lambda i: (-score(i), i))
+    return [score(i) for i in range(len(tokens))]
+
+
+def _rank(documents: list[str], query: set[str]) -> list[int]:
+    scores = _scores(documents, query)
+    return sorted(range(len(scores)), key=lambda i: (-scores[i], i))
+
+
+def _span_scores(spans: list[_Span], query: set[str]) -> list[float]:
+    section = ["\n".join((*span.headings, span.intro)) for span in spans]
+    body = _scores(
+        [f"{heading}\n{span.text}" for heading, span in zip(section, spans)], query
+    )
+    structural = _scores(section, query)
+    child_scores = iter(_scores([item for span in spans for item in span.items], query))
+    # A highly relevant child can lift its whole group without stripping its conditions.
+    return [
+        primary
+        + 0.25 * structure
+        + 0.35 * max((next(child_scores) for _ in span.items), default=0.0)
+        for span, primary, structure in zip(spans, body, structural)
+    ]
+
+
+def _source_note(line: str):
+    return _SOURCE_NOTE.fullmatch(line.strip())
+
+
+def _citation_line(line: str) -> bool:
+    line = line.strip()
+    if line.startswith("[") and line.endswith("]"):
+        return bool(_FR_CITATION.fullmatch(line[1:-1].strip()))
+    return bool(_FR_CITATION.fullmatch(line))
+
+
+def _heading(line: str) -> tuple[int, str] | None:
+    if match := _HEADING.match(line):
+        return len(match[1]), line.strip()
+    stripped = line.strip()
+    if len(stripped) <= 180 and _CFR_HEADING.match(stripped):
+        return 2, stripped
+    return None
 
 
 def _table_at(lines: list[str], i: int) -> bool:
@@ -134,11 +303,11 @@ def _blocks(text: str):
     i = 0
     while i < len(lines):
         line = lines[i]
-        if not line.strip():
+        if not line.strip() or _source_note(line) or _citation_line(line):
             i += 1
             continue
-        if _HEADING.match(line):
-            yield "heading", line.strip()
+        if heading := _heading(line):
+            yield "heading", heading
             i += 1
             continue
         j = i + 1
@@ -155,8 +324,10 @@ def _blocks(text: str):
             while j < len(lines) and "|" in lines[j] and lines[j].strip():
                 j += 1
             yield "atomic", "\n".join(lines[i:j])
-        elif item := _LIST.match(line):
-            indent = len(item["indent"].expandtabs(4))
+        elif (item := _LIST.match(line)) or _CFR_ITEM.match(line):
+            cfr = item is None
+            indent = len(item["indent"].expandtabs(4)) if item else 0
+            match_item = _CFR_ITEM.match if cfr else _LIST.match
             starts = [i]
             while j < len(lines):
                 current = lines[j]
@@ -168,24 +339,30 @@ def _blocks(text: str):
                         break
                     following = lines[k]
                     if (
-                        not _LIST.match(following)
+                        not match_item(following)
                         and len(following) - len(following.lstrip()) <= indent
                     ):
                         break
                     j = k
                     continue
                 if (
-                    _HEADING.match(current)
+                    _heading(current)
                     or _table_at(lines, j)
                     or _FENCE.match(current)
+                    or _source_note(current)
+                    or _citation_line(current)
                 ):
                     break
-                match = _LIST.match(current)
-                if match and len(match["indent"].expandtabs(4)) <= indent:
+                match = match_item(current)
+                if match and (cfr or len(match["indent"].expandtabs(4)) <= indent):
                     starts.append(j)
+                if not match and (
+                    _CFR_ITEM.match(current) if not cfr else _LIST.match(current)
+                ):
+                    break
                 j += 1
             yield (
-                "list",
+                "cfr" if cfr else "list",
                 [
                     "\n".join(lines[start:end]).rstrip()
                     for start, end in zip(starts, starts[1:] + [j])
@@ -196,8 +373,11 @@ def _blocks(text: str):
                 j < len(lines)
                 and lines[j].strip()
                 and not (
-                    _HEADING.match(lines[j])
+                    _heading(lines[j])
                     or _LIST.match(lines[j])
+                    or _CFR_ITEM.match(lines[j])
+                    or _source_note(lines[j])
+                    or _citation_line(lines[j])
                     or _FENCE.match(lines[j])
                     or _table_at(lines, j)
                 )
@@ -207,74 +387,165 @@ def _blocks(text: str):
         i = j
 
 
-def _chunk_list(intro: str, items: list[str]):
+def _chunk_list(intro: str, items: list[str], target: int):
     group: list[str] = []
     cost = header_cost = count_context_tokens(intro + "\n") if intro else 0
     for item in items:
         item_cost = count_context_tokens(item + "\n")
-        if group and cost + item_cost > _LIST_TARGET:
-            yield "\n".join(([intro] if intro else []) + group)
+        if group and cost + item_cost > target:
+            yield intro, tuple(group)
             group, cost = [], header_cost
         group.append(item)
         cost += item_cost
     if group:
-        yield "\n".join(([intro] if intro else []) + group)
+        yield intro, tuple(group)
 
 
-def _passage_units(passage: str):
+@dataclass
+class _CFRNode:
+    text: str
+    children: list["_CFRNode"] = field(default_factory=list)
+
+
+def _cfr_level(marker: str, parents: list[tuple[int, _CFRNode]]) -> int:
+    # Typical CFR nesting: (a), (1), (i), (A), (1), (i). Treat stand-alone
+    # (c)/(d) as lettered siblings, not Roman numerals later in the alphabet.
+    last = parents[-1][0] if parents else -1
+    if marker.isdecimal():
+        if last == 3 and marker == "1":
+            return 4
+        if last >= 4:
+            nested = next(
+                (node for level, node in reversed(parents) if level == 4), None
+            )
+            previous = _CFR_MARKER.search(nested.text) if nested else None
+            if (
+                previous
+                and previous[1].isdecimal()
+                and int(marker) == int(previous[1]) + 1
+            ):
+                return 4
+        return 1
+    if marker.isupper():
+        return 3
+    if _ROMAN.fullmatch(marker) and (
+        len(marker) > 1
+        or (marker == "i" and last in (1, 4))
+        or (marker in {"v", "x"} and last in (2, 5))
+    ):
+        return 5 if last >= 4 else 2
+    return 0
+
+
+def _cfr_tree(items: list[str]) -> list[_CFRNode]:
+    roots: list[_CFRNode] = []
+    parents: list[tuple[int, _CFRNode]] = []
+    for item in items:
+        match = _CFR_ITEM.match(item)
+        assert match is not None
+        markers = _CFR_MARKER.findall(match["markers"])
+        # Explicit chains such as (a)(1) set depth; keep the original spelling.
+        level = (
+            len(markers) - 1 if len(markers) > 1 else _cfr_level(markers[0], parents)
+        )
+        while parents and parents[-1][0] >= level:
+            parents.pop()
+        node = _CFRNode(item)
+        siblings = parents[-1][1].children if parents else roots
+        siblings.append(node)
+        parents.append((level, node))
+    return roots
+
+
+def _cfr_chunks(intro: str, nodes: list[_CFRNode], target: int):
+    leaves: list[str] = []
+    for node in nodes:
+        if node.children:
+            yield from _chunk_list(intro, leaves, target)
+            leaves = []
+            prefix = "\n".join(part for part in (intro, node.text) if part)
+            yield from _cfr_chunks(prefix, node.children, target)
+        else:
+            leaves.append(node.text)
+    yield from _chunk_list(intro, leaves, target)
+
+
+def _passage_units(passage: str, target: int = _LIST_TARGET):
     headings: dict[int, str] = {}
     pending = ""
     had_evidence = False
     for kind, body in _blocks(passage):
-        if kind == "list":
-            for chunk in _chunk_list(pending, body):
+        if kind in ("list", "cfr"):
+            chunks = (
+                _cfr_chunks(pending, _cfr_tree(body), target)
+                if kind == "cfr"
+                else _chunk_list(pending, body, target)
+            )
+            for intro, items in chunks:
                 had_evidence = True
-                yield tuple(headings.values()), chunk
+                text = "\n".join(([intro] if intro else []) + list(items))
+                yield tuple(headings.values()), text, intro, items
             pending = ""
             continue
         if pending:
             had_evidence = True
-            yield tuple(headings.values()), pending
+            yield tuple(headings.values()), pending, "", ()
             pending = ""
         if kind == "heading":
-            level = len(body.split(maxsplit=1)[0])
+            level, title = body
             headings = {
                 depth: value for depth, value in headings.items() if depth < level
             }
-            headings[level] = body
+            headings[level] = title
         elif kind == "paragraph" and _INTRO.search(body):
             pending = body
         else:
             had_evidence = True
-            yield tuple(headings.values()), body
+            yield tuple(headings.values()), body, "", ()
     if pending:
-        yield tuple(headings.values()), pending
+        yield tuple(headings.values()), pending, "", ()
     elif headings and not had_evidence:
-        # A source passage can be just a heading. Retain its text as evidence.
-        yield (), "\n".join(headings.values())
+        yield (), "\n".join(headings.values()), "", ()
 
 
 def _spans(
-    passages: list[str], sources: dict[str, PassageSource]
+    passages: list[str], sources: dict[str, PassageSource], list_target: int
 ) -> tuple[list[_Span], list[str]]:
     groups: dict[str, list[tuple[str, PassageSource]]] = {}
     for i, passage in enumerate(passages):
         source = sources.get(passage, PassageSource(f"anonymous:{i}"))
+        note = next(
+            (match for line in passage.splitlines() if (match := _source_note(line))),
+            None,
+        )
+        if note:
+            label = " ".join(note["label"].split())[:120]
+            if "://" in label:
+                label = ""
+            # Multiple plain-text chunks often carry the only document identity
+            # in an embedded source line. Never expose its URL in the header.
+            fallback = source.key.startswith(("anonymous:", "chunk:"))
+            key = f"embedded:{note[0]}" if fallback else source.key
+            source = PassageSource(key, source.label or label, source.position)
         groups.setdefault(source.key, []).append((passage, source))
 
     spans: list[_Span] = []
     labels: list[str] = []
     seen: set[str] = set()
+    passage_index = 0
     for source_index, group in enumerate(groups.values()):
         labels.append(next((source.label for _, source in group if source.label), ""))
         if all(source.position is not None for _, source in group):
             group.sort(key=lambda pair: pair[1].position)
         for passage, _ in group:
-            for headings, body in _passage_units(passage):
+            passage_index += 1
+            for headings, body, intro, items in _passage_units(passage, list_target):
                 key = " ".join(body.split())
                 if key and key not in seen:
                     seen.add(key)
-                    spans.append(_Span(source_index, headings, body))
+                    spans.append(
+                        _Span(source_index, passage_index, headings, body, intro, items)
+                    )
     return spans, labels
 
 
@@ -318,8 +589,16 @@ def render_compact_context(
         if count_context_tokens(candidate) <= fact_limit:
             selected_facts.append(facts[i])
 
-    spans, labels = _spans(passages, sources or {})
-    rank = _rank(["\n".join((*span.headings, span.text)) for span in spans], query)
+    # A small custom response budget can still fit a parent and a complete
+    # list item rather than excluding the whole default-sized group.
+    list_target = min(_LIST_TARGET, max(32, token_budget // 4))
+    spans, labels = _spans(passages, sources or {}, list_target)
+    scores = _span_scores(spans, query)
+    priority = [(-score, i) for i, score in enumerate(scores)]
+    heapify(priority)
+    bonus = max(scores, default=0.0) * 0.08
+    boosted: set[int] = set()
+    visited: set[int] = set()
     chosen: list[int] = []
 
     def assemble(indices: list[int]) -> str:
@@ -346,7 +625,11 @@ def render_compact_context(
         return "\n\n".join(blocks)
 
     current = assemble([])
-    for i in rank:
+    while priority:
+        _, i = heappop(priority)
+        if i in visited:
+            continue
+        visited.add(i)
         # Reject obviously oversized spans before repeatedly encoding the joined output.
         if count_context_tokens(spans[i].text) > token_budget:
             continue
@@ -354,6 +637,16 @@ def render_compact_context(
         if count_context_tokens(candidate) <= token_budget:
             chosen.append(i)
             current = candidate
+            if scores[i] > 0 and bonus:
+                for adjacent in (i - 1, i + 1):
+                    if (
+                        0 <= adjacent < len(spans)
+                        and adjacent not in visited
+                        and adjacent not in boosted
+                        and spans[adjacent].passage == spans[i].passage
+                    ):
+                        boosted.add(adjacent)
+                        heappush(priority, (-(scores[adjacent] + bonus), adjacent))
     for topic in topics or ():
         candidate = f"{current}\n\n{topic}" if current else topic
         if count_context_tokens(candidate) <= token_budget:
