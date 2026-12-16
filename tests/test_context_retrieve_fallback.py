@@ -648,3 +648,47 @@ class ContextFallbackHttpTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_post_context_compact_does_not_change_default_bytes_or_retrieval_pool():
+    from src.core.intent.compact_context import count_context_tokens
+    from src.services.api.controllers import retrieve as retrieve_mod
+
+    chunks = [
+        TextChunk(
+            id=f"passage-{i}",
+            text=f"## Policy {i}\n\n" + ("Renewal is 47 francs." if i == 6 else f"Archive item {i}. " * 100),
+            metadata={"source_key": "handbook", "source_title": "Handbook", "chunk_index": i},
+        )
+        for i in range(8)
+    ]
+    body = {"text": "What is the renewal price?", "include_history": False}
+    with _stubbed_adapters(retrieve_mod, _facts(1)) as (_emb, _vs, _g, data):
+        data.get_text_chunks_by_ids.return_value = (chunks, [])
+        ranked = [(c.id, i + 0.1, c.text) for i, c in enumerate(chunks)]
+        with patch.object(retrieve_mod, "_retrieve_passages", return_value=ranked) as retrieval:
+            client = _client()
+            full = client.post("/retrieve/context", json=body)
+            assert full.status_code == 200
+            full_calls = retrieval.call_args_list[:]
+            retrieval.reset_mock()
+            explicit = client.post("/retrieve/context", json={**body, "context_format": "full", "token_budget": 1})
+            assert full.content == explicit.content
+            retrieval.reset_mock()
+            compact = client.post("/retrieve/context", json={**body, "context_format": "compact", "token_budget": 75})
+            assert retrieval.call_args_list == full_calls
+            tiny = client.post("/retrieve/context", json={**body, "context_format": "compact", "token_budget": 1})
+            assert client.post("/retrieve/context", json={**body, "context_format": "small"}).status_code == 422
+            for invalid in (0, -1, True, 1.5, "23", 32769):
+                assert client.post("/retrieve/context", json={**body, "context_format": "compact", "token_budget": invalid}).status_code == 422
+
+    assert compact.status_code == 200
+    full_data, compact_data, tiny_data = full.json(), compact.json(), tiny.json()
+    assert full_data["source_passages"] == [chunk.text for chunk in chunks]
+    assert full_data["text_context"].startswith("\n".join(f"[passage] {chunk.text}" for chunk in chunks))
+    assert "Renewal is 47 francs." in compact_data["text_context"]
+    assert count_context_tokens(compact_data["text_context"]) <= 75
+    assert tiny_data.pop("text_context") == ""
+    assert compact_data.pop("text_context") != full_data.pop("text_context")
+    assert full_data == compact_data == tiny_data
+    assert full_data["no_match"] is False
