@@ -60,6 +60,47 @@ class SearchApiTests(unittest.IsolatedAsyncioTestCase):
                 await search_mod.search(SearchRequestBody(query="license"))
         self.assertEqual(ctx.exception.status_code, 404)
 
+    def test_disabled_http_response_preserves_detail_and_adds_code(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from src.services.api.controllers import search as search_mod
+        from src.services.api.errors import install_error_handlers
+        from src.services.api.routes import retrieve as routes
+
+        app = FastAPI()
+        install_error_handlers(app)
+        app.include_router(routes.retrieve_router)
+        app.dependency_overrides[routes.get_brain_id] = lambda: "fixture"
+        with patch.object(search_mod.config, "search_enabled", False), TestClient(app) as client:
+            for response in (
+                client.get("/retrieve/search", params={"query": "license"}),
+                client.post("/retrieve/search", json={"query": "license"}),
+            ):
+                self.assertEqual(response.status_code, 404)
+                payload = response.json()
+                self.assertIn("Search is disabled", payload["detail"])
+                self.assertEqual(payload["error"]["code"], "search_disabled")
+                self.assertIn("GET /retrieve/recall", payload["error"]["resolution"])
+
+    async def test_no_match_is_null_when_a_graph_channel_is_partial(self):
+        from src.services.api.controllers import search as search_mod
+
+        embeddings = MagicMock()
+        embeddings.embed_text.return_value = Vector(id="q", embeddings=[0.1], metadata={})
+        request = SearchRequestBody(query="license", channels=["entities"])
+        with (
+            patch.object(search_mod.config, "search_enabled", True),
+            patch.object(search_mod, "embeddings_adapter", embeddings),
+            patch.object(search_mod, "_collect_graph_hits", return_value=[]) as collect,
+        ):
+            response = await search_mod.search(request)
+            self.assertIs(response.no_match, True)
+            collect.side_effect = TimeoutError("fixture graph unavailable")
+            response = await search_mod.search(request)
+            self.assertEqual(response.hits, [])
+            self.assertIsNone(response.no_match)
+
     async def test_fused_hits_when_both_channels_on(self):
         from src.services.api.controllers import search as search_mod
 
@@ -95,6 +136,7 @@ class SearchApiTests(unittest.IsolatedAsyncioTestCase):
                 SearchRequestBody(query="license", k=10, profile_stages=True)
             )
 
+        self.assertIs(response.no_match, False)
         ids = [hit.id for hit in response.hits]
         self.assertIn("chunk-dense", ids)
         self.assertIn("chunk-bm25", ids)

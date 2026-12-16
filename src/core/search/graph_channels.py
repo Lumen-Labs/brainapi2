@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Iterable
 
+from src.core.search.health import mark_partial
 from src.core.search.hybrid import dense_similarity, fuse_passage_lists, passage_snippet
 from src.core.verification.facts import (
     entity_is_rejected,
@@ -328,6 +329,7 @@ def _search_entities(
             query_text=query_text,
         )
     except Exception:
+        mark_partial()
         return []
     raw = getattr(result, "results", None) or []
     if not isinstance(raw, (list, tuple)):
@@ -356,6 +358,7 @@ def _hydrate_nodes(graph: Any, uuids: list[str], brain_id: str) -> dict[str, Any
             try:
                 node = graph.get_by_uuid(key, brain_id=brain_id)
             except Exception:
+                mark_partial()
                 continue
             if node is not None:
                 nodes.append(node)
@@ -441,8 +444,10 @@ def collect_entity_hits(
             try:
                 bm25_hits = bm25_method(query, brain_id)
             except Exception:
+                mark_partial()
                 bm25_hits = []
         except Exception:
+            mark_partial()
             bm25_hits = []
         for item in bm25_hits or []:
             node = item[0] if isinstance(item, (tuple, list)) and item else item
@@ -461,6 +466,7 @@ def collect_entity_hits(
                 query_vector, brain_id=brain_id, k=fetch_k
             )
         except Exception:
+            mark_partial()
             vectors = []
         ann_ids: list[str] = []
         ann_scores: dict[str, float] = {}
@@ -567,6 +573,7 @@ def _event_centric_others(
     try:
         triples = graph.get_event_centric_neighbors([uuid], brain_id=brain_id)
     except Exception:
+        mark_partial()
         triples = []
     for triple in triples or []:
         if not isinstance(triple, (tuple, list)) or len(triple) < 5:
@@ -600,6 +607,7 @@ def _direct_others(
     try:
         neighbors = graph.get_neighbors([uuid], brain_id=brain_id)
     except Exception:
+        mark_partial()
         return found
     rows = []
     if isinstance(neighbors, dict):
@@ -614,6 +622,7 @@ def _direct_others(
             try:
                 inner = graph.get_neighbors([node_id], brain_id=brain_id)
             except Exception:
+                mark_partial()
                 inner = {}
             inner_rows = []
             if isinstance(inner, dict):
@@ -748,6 +757,7 @@ def _hybrid_rank_community_hits(
                 node_uuids=candidate_ids,
             )
         except Exception:
+            mark_partial()
             bm25_hits = []
         for item in bm25_hits or []:
             node = item[0] if isinstance(item, (tuple, list)) and item else item
@@ -761,6 +771,7 @@ def _hybrid_rank_community_hits(
                 query_vector, brain_id=brain_id, k=max(k * 8, len(candidate_ids))
             )
         except Exception:
+            mark_partial()
             vectors = []
         for vector in vectors or []:
             meta = getattr(vector, "metadata", None) or {}

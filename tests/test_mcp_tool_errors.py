@@ -111,3 +111,14 @@ class McpToolErrorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+def test_retrieval_result_preserves_legacy_text_and_adds_no_match():
+    from src.services.mcp.main import _retrieval_tool_result
+
+    raw = '{"hops": [], "invalidated": []}'
+    result = _retrieval_tool_result(raw, list_key="hops")
+    assert result.content[0].text == raw
+    assert result.content[1].text == "No matching facts."
+    assert result.structuredContent == {"hops": [], "invalidated": [], "no_match": True}
+    assert _retrieval_tool_result({"results": [], "partial": True}, list_key="results").structuredContent["no_match"] is None
+    assert _retrieval_tool_result({"items": []}, list_key="items", paged=True).structuredContent["no_match"] is None
