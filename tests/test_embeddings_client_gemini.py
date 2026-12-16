@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import math
 import os
 import sys
 from pathlib import Path
@@ -239,10 +240,64 @@ class TestGeminiEmbeddingsClient:
             )
             result = client.embed_text("hello")
 
-        assert result == [0.1, 0.2]
+        norm = math.sqrt(0.1**2 + 0.2**2)
+        assert result == pytest.approx([0.1 / norm, 0.2 / norm])
         call_kwargs = sdk_client.models.embed_content.call_args.kwargs
         assert isinstance(call_kwargs["config"], genai_types.EmbedContentConfig)
         assert call_kwargs["config"].output_dimensionality == 2
+
+    def test_truncated_vectors_are_l2_normalized_and_keep_direction(self):
+        """Vectors are unit length, same direction, and order is preserved across batches."""
+        raw = [[3.0, 4.0], [1.0, 1.0], [0.0, 5.0]]
+        sdk_client = MagicMock()
+        sdk_client.models.embed_content.side_effect = [
+            _make_response(raw[:2]),
+            _make_response(raw[2:]),
+        ]
+        with patch.object(gemini_mod.genai, "Client", return_value=sdk_client):
+            client = GeminiEmbeddingsClient(
+                api_key="test-key",
+                model="gemini-embedding-001",
+                output_dimensionality=2,
+                batch_size=2,
+            )
+            result = client.embed_texts(["a", "b", "c"])
+
+        assert len(result) == 3
+        for out, orig in zip(result, raw):
+            assert math.sqrt(sum(v * v for v in out)) == pytest.approx(1.0, abs=1e-6)
+            dot = sum(a * b for a, b in zip(out, orig))
+            orig_norm = math.sqrt(sum(v * v for v in orig))
+            assert dot / orig_norm == pytest.approx(1.0, abs=1e-6)
+        assert result[0] == pytest.approx([0.6, 0.8])
+
+    def test_already_unit_vector_unchanged_with_output_dimensionality(self):
+        sdk_client = MagicMock()
+        sdk_client.models.embed_content.return_value = _make_response([[0.6, 0.8]])
+        with patch.object(gemini_mod.genai, "Client", return_value=sdk_client):
+            client = GeminiEmbeddingsClient(
+                api_key="test-key", model="gemini-embedding-001", output_dimensionality=2
+            )
+            assert client.embed_text("x") == pytest.approx([0.6, 0.8], abs=1e-9)
+
+    def test_vectors_not_normalized_without_output_dimensionality(self):
+        sdk_client = MagicMock()
+        sdk_client.models.embed_content.return_value = _make_response([[3.0, 4.0]])
+        with patch.object(gemini_mod.genai, "Client", return_value=sdk_client), patch.object(
+            gemini_mod.config, "gemini", None, create=True
+        ):
+            client = GeminiEmbeddingsClient(api_key="test-key", model="gemini-embedding-001")
+            assert client.embed_text("x") == [3.0, 4.0]
+
+    def test_zero_vector_with_output_dimensionality_raises_embedding_error(self):
+        sdk_client = MagicMock()
+        sdk_client.models.embed_content.return_value = _make_response([[0.0, 0.0]])
+        with patch.object(gemini_mod.genai, "Client", return_value=sdk_client):
+            client = GeminiEmbeddingsClient(
+                api_key="test-key", model="gemini-embedding-001", output_dimensionality=2
+            )
+            with pytest.raises(EmbeddingError, match="zero length"):
+                client.embed_text("x")
 
     def test_output_dimensionality_mismatch_raises_embedding_error(self):
         """Returned vector length differing from output_dimensionality raises EmbeddingError."""
