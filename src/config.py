@@ -375,6 +375,55 @@ class GeminiConfig:
             )
 
 
+class VoyageConfig:
+    """
+    Configuration class for the Voyage AI embeddings configuration.
+    """
+
+    _DEFAULT_BASE_URL = "https://api.voyageai.com/v1"
+    _VALID_INPUT_TYPES = frozenset({"query", "document"})
+
+    def __init__(self):
+        self.api_key = _optional_env("VOYAGE_API_KEY")
+        self.embedding_model = _optional_env("VOYAGE_EMBEDDING_MODEL")
+        self.base_url = (_optional_env("VOYAGE_BASE_URL") or self._DEFAULT_BASE_URL).rstrip("/")
+        self._output_dimension_raw = _optional_env("VOYAGE_EMBEDDING_OUTPUT_DIMENSION")
+        self.output_dimension: int | None = None
+        if self._output_dimension_raw is not None:
+            try:
+                parsed = int(self._output_dimension_raw)
+            except (TypeError, ValueError):
+                parsed = 0
+            self.output_dimension = parsed if parsed > 0 else None
+        self.input_type = _optional_env("VOYAGE_EMBEDDING_INPUT_TYPE")
+
+    def validate_embeddings(self):
+        """Validate required Voyage AI embeddings settings."""
+        if not self.api_key:
+            raise ValueError("Voyage API key is not set")
+        if not self.embedding_model:
+            raise ValueError("Voyage embedding model is not set")
+        if not (
+            self.base_url.startswith("https://")
+            or self.base_url.startswith("http://")
+        ):
+            raise ValueError("VOYAGE_BASE_URL must start with http:// or https://")
+        if (
+            self._output_dimension_raw is not None
+            and self.output_dimension is None
+        ):
+            raise ValueError(
+                "VOYAGE_EMBEDDING_OUTPUT_DIMENSION must be a positive integer"
+            )
+        if (
+            self.input_type is not None
+            and self.input_type not in self._VALID_INPUT_TYPES
+        ):
+            raise ValueError(
+                "VOYAGE_EMBEDDING_INPUT_TYPE must be 'query' or 'document'"
+            )
+
+
 class RedisConfig:
     """
     Configuration class for the Redis configuration.
@@ -609,6 +658,7 @@ _PROVIDERS = (
     "gcp_vertex",
     "amazon_bedrock",
     "gemini",
+    "voyage",
 )
 
 
@@ -674,6 +724,7 @@ class Config:
         use_openai_large = self.llm_large_provider == "openai"
         use_openai_embeddings = self.embeddings_provider == "openai"
         use_gemini_embeddings = self.embeddings_provider == "gemini"
+        use_voyage_embeddings = self.embeddings_provider == "voyage"
         use_anthropic_llm = (
             self.llm_small_provider == "anthropic"
             or self.llm_large_provider == "anthropic"
@@ -729,6 +780,10 @@ class Config:
         self.gemini = GeminiConfig() if use_gemini_embeddings else None
         if self.gemini is not None:
             self.gemini.validate_embeddings()
+
+        self.voyage = VoyageConfig() if use_voyage_embeddings else None
+        if self.voyage is not None:
+            self.voyage.validate_embeddings()
 
         self.ollama = OllamaConfig() if use_ollama else None
         self.embeddings = EmbeddingsConfig(mode=self.models_mode)
