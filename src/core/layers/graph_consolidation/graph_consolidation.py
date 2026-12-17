@@ -9,6 +9,7 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 -----
 """
 
+import logging
 from typing import List
 
 from src.core.agents.architect_agent import ArchitectAgentRelationship
@@ -24,6 +25,8 @@ from src.services.input.agents import (
     vector_store_adapter,
 )
 from src.core.instances import llm_small_adapter as llm_adapter
+
+logger = logging.getLogger(__name__)
 
 RELATIONSHIP_BATCH_SIZE = 20
 
@@ -46,10 +49,7 @@ def consolidate_graph(
         for i in range(0, len(new_relationships), RELATIONSHIP_BATCH_SIZE)
     ]
 
-    print(
-        "[DEBUG (consolidate_graph)]: Total batches: ",
-        len(batches),
-    )
+    logger.debug("consolidate_graph: Total batches: %d", len(batches))
 
     for batch in batches:
 
@@ -68,10 +68,7 @@ def consolidate_graph(
             max_retries=3,
         )
 
-        print(
-            "[DEBUG (consolidate_graph)]: Janitor analysis for batch: ",
-            tasks,
-        )
+        logger.debug("consolidate_graph: Janitor analysis for batch: %s", tasks)
 
         kg_agent = KGAgent(
             llm_adapter=llm_small_adapter,
@@ -86,9 +83,9 @@ def consolidate_graph(
                 kg_agent.run_graph_consolidator_operator(
                     task, brain_id=brain_id, reuse_agent=True
                 )
-            except Exception as e:
-                print(
-                    "[DEBUG (consolidate_graph)]: Exception error for kg_agent.run_graph_consolidator_operator(task, brain_id=brain_id)"
+            except Exception:
+                logger.exception(
+                    "consolidate_graph: Exception error for "
+                    "kg_agent.run_graph_consolidator_operator(task, brain_id=brain_id)"
                 )
-                print(e)
                 continue
