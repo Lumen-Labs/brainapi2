@@ -424,6 +424,22 @@ class VoyageConfig:
             )
 
 
+class CohereConfig:
+    """
+    Configuration class for the Cohere embeddings configuration.
+    """
+
+    def __init__(self):
+        self.api_key = _optional_env("COHERE_API_KEY")
+        self.embedding_model = _optional_env("COHERE_EMBEDDING_MODEL")
+
+    def validate_embeddings(self):
+        if not self.api_key:
+            raise ValueError("Cohere API key is not set")
+        if not self.embedding_model:
+            raise ValueError("Cohere embedding model is not set")
+
+
 class RedisConfig:
     """
     Configuration class for the Redis configuration.
@@ -659,6 +675,7 @@ _PROVIDERS = (
     "amazon_bedrock",
     "gemini",
     "voyage",
+    "cohere",
 )
 
 
@@ -725,6 +742,7 @@ class Config:
         use_openai_embeddings = self.embeddings_provider == "openai"
         use_gemini_embeddings = self.embeddings_provider == "gemini"
         use_voyage_embeddings = self.embeddings_provider == "voyage"
+        use_cohere_embeddings = self.embeddings_provider == "cohere"
         use_anthropic_llm = (
             self.llm_small_provider == "anthropic"
             or self.llm_large_provider == "anthropic"
@@ -784,6 +802,10 @@ class Config:
         self.voyage = VoyageConfig() if use_voyage_embeddings else None
         if self.voyage is not None:
             self.voyage.validate_embeddings()
+
+        self.cohere = CohereConfig() if use_cohere_embeddings else None
+        if self.cohere is not None:
+            self.cohere.validate_embeddings()
 
         self.ollama = OllamaConfig() if use_ollama else None
         self.embeddings = EmbeddingsConfig(mode=self.models_mode)

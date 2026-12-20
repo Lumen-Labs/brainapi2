@@ -131,6 +131,10 @@ def _build_embeddings(provider: str):
         from src.lib.embeddings.client_voyage import _embeddings_voyage_client
 
         return _embeddings_voyage_client
+    if provider == "cohere":
+        from src.lib.embeddings.client_cohere import _embeddings_cohere_client
+
+        return _embeddings_cohere_client
     raise ValueError(f"Unsupported embeddings provider: {provider}")
 
 
