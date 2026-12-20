@@ -19,6 +19,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from mcp.server import FastMCP
+from mcp.types import CallToolResult, TextContent
+from pydantic_core import to_json
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
 from pydantic import AnyHttpUrl, AnyUrl
 from starlette.requests import Request
@@ -310,6 +312,52 @@ def get_search_operation_instructions(message: str) -> str:
     """
 
 
+def _retrieval_tool_result(
+    raw: Any,
+    *,
+    list_key: str | None = None,
+    total_key: str | None = None,
+    paged: bool = False,
+    exact_source: bool = False,
+) -> CallToolResult:
+    """Add status without changing the existing text or result payloads."""
+    value = raw
+    if isinstance(raw, str):
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError):
+            pass
+    facts = value.get(list_key) if isinstance(value, dict) and list_key else value
+    if exact_source and isinstance(facts, list):
+        no_match = not any(
+            row.get("current") or row.get("previous_total")
+            for row in facts if isinstance(row, dict)
+        )
+    else:
+        no_match = None
+    if isinstance(value, dict) and (value.get("degraded") or value.get("partial")):
+        no_match = None
+    elif isinstance(value, dict) and total_key and type(value.get(total_key)) is int:
+        no_match = value[total_key] == 0
+    elif not exact_source and isinstance(facts, (list, tuple)) and (facts or not paged):
+        no_match = not facts
+    payload = dict(value) if isinstance(value, dict) else {"results": value}
+    payload = json.loads(to_json(payload, fallback=str))
+    payload["no_match"] = no_match
+    def text_blocks(item: Any) -> list[TextContent]:
+        if item is None:
+            return []
+        if isinstance(item, (list, tuple)):
+            return [block for element in item for block in text_blocks(element)]
+        body = item if isinstance(item, str) else to_json(item, fallback=str, indent=2).decode()
+        return [TextContent(type="text", text=body)]
+
+    content = text_blocks(raw)
+    if no_match is True:
+        content.append(TextContent(type="text", text="No matching facts."))
+    return CallToolResult(content=content, structuredContent=payload)
+
+
 def _traverse_graph_sync(
     brain_id: str,
     start_uuid: str,
@@ -359,7 +407,7 @@ async def traverse_graph(
     direction: str = "both",
     limit: int = 50,
     include_rejected: bool = False,
-) -> Any:
+) -> CallToolResult:
     """
     Traverse the knowledge graph from a starting node up to N hops with optional filters.
     Prefer this over search_memory for multi-hop exploration.
@@ -368,7 +416,7 @@ async def traverse_graph(
     Provide start_uuid, or both start_name and start_labels to identify the start node.
     Rejected facts are excluded unless include_rejected is true.
     """
-    return await asyncio.to_thread(
+    raw = await asyncio.to_thread(
         _traverse_graph_sync,
         brain_id,
         start_uuid,
@@ -381,6 +429,7 @@ async def traverse_graph(
         limit,
         include_rejected,
     )
+    return _retrieval_tool_result(raw, list_key="hops")
 
 
 def _search_memory_sync(
@@ -412,7 +461,7 @@ def _search_memory_sync(
 @mcp.tool()
 async def search_memory(
     db_query: str, brain_id: str, include_rejected: bool = False
-) -> Any:
+) -> CallToolResult:
     """
     Search the brain for memories and information.
     This tool will search into the knowledge graph using the active graph backend query language.
@@ -429,9 +478,10 @@ async def search_memory(
     - brain_id: str: the brain to search in.
     - include_rejected: bool: keep rejected facts in raw rows (default false).
     """
-    return await asyncio.to_thread(
+    raw = await asyncio.to_thread(
         _search_memory_sync, db_query, brain_id, include_rejected
     )
+    return _retrieval_tool_result(raw, list_key="records")
 
 
 def _search_semantically_sync(
@@ -524,7 +574,7 @@ async def search_semantically(
     include_rejected: bool = False,
     as_of: str | None = None,
     include_validity_unknown: bool = False,
-) -> Any:
+) -> CallToolResult:
     """
     Search information semantically, given a query and a brain to search in,
     this tool will return a list of graph nodes that are semantically related to the query.
@@ -539,7 +589,7 @@ async def search_semantically(
     - include_validity_unknown: bool: when as_of is set, include undated facts
       in validity_unknown (default false).
     """
-    return await asyncio.to_thread(
+    raw = await asyncio.to_thread(
         _search_semantically_sync,
         query,
         brain_id,
@@ -547,6 +597,7 @@ async def search_semantically(
         as_of,
         include_validity_unknown,
     )
+    return _retrieval_tool_result(raw, list_key="results")
 
 
 def _list_brains_sync() -> list[str] | str:
@@ -573,17 +624,18 @@ async def search_public_brains(
     tag: str = "",
     cursor: str = "",
     limit: int = 20,
-) -> Any:
+) -> CallToolResult:
     """
     Search listed public brains by name, description, or tags.
 
-    Calls the public Hub catalog and returns { items, nextCursor } unchanged.
+    Calls the public Hub catalog and returns items and nextCursor with a nullable no_match flag.
     Each item has slug, title, description, tags, ownerTeamName, and href.
     Live public listings only. No private brain data. Catalog search is not billed.
     """
-    return await asyncio.to_thread(
+    raw = await asyncio.to_thread(
         search_public_brains_sync, q, tag, cursor, limit
     )
+    return _retrieval_tool_result(raw, list_key="items", paged=bool(cursor))
 
 
 def _current_principal_and_scopes() -> tuple[str | None, tuple[str, ...] | list[str]]:
@@ -777,14 +829,14 @@ async def list_facts_by_verification(
     topic_id: str = "",
     entity_id: str = "",
     source: str = "",
-) -> Any:
+) -> CallToolResult:
     """
     List facts in a brain filtered by verification state:
     unverified, verified, or rejected. Default listing hides rejected facts
     unless include_rejected is true or state is rejected. Optional interview_id,
     topic_id, entity_id, and source filters are applied before pagination.
     """
-    return await asyncio.to_thread(
+    raw = await asyncio.to_thread(
         _list_facts_sync,
         brain_id,
         state,
@@ -796,6 +848,7 @@ async def list_facts_by_verification(
         entity_id,
         source,
     )
+    return _retrieval_tool_result(raw, list_key="facts", total_key="total", paged=bool(skip))
 
 
 def _get_fact_sync(fact_id: str, brain_id: str) -> Any:
@@ -949,7 +1002,7 @@ async def list_source_versions(
     query: str = "",
     limit: int = 10,
     skip: int = 0,
-) -> Any:
+) -> CallToolResult:
     """
     Read the current copy and previous copies of a source.
 
@@ -957,13 +1010,16 @@ async def list_source_versions(
     only discovers the source key, then every stored copy for that key is returned.
     Use skip to page previous copies (source_key) or discovered keys (query).
     """
-    return await asyncio.to_thread(
+    raw = await asyncio.to_thread(
         _list_source_versions_sync,
         brain_id,
         source_key,
         query,
         limit,
         skip,
+    )
+    return _retrieval_tool_result(
+        raw, list_key="sources", total_key="total", paged=bool(skip), exact_source=bool(source_key.strip()),
     )
 
 

@@ -5,14 +5,13 @@ from fastapi import HTTPException
 
 from src.config import config
 from src.core.search.catalog_graph import node_id_from_passage_text
-from src.core.search.personalize import personalize_ranked_ids
 from src.core.search.graph_channels import (
     COMMUNITIES_CHANNEL,
     ENTITIES_CHANNEL,
     EVENTS_CHANNEL,
-    GraphHit,
     NEIGHBORS_CHANNEL,
     PASSAGES_CHANNEL,
+    GraphHit,
     collect_community_hits,
     collect_entity_hits,
     collect_event_hits,
@@ -20,6 +19,7 @@ from src.core.search.graph_channels import (
     is_item_entity,
     selected_graph_channels,
 )
+from src.core.search.health import mark_partial, partial_search
 from src.core.search.hooks import (
     SearchPluginError,
     rerank_max_k_for_mode,
@@ -40,6 +40,8 @@ from src.core.search.hybrid import (
     merge_hit_extras,
     passage_snippet,
 )
+from src.core.search.personalize import personalize_ranked_ids
+from src.core.verification.facts import verification_scope
 from src.lib.tracing.profiler import profile_request, profile_stage
 from src.services.api.constants.requests import (
     SearchHit,
@@ -47,19 +49,25 @@ from src.services.api.constants.requests import (
     SearchRequestBody,
     SearchResponse,
 )
+from src.services.api.errors import CodedHTTPException
 from src.services.data.main import data_adapter
-from src.services.kg_agent.main import embeddings_adapter, graph_adapter, vector_store_adapter
+from src.services.kg_agent.main import (
+    embeddings_adapter,
+    graph_adapter,
+    vector_store_adapter,
+)
 from src.utils.vector_search import VectorSearchFacade
-from src.core.verification.facts import verification_scope
 
 vector_search = VectorSearchFacade(vector_store_adapter)
 
 
 def _require_search_enabled() -> None:
     if not config.search_enabled:
-        raise HTTPException(
+        raise CodedHTTPException(
             status_code=404,
             detail="Search is disabled. Set SEARCH_ENABLED=true to enable /retrieve/search.",
+            code="search_disabled",
+            resolution="Use GET /retrieve/recall, or enable /retrieve/search on this installation.",
         )
 
 
@@ -90,6 +98,7 @@ def _fetch_chunk_fields(
     try:
         chunks, _ = data_adapter.get_text_chunks_by_ids(missing, False, brain_id)
     except Exception:
+        mark_partial()
         return texts, extras
     if not isinstance(chunks, (list, tuple)):
         return texts, extras
@@ -202,13 +211,19 @@ def _collect_graph_hits(
 
 async def search(request: SearchRequestBody) -> SearchResponse:
     _require_search_enabled()
-    with verification_scope(include_rejected=bool(request.include_rejected)):
-        with profile_request(
-            "retrieve.search", enabled=request.profile_stages
-        ) as profiler:
+    partial: list[bool] = []
+    token = partial_search.set(partial)
+    try:
+        with (
+            verification_scope(include_rejected=bool(request.include_rejected)),
+            profile_request("retrieve.search", enabled=request.profile_stages) as profiler,
+        ):
             response = await _search(request)
-    if profiler is not None:
-        response.stage_timings = profiler.last_report
+        if profiler is not None:
+            response.stage_timings = profiler.last_report
+        response.no_match = None if partial else not response.hits
+    finally:
+        partial_search.reset(token)
     return response
 
 
@@ -250,6 +265,8 @@ async def _search(request: SearchRequestBody) -> SearchResponse:
                 embeddings_adapter.embed_text, request.query
             )
             query_vector = list(embedded.embeddings or [])
+            if not query_vector:
+                mark_partial()
 
     dense_extras: dict[str, dict[str, str]] = {}
     bm25_extras: dict[str, dict[str, str]] = {}
@@ -304,6 +321,7 @@ async def _search(request: SearchRequestBody) -> SearchResponse:
                     graph_channels=graph_channels,
                 )
             except Exception:
+                mark_partial()
                 graph_hits = []
         if getattr(config, "search_literal_fill", False):
             lit_ids, literal_texts = collect_literal_residual(

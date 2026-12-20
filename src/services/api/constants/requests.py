@@ -901,6 +901,9 @@ class SearchHit(BaseModel):
 
 class SearchResponse(BaseModel):
     hits: List[SearchHit]
+    no_match: bool | None = Field(
+        None, description="True for a complete search with no hits; null if a backend was partial."
+    )
     stage_timings: Optional[dict[str, Any]] = None
     channel_lists: Optional[dict[str, list[str]]] = None
     facets: Optional[dict[str, dict[str, int]]] = None

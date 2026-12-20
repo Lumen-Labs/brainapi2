@@ -2,6 +2,7 @@ import re
 from typing import Any, Optional
 
 from src.core.search.fact_filter import reciprocal_rank_fusion
+from src.core.search.health import mark_partial
 
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _LITERAL_STOP = frozenset(
@@ -227,8 +228,10 @@ def collect_literal_residual(
             try:
                 chunks, _total = getter(brain_id, k, 0, token)
             except Exception:
+                mark_partial()
                 continue
         except Exception:
+            mark_partial()
             continue
         for chunk in chunks or []:
             chunk_id = str(getattr(chunk, "id", "") or "")

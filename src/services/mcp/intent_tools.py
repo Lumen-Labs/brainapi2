@@ -270,7 +270,11 @@ async def brainapi_recall(
     skip: int = 0,
     brain_id: str = "",
 ) -> Annotated[CallToolResult, RecallResult]:
-    """Recall what is true now or as of a date."""
+    """Recall what is true now or as of a date.
+
+    no_match is true when complete retrieval finds no matching facts, false
+    when it finds evidence, and null if retrieval is incomplete or fails.
+    """
     return await asyncio.to_thread(
         _recall_sync,
         question,
