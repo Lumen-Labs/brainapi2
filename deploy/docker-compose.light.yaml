@@ -126,11 +126,7 @@ services:
     cpus: 0.50
     security_opt: [no-new-privileges:true]
     healthcheck:
-      test:
-        - CMD-SHELL
-        - >-
-          python -m celery -A src.workers.app inspect ping --timeout 5 >/dev/null 2>&1 &&
-          python -c 'import os,redis,sys; r=redis.Redis(host="redis",password=os.environ["REDIS_PASSWORD"]); sys.exit(r.llen("ingest_data") >= int(os.getenv("CELERY_QUEUE_HEALTH_THRESHOLD","50")))'
+      test: ["CMD", "python", "-m", "src.workers.healthcheck"]
       interval: 30s
       timeout: 10s
       retries: 5
