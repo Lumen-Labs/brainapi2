@@ -164,6 +164,164 @@ class ResolveRelativeDateTests(unittest.TestCase):
         )
 
 
+class ResolveRelativeDateMonthYearPhraseTests(unittest.TestCase):
+    """Week, month and year phrases added for issue #232."""
+
+    def test_in_weeks_against_locomo_timestamp(self):
+        """"in N weeks" moves forward by whole weeks."""
+        self.assertEqual(
+            resolve_relative_date("in 2 weeks", LOCOMO_TIMESTAMP),
+            "22/05/2023",
+        )
+
+    def test_months_ago_against_locomo_timestamp(self):
+        """"N months ago" moves back by calendar months."""
+        self.assertEqual(
+            resolve_relative_date("2 months ago", LOCOMO_TIMESTAMP),
+            "08/03/2023",
+        )
+
+    def test_in_months_against_locomo_timestamp(self):
+        """"in N months" moves forward by calendar months."""
+        self.assertEqual(
+            resolve_relative_date("in 2 months", LOCOMO_TIMESTAMP),
+            "08/07/2023",
+        )
+
+    def test_years_ago_against_locomo_timestamp(self):
+        """"N years ago" moves back by calendar years."""
+        self.assertEqual(
+            resolve_relative_date("2 years ago", LOCOMO_TIMESTAMP),
+            "08/05/2021",
+        )
+
+    def test_in_years_against_locomo_timestamp(self):
+        """"in N years" moves forward by calendar years."""
+        self.assertEqual(
+            resolve_relative_date("in 2 years", LOCOMO_TIMESTAMP),
+            "08/05/2025",
+        )
+
+    def test_last_year_against_locomo_timestamp(self):
+        """"last year" is the same day one year earlier."""
+        self.assertEqual(
+            resolve_relative_date("last year", LOCOMO_TIMESTAMP),
+            "08/05/2022",
+        )
+
+    def test_next_year_against_locomo_timestamp(self):
+        """"next year" is the same day one year later."""
+        self.assertEqual(
+            resolve_relative_date("next year", LOCOMO_TIMESTAMP),
+            "08/05/2024",
+        )
+
+    def test_new_phrases_accept_singular_and_any_case(self):
+        """Singular units and mixed case resolve like the plural forms."""
+        for phrase, expected in (
+            ("in 1 week", "15/05/2023"),
+            ("1 month ago", "08/04/2023"),
+            ("in 1 month", "08/06/2023"),
+            ("1 year ago", "08/05/2022"),
+            ("in 1 year", "08/05/2024"),
+            ("IN 2 WEEKS", "22/05/2023"),
+            ("2 Months Ago", "08/03/2023"),
+            ("In 2 Months", "08/07/2023"),
+            ("2 YEARS AGO", "08/05/2021"),
+            ("In 2 Years", "08/05/2025"),
+            ("Last Year", "08/05/2022"),
+            ("NEXT YEAR", "08/05/2024"),
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(
+                    resolve_relative_date(phrase, LOCOMO_TIMESTAMP),
+                    expected,
+                )
+
+    def test_months_shift_crosses_year_boundary(self):
+        """Month shifts roll the year over in both directions."""
+        self.assertEqual(
+            resolve_relative_date("6 months ago", LOCOMO_TIMESTAMP),
+            "08/11/2022",
+        )
+        self.assertEqual(
+            resolve_relative_date("in 8 months", LOCOMO_TIMESTAMP),
+            "08/01/2024",
+        )
+
+    def test_month_ago_from_month_end_clamps_to_shorter_month(self):
+        """A month-end reference clamps to the last day of a shorter month."""
+        self.assertEqual(
+            resolve_relative_date("1 month ago", "2023-03-31"),
+            "28/02/2023",
+        )
+        self.assertEqual(
+            resolve_relative_date("1 month ago", "2024-03-31"),
+            "29/02/2024",
+        )
+        self.assertEqual(
+            resolve_relative_date("in 1 month", "2023-01-31"),
+            "28/02/2023",
+        )
+
+    def test_year_shift_from_leap_day_clamps_to_28_february(self):
+        """29 February plus or minus a year lands on 28 February."""
+        for phrase in ("next year", "in 1 year"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(
+                    resolve_relative_date(phrase, "2024-02-29"),
+                    "28/02/2025",
+                )
+        for phrase in ("last year", "1 year ago"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(
+                    resolve_relative_date(phrase, "2024-02-29"),
+                    "28/02/2023",
+                )
+
+    def test_year_shift_from_leap_day_to_leap_year_keeps_29_february(self):
+        """29 February stays 29 February when the target year is a leap year."""
+        self.assertEqual(
+            resolve_relative_date("in 4 years", "2024-02-29"),
+            "29/02/2028",
+        )
+        self.assertEqual(
+            resolve_relative_date("4 years ago", "2024-02-29"),
+            "29/02/2020",
+        )
+
+    def test_out_of_scope_phrases_return_input_unchanged(self):
+        """Phrases outside the supported set come back unchanged."""
+        for phrase in (
+            "a couple of days ago",
+            "last weekend",
+            "this morning",
+            "this year",
+            "two months ago",
+            "in 2 months time",
+            "2 months",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(
+                    resolve_relative_date(phrase, LOCOMO_TIMESTAMP),
+                    phrase,
+                )
+
+    def test_shift_outside_supported_years_returns_input_unchanged(self):
+        """A shift past year 1 or year 9999 comes back unchanged, not raised."""
+        for phrase in (
+            "3000 years ago",
+            "in 8000 years",
+            "100000 months ago",
+            "in 999999 weeks",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(
+                    resolve_relative_date(phrase, LOCOMO_TIMESTAMP),
+                    phrase,
+                )
+
+
 class ToNaiveUtcTests(unittest.TestCase):
     def test_naive_value_is_returned_unchanged(self):
         value = datetime(2023, 5, 8, 13, 56)
