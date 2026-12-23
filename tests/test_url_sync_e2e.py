@@ -298,3 +298,20 @@ def test_removing_an_ordinary_import_leaves_the_ledger_alone(brain):
     source_ledger.forget_import(brain.id, plain["task_id"])
     source_ledger.forget_import(brain.id, "missing")
     assert len(source_ledger.load_ledger(brain.id, "site-1")) == 6
+
+
+def test_removal_only_finalize_replay_cannot_close_a_restored_page(brain):
+    brain.sync()
+    brain.site.status("/p3", 404)
+    removed = brain.sync()
+    assert removed["sync"]["outcome"] == "updated"
+    assert removed["sync"]["result"]["pages_removed"] == 1
+    assert url_sync.finalize_sync(brain.id, removed["task_id"], brain.data, brain.graph) == "updated"
+    assert brain.snapshot(removed["task_id"])["sync"] == removed["sync"]
+
+    brain.site.status("/p3", 200)
+    brain.sync()
+    before = (brain.texts(), brain.open_facts(), source_ledger.load_ledger(brain.id, "site-1"))
+    assert url_sync.finalize_sync(brain.id, removed["task_id"], brain.data, brain.graph) == "updated"
+    assert brain.snapshot(removed["task_id"])["sync"] == removed["sync"]
+    assert (brain.texts(), brain.open_facts(), source_ledger.load_ledger(brain.id, "site-1")) == before

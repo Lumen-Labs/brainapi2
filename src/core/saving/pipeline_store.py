@@ -74,6 +74,11 @@ def predicate(query):
                     values.extend([key, operand])
                 else:
                     raise ValueError('Unsupported pipeline predicate')
+        elif '.' in key:
+            # Mongo-style dotted equality for nested scalar fields. Use a
+            # bound JSON path, not a literal top-level key containing a dot.
+            parts.append('(document #> %s::text[]) = %s::jsonb')
+            values.extend([key.split('.'), json.dumps(value)])
         else:
             parts.append('document @> %s::jsonb')
             values.append(json.dumps({key: value}))

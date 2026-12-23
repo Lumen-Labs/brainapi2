@@ -60,7 +60,7 @@ def _crawl(crawler: Any, args: dict, import_id: str, live: dict[str, LedgerPage]
     }
     pages = list(crawler.crawl_pages(CrawlRequest(
         url=args["url"], max_pages=int(args.get("max_pages") or 10),
-        idempotency_key=import_id, known_pages=known, on_progress=on_progress, **scope,
+        idempotency_key=import_id, known_pages=known[:5000], on_progress=on_progress, **scope,
     )))
     spec = SimpleNamespace(
         max_pages=int(args.get("max_pages") or 10),
@@ -304,21 +304,30 @@ def ready_to_finalize(brain_id: str, import_id: str) -> bool:
 def finalize_sync(brain_id: str, import_id: str, data: Any = None, graph: Any = None) -> str | None:
     from src.core.saving.ingest_manifest import collection, sections_collection
 
-    if not ready_to_finalize(brain_id, import_id):
+    manifests = collection(brain_id)
+    sync = (manifests.find_one({"_id": import_id}) or {}).get("sync") or {}
+    if sync.get("state") in {"finalized", "failed"}:
+        return sync.get("outcome")
+    if sync.get("state") != "planned" or not ready_to_finalize(brain_id, import_id):
+        return None
+
+    # Read again after readiness checks in case a delivery already finished.
+    sync = (manifests.find_one({"_id": import_id}) or {}).get("sync") or {}
+    if sync.get("state") in {"finalized", "failed"}:
+        return sync.get("outcome")
+    if sync.get("state") != "planned":
         return None
     if data is None or graph is None:
         from src.services.data.main import data_adapter
         from src.services.kg_agent.main import graph_adapter
 
         data, graph = data or data_adapter, graph or graph_adapter
-    manifests = collection(brain_id)
-    sync = manifests.find_one({"_id": import_id})["sync"]
+    planned = {"_id": import_id, "sync.state": "planned"}
     hashes = {
         (row.get("meta_keys") or {}).get("source_key"): source_content_hash(row["text"])
         for row in sections_collection(brain_id).find({"import_id": import_id})
     }
     written = missed = adopted = removed = 0
-    failed = False
     try:
         for row in source_ledger.source_changes(brain_id).find({"import_id": import_id}):
             if row["kind"] == "removed":
@@ -329,13 +338,13 @@ def finalize_sync(brain_id: str, import_id: str, data: Any = None, graph: Any = 
             )
             written, missed, adopted = written + done, missed + lost, adopted + taken
     except Exception:
-        failed = True
+        attempts = int(sync.get("attempts") or 0) + 1
+        state = "failed" if attempts >= MAX_FINALIZE_ATTEMPTS else "planned"
+        # A stale failure must not overwrite a terminal result from another delivery.
+        manifests.update_one(planned, {"$set": {"sync": {
+            **sync, "attempts": attempts, "state": state,
+        }}})
         raise
-    finally:
-        if failed:
-            attempts = int(sync.get("attempts") or 0) + 1
-            state = "failed" if attempts >= MAX_FINALIZE_ATTEMPTS else sync["state"]
-            manifests.update_one({"_id": import_id}, {"$set": {"sync": {**sync, "attempts": attempts, "state": state}}})
     if sync.get("hold"):
         outcome = "held"
     elif missed:
@@ -344,11 +353,15 @@ def finalize_sync(brain_id: str, import_id: str, data: Any = None, graph: Any = 
         outcome = "updated"
     else:
         outcome = "unchanged"
-    manifests.update_one({"_id": import_id}, {"$set": {"sync": {
+    result = manifests.update_one(planned, {"$set": {"sync": {
         **sync, "state": "finalized", "outcome": outcome,
         "result": {"sections_written": written, "sections_missed": missed,
                    "pages_removed": removed, "passages_adopted": adopted},
     }}})
+    if not result.matched_count:
+        # Another delivery won the terminal write. Return the persisted outcome,
+        # not this delivery's potentially different settlement counts.
+        return ((manifests.find_one({"_id": import_id}) or {}).get("sync") or {}).get("outcome")
     return outcome
 
 
