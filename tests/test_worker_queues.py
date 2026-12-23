@@ -180,3 +180,15 @@ def test_help_center_ticker_skips_conflict_role(isolated_worker_env):
         _register_help_center_ticker(ready, shutdown)
         ready.send(sender=None)
     thread.start.assert_not_called()
+
+
+def test_every_engine_task_reaches_a_queue_a_worker_reads():
+    from src.workers import app as workers
+
+    workers.ingestion_app.loader.import_default_modules()
+    tasks = {name for name in workers.ingestion_app.tasks if name.startswith("src.workers.tasks.")}
+    sent_with_explicit_queue = {"src.workers.tasks.explore.build_atlas"}
+    readable = {*CORE_WORKER_QUEUE_NAMES, workers.BATCH_EXTRACT_QUEUE}
+    routed = {name: workers.TASK_ROUTES.get(name, {}).get("queue") for name in tasks - sent_with_explicit_queue}
+    assert "src.workers.tasks.ingestion.finalize_url_sync" in routed
+    assert {name: queue for name, queue in routed.items() if queue not in readable} == {}
