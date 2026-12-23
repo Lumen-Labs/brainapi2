@@ -759,6 +759,7 @@ def publish_staged_run(brain_id, root_id, acquire_gate, data_client, vector_clie
             return
         discard_outputs(brain_id, root_id)
         ingest_staging.mark_cleanup_complete(brain_id, root_id)
+        _request_site_sync_finalize(brain_id, root_id)
         if prior_incomplete:
             logger.warning(
                 "skipping ingest conflict scan after incomplete prior-unit read brain_id=%s root_id=%s",
@@ -777,6 +778,18 @@ def publish_staged_run(brain_id, root_id, acquire_gate, data_client, vector_clie
                 root_id,
             )
         return finished
+
+
+def _request_site_sync_finalize(brain_id, root_id):
+    try:
+        from src.core.saving.url_sync import request_finalize
+
+        request_finalize(brain_id, root_id)
+    except Exception:
+        logger.warning(
+            "Could not queue website sync settlement brain_id=%s root_id=%s",
+            brain_id, root_id, exc_info=True,
+        )
 
 
 def _rollback_steps(brain_id, root_id):

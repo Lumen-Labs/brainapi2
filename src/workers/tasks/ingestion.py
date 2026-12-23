@@ -273,6 +273,26 @@ def should_dedup_relationship(candidate, max_distance: float = RELATIONSHIP_DEDU
     )
 
 
+def _credit_repeated_fact(existing, relationship, brain_id) -> bool:
+    from src.core.saving.identity import merge_source_chunk_ids
+    from src.core.saving.source_citations import cited_chunk_ids, props_map
+
+    props = props_map(existing)
+    if props.get("invalid_at") or props.get("valid_to"):
+        return False
+    incoming = relationship.properties or {}
+    before = cited_chunk_ids(props)
+    merged = merge_source_chunk_ids(
+        sorted(before), incoming.get("source_chunk_ids"), incoming.get("source_chunk_id"),
+    )
+    if set(merged) != before and getattr(existing, "uuid", None):
+        graph_adapter.update_properties(
+            existing.uuid, "relationship", brain_id=brain_id,
+            new_properties={"source_chunk_ids": merged},
+        )
+    return True
+
+
 def _entity_key(entity) -> Tuple[str, str, str]:
     entity_uuid = (getattr(entity, "uuid", None) or "").strip()
     return (
@@ -1295,6 +1315,7 @@ def _ingest_data(self, args, *, staged=False):
                 shared_key and payload.revision_override
                 and str(payload.meta_keys.get("source_id") or "").strip() == shared_key
             ),
+            crawl_revision=payload.crawl_revision,
             on_revision_basis=capture_basis if staged and shared_key else None,
             out_superseded=superseded_ids,
         )
@@ -1737,12 +1758,14 @@ def process_architect_relationships(self, args: dict):
                             ):
                                 similar_rel = None
                             elif (
-                                _is_same_graph_node(similar_tail, relationship.tail)
-                                and _is_same_graph_node(similar_tip, relationship.tip)
-                            ) or (
-                                _is_same_graph_node(similar_tail, relationship.tip)
-                                and _is_same_graph_node(similar_tip, relationship.tail)
-                            ):
+                                (
+                                    _is_same_graph_node(similar_tail, relationship.tail)
+                                    and _is_same_graph_node(similar_tip, relationship.tip)
+                                ) or (
+                                    _is_same_graph_node(similar_tail, relationship.tip)
+                                    and _is_same_graph_node(similar_tip, relationship.tail)
+                                )
+                            ) and _credit_repeated_fact(similar_pred, relationship, brain_id):
                                 vector_store_adapter.remove_vectors(
                                     [v_rel_id],
                                     store="relationships",
@@ -2750,6 +2773,11 @@ def ingest_url(self, args: dict):
         from src.core.saving.ingest_worker import execute_staged_unit
 
         def discover():
+            if args.get("sync"):
+                from src.core.saving.url_sync import plan_sync
+
+                plan_sync(brain_id, staged_root, {**args, "group_tracking": group_tracking}, crawler_adapter, staged=True)
+                return []
             pages = crawler_adapter.crawl_pages(CrawlRequest(
                 url=args["url"],
                 max_pages=int(args.get("max_pages") or 10),
@@ -2777,6 +2805,8 @@ def ingest_url(self, args: dict):
             brain_id, staged_root, self.request.id, discover,
             discovery=True, wait_for_sections=bool(args.get("progressive")),
         )
+        if args.get("sync"):
+            _seal_empty_sync(brain_id, staged_root)
         return self.request.id
 
     started_at_ms = now_ms()
@@ -2794,6 +2824,21 @@ def ingest_url(self, args: dict):
                 started_at_ms=started_at_ms,
             ),
         )
+        if args.get("sync"):
+            from src.core.saving.url_sync import plan_sync, request_finalize
+
+            plan_sync(
+                brain_id, self.request.id, args, crawler_adapter,
+                on_progress=lambda event: set_ingestion_task_status(
+                    self.request.id, brain_id, "started", stage=event["stage"],
+                ),
+            )
+            set_ingestion_task_status(
+                self.request.id, brain_id, "started", stage="ingesting",
+                counts={"manifest_version": "sections-v1"}, group_tracking=group_tracking,
+            )
+            request_finalize(brain_id, self.request.id)
+            return {"task_id": self.request.id, "manifest_version": "sections-v1"}
         pages = crawler_adapter.crawl_pages(
             CrawlRequest(
                 url=args["url"],
@@ -2894,6 +2939,26 @@ def ingest_url(self, args: dict):
         )
         raise
 
+
+
+def _seal_empty_sync(brain_id, root_id):
+    from src.core.saving import ingest_staging
+    from src.core.saving.ingest_manifest import collection, sections_collection
+
+    manifest = collection(brain_id).find_one({"_id": root_id})
+    if manifest and not sections_collection(brain_id).count_documents({"import_id": root_id}):
+        ingest_staging.seal_units(brain_id, root_id)
+
+
+@ingestion_app.task(bind=True, acks_late=True, reject_on_worker_lost=True, max_retries=4)
+@guard_worker(lambda args: args.get("brain_id", "default"))
+def finalize_url_sync(self, args: dict):
+    from src.core.saving.url_sync import finalize_sync
+
+    try:
+        return finalize_sync(args["brain_id"], args["import_id"])
+    except Exception as exc:
+        raise self.retry(exc=exc, countdown=30 * (2 ** self.request.retries))
 
 
 def _page_source_id(source_id: Optional[str], index: int, total: int) -> Optional[str]:

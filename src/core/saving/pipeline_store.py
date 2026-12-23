@@ -20,6 +20,8 @@ CREATE INDEX IF NOT EXISTS pipeline_documents_import
     ON pipeline_documents (namespace, (document->>'import_id'));
 CREATE INDEX IF NOT EXISTS pipeline_documents_operation
     ON pipeline_documents (namespace, (document->>'operation_id'));
+CREATE INDEX IF NOT EXISTS pipeline_documents_source
+    ON pipeline_documents (namespace, (document->>'source_id'));
 CREATE UNIQUE INDEX IF NOT EXISTS pipeline_documents_task
     ON pipeline_documents ((document->>'task_id'))
     WHERE namespace = 'ingest_sections';
@@ -27,7 +29,7 @@ CREATE INDEX IF NOT EXISTS pipeline_documents_pending_cleanup
     ON pipeline_documents (namespace)
     WHERE namespace = 'ingest_runs' AND document @> '{"pending_cleanup": true}'::jsonb;
 """
-NAMES = frozenset({'ingest_manifests', 'ingest_sections', 'ingest_runs', 'ingest_access_gates', 'ingest_staged_inputs', 'ingest_staged_outputs', 'pipeline_usage_events', 'ingest_effects'})
+NAMES = frozenset({'ingest_manifests', 'ingest_sections', 'ingest_runs', 'ingest_access_gates', 'ingest_staged_inputs', 'ingest_staged_outputs', 'pipeline_usage_events', 'ingest_effects', 'source_pages', 'source_changes'})
 
 
 def supports_storage(client):

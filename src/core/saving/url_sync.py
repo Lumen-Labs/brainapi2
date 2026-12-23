@@ -1,0 +1,398 @@
+from __future__ import annotations
+
+import hashlib
+import logging
+import time
+from types import SimpleNamespace
+from typing import Any, Iterable
+
+from src.adapters.interfaces.crawler import (
+    CrawledPage,
+    CrawledSection,
+    CrawlRequest,
+    KnownPage,
+)
+from src.core.saving import source_guard, source_ledger
+from src.core.saving.help_center_crawl import (
+    DEFAULT_RECHECK_MAX_PAGES,
+    RecheckQuotaStop,
+    classify_crawl_pages,
+    crawl_root_key,
+    page_is_failed,
+    page_is_gone,
+    recheck_unseen_previous_pages,
+)
+from src.core.saving.source_citations import close_orphaned_citing_facts
+from src.core.saving.source_ledger import LedgerPage, PageChange, page_key_for
+from src.core.saving.source_passages import source_content_hash
+from src.core.saving.validity import format_instant, utc_now
+from src.lib.crawler.errors import (
+    CrawlerError,
+    CrawlerFailedError,
+    CrawlerQuotaError,
+)
+
+VERSION = "url-sync-v1"
+UNCHANGED_REASON = "No changes since the last check"
+HELD_REASON = "Waiting for approval"
+REPLACED = "source section updated"
+REMOVED = "source section removed"
+ADOPTED = "source re-read by website sync"
+MAX_FINALIZE_ATTEMPTS = 5
+FINALIZE_RETRY_SECONDS = 120
+CHUNK_PAGE = 100
+CHUNK_CAP = 500
+log = logging.getLogger(__name__)
+
+
+def _rotated(keys: Iterable[str], seed: str) -> list[str]:
+    return sorted(keys, key=lambda key: hashlib.sha256(f"{seed}{key}".encode()).hexdigest())
+
+
+def _crawl(crawler: Any, args: dict, import_id: str, live: dict[str, LedgerPage], on_progress=None):
+    known = [
+        KnownPage(url=page.url, content_hash=page.page_hash)
+        for page in live.values() if page.page_hash
+    ]
+    scope = {
+        "allowed_domains": args.get("allowed_domains") or [],
+        "allowed_path_prefixes": args.get("allowed_path_prefixes") or [],
+    }
+    pages = list(crawler.crawl_pages(CrawlRequest(
+        url=args["url"], max_pages=int(args.get("max_pages") or 10),
+        idempotency_key=import_id, known_pages=known, on_progress=on_progress, **scope,
+    )))
+    spec = SimpleNamespace(
+        max_pages=int(args.get("max_pages") or 10),
+        last_seen_source_keys=_rotated(live, import_id),
+    )
+    extra: list[CrawledPage] = []
+
+    def recheck(key: str):
+        page = live[key]
+        suffix = hashlib.sha256(key.encode()).hexdigest()[:16]
+        try:
+            found = list(crawler.crawl_pages(CrawlRequest(
+                url=page.url, max_pages=1, idempotency_key=f"{import_id}:recheck:{suffix}",
+                known_pages=[item for item in known if item.url == page.url], **scope,
+            )))
+        except CrawlerQuotaError as exc:
+            raise RecheckQuotaStop("crawler quota exceeded") from exc
+        except CrawlerError:
+            return []
+        extra.extend(found)
+        if any(item.status_code in {402, 429} for item in found):
+            raise RecheckQuotaStop("crawler rate limited")
+        return found
+
+    classified = recheck_unseen_previous_pages(
+        classify_crawl_pages(pages, spec), spec, recheck, budget=DEFAULT_RECHECK_MAX_PAGES,
+    )
+    return [*pages, *extra], classified
+
+
+def _with_sections(page: CrawledPage, change: PageChange | None, shared: dict, reason: str) -> CrawledPage:
+    sections = [
+        CrawledSection(
+            title=section.title, text=section.text, heading_path=section.heading_path,
+            metadata={**shared, "source_key": section.key, "page_key": change.page_key,
+                      "section_hash": section.hash},
+        )
+        for section in (change.pending if change else [])
+    ]
+    return page.model_copy(update={
+        "sections": sections, "skip_reason": None if sections else reason,
+    })
+
+
+def plan_sync(brain_id: str, import_id: str, args: dict, crawler: Any, *, staged=False, on_progress=None) -> dict:
+    from src.core.saving.ingest_manifest import collection, create_manifest
+
+    existing = collection(brain_id).find_one({"_id": import_id})
+    if existing:
+        return existing["sync"]
+    source_id = args["source_id"]
+    ledger = source_ledger.load_ledger(brain_id, source_id)
+    live = {key: page for key, page in ledger.items() if page.live}
+    pages, classified = _crawl(crawler, args, import_id, live, on_progress)
+    readable = source_ledger.prefer_canonical(
+        page for page in pages
+        if page.unchanged or not (page_is_gone(page) or page_is_failed(page) or page.skip_reason)
+    )
+    live_keys = {page_key_for(page) for page in readable}
+    if not live_keys:
+        raise CrawlerFailedError("None of the pages on this site could be read")
+    removed = (
+        ({key for key in classified["gone_keys"]} & set(live))
+        | source_ledger.moved_pages(pages, ledger)
+    ) - live_keys
+    changes, unusable = {}, set()
+    for page in readable:
+        key = page_key_for(page)
+        change = source_ledger.diff_page(source_id, page, ledger.get(key))
+        if change is None and not source_ledger.same_page(page, ledger.get(key)):
+            unusable.add(key)
+        if change:
+            change.next_page.import_id = import_id
+            changes[key] = change
+    if unusable == live_keys:
+        raise CrawlerFailedError("None of the pages on this site could be read")
+    hold = source_guard.evaluate(
+        ledger, list(changes.values()), removed, approved=args.get("approved_change"),
+    )
+    counts = {
+        "checked": len(live_keys - unusable),
+        "unchanged": sum(1 for key in live_keys - unusable if key not in changes or not changes[key].is_change),
+        "changed": sum(1 for item in changes.values() if not item.is_new and item.is_change),
+        "added": sum(1 for item in changes.values() if item.is_new and item.is_change),
+        "removed": len(removed),
+        "unreadable": len((set(classified["failed_keys"]) - live_keys) | unusable),
+        "not_rechecked": len(classified.get("recheck_remaining") or []),
+        "characters": sum(section.chars for item in changes.values() for section in item.pending),
+    }
+    if hold:
+        changes, removed = {}, set()
+    _store_changes(brain_id, import_id, changes.values(), removed)
+    shared = {"sync_source_id": source_id, "crawl_root": crawl_root_key(args["url"])}
+    reason = HELD_REASON if hold else UNCHANGED_REASON
+    rows = [_with_sections(page, changes.get(page_key_for(page)), shared, reason) for page in readable]
+    rows.extend(page for page in pages if page_key_for(page) not in live_keys)
+    sync = {
+        "version": VERSION, "source_id": source_id, "state": "planned", "attempts": 0,
+        "first_run": not live, "limited": bool(classified.get("truncated")),
+        "counts": counts, "hold": hold.model_dump() if hold else None,
+        "outcome": "held" if hold else None,
+    }
+    create_manifest(brain_id, import_id, rows, {**args, "staged": staged, "sync_plan": sync})
+    return sync
+
+
+def _store_changes(brain_id: str, import_id: str, changes: Iterable[PageChange], removed: Iterable[str]) -> None:
+    store = source_ledger.source_changes(brain_id)
+    for change in changes:
+        document = change.model_dump(mode="json")
+        for section in document["pending"]:
+            section["text"] = ""
+        store.update_one(
+            {"_id": f"{import_id}:{change.next_page.document_id}"},
+            {"$setOnInsert": {"import_id": import_id, "kind": "page", "change": document}},
+            upsert=True,
+        )
+    for key in removed:
+        store.update_one(
+            {"_id": f"{import_id}:gone:{hashlib.sha256(key.encode()).hexdigest()[:40]}"},
+            {"$setOnInsert": {"import_id": import_id, "kind": "removed", "page_key": key}},
+            upsert=True,
+        )
+
+
+def _chunks(data: Any, brain_id: str, match: dict) -> list[Any]:
+    found: list[Any] = []
+    while len(found) < CHUNK_CAP:
+        batch, total = data.get_text_chunks(
+            brain_id=brain_id, limit=CHUNK_PAGE, skip=len(found), metadata_eq=match, order="desc",
+        )
+        found.extend(batch)
+        if not batch or len(found) >= int(total or 0):
+            break
+    return found
+
+
+def _is_current(chunk: Any) -> bool:
+    meta = chunk.metadata or {}
+    return not (meta.get("superseded_at") or meta.get("valid_to"))
+
+
+def _close(data: Any, graph: Any, brain_id: str, chunks: Iterable[Any], reason: str) -> int:
+    ids = [str(chunk.id) for chunk in chunks if _is_current(chunk)]
+    if not ids:
+        return 0
+    stamp = format_instant(utc_now())
+    data.mark_text_chunks_superseded(ids, stamp, brain_id, valid_to=stamp)
+    close_orphaned_citing_facts(graph, brain_id, ids, stamp, data=data, reason=reason)
+    return len(ids)
+
+
+def _landed(data: Any, graph: Any, brain_id: str, key: str, text_hash: str) -> bool:
+    chunks = _chunks(data, brain_id, {"source_key": key})
+    live = {
+        str(chunk.id) for chunk in chunks
+        if _is_current(chunk) and (chunk.metadata or {}).get("source_content_hash") == text_hash
+    }
+    if not live:
+        return False
+    replaced = [
+        str(chunk.id) for chunk in chunks
+        if not _is_current(chunk) and (chunk.metadata or {}).get("superseded_by") in {*live, None}
+    ]
+    if replaced:
+        close_orphaned_citing_facts(
+            graph, brain_id, replaced, format_instant(utc_now()), data=data, reason=REPLACED,
+        )
+    return True
+
+
+def _adopt(data: Any, graph: Any, brain_id: str, page: LedgerPage) -> int:
+    closed = 0
+    for url in {page.url, page.requested_url, page.page_key} - {""}:
+        previous = [
+            chunk for chunk in _chunks(data, brain_id, {"source_url": url})
+            if not (chunk.metadata or {}).get("sync_source_id")
+        ]
+        closed += _close(data, graph, brain_id, previous, ADOPTED)
+    return closed
+
+
+def _settle_change(data: Any, graph: Any, brain_id: str, import_id: str, change: PageChange, hashes: dict) -> tuple[int, int, int]:
+    source_id = change.next_page.source_id
+    current = source_ledger.load_page(brain_id, source_id, change.page_key)
+    version = current.version if current else 0
+    replay = current is not None and current.import_id == import_id
+    if version != change.base_version and not replay:
+        log.warning("Skipping stale site change brain=%s import=%s", brain_id, import_id)
+        return 0, len(change.pending), 0
+    landed = {
+        section.key for section in change.pending
+        if section.key in hashes and _landed(data, graph, brain_id, section.key, hashes[section.key])
+    }
+    complete = len(landed) == len(change.pending)
+    adopted = 0
+    if complete:
+        for section in change.removed:
+            _close(data, graph, brain_id, _chunks(data, brain_id, {"source_key": section.key}), REMOVED)
+        if change.is_new:
+            adopted = _adopt(data, graph, brain_id, change.next_page)
+    source_ledger.save_page(brain_id, source_ledger.settle_page(change, current, landed), current)
+    return len(landed), len(change.pending) - len(landed), adopted
+
+
+def _settle_removed(data: Any, graph: Any, brain_id: str, import_id: str, source_id: str, page_key: str) -> bool:
+    page = source_ledger.load_page(brain_id, source_id, page_key)
+    if page is None or not page.live:
+        return False
+    chunks = _chunks(data, brain_id, {"page_key": page_key})
+    known = {str(chunk.id) for chunk in chunks}
+    for section in page.sections:
+        chunks.extend(
+            chunk for chunk in _chunks(data, brain_id, {"source_key": section.key})
+            if str(chunk.id) not in known
+        )
+    _close(data, graph, brain_id, chunks, REMOVED)
+    retired = page.model_copy(update={
+        "live": False, "page_hash": None, "sections": [], "areas": {},
+        "version": page.version + 1, "import_id": import_id,
+    })
+    return source_ledger.save_page(brain_id, retired, page)
+
+
+def ready_to_finalize(brain_id: str, import_id: str) -> bool:
+    from src.core.saving.ingest_manifest import TERMINAL, collection, sections_collection
+
+    manifest = collection(brain_id).find_one({"_id": import_id})
+    if not manifest or not manifest.get("sync"):
+        return False
+    if manifest.get("staged"):
+        from src.core.saving import ingest_cancellation
+
+        run = ingest_cancellation._runs(brain_id).find_one({"_id": import_id})
+        return bool(run and run["status"] in {"completed", "partial_failed"})
+    return not sections_collection(brain_id).count_documents(
+        {"import_id": import_id, "status": {"$nin": list(TERMINAL)}}
+    )
+
+
+def finalize_sync(brain_id: str, import_id: str, data: Any = None, graph: Any = None) -> str | None:
+    from src.core.saving.ingest_manifest import collection, sections_collection
+
+    if not ready_to_finalize(brain_id, import_id):
+        return None
+    if data is None or graph is None:
+        from src.services.data.main import data_adapter
+        from src.services.kg_agent.main import graph_adapter
+
+        data, graph = data or data_adapter, graph or graph_adapter
+    manifests = collection(brain_id)
+    sync = manifests.find_one({"_id": import_id})["sync"]
+    hashes = {
+        (row.get("meta_keys") or {}).get("source_key"): source_content_hash(row["text"])
+        for row in sections_collection(brain_id).find({"import_id": import_id})
+    }
+    written = missed = adopted = removed = 0
+    failed = False
+    try:
+        for row in source_ledger.source_changes(brain_id).find({"import_id": import_id}):
+            if row["kind"] == "removed":
+                removed += _settle_removed(data, graph, brain_id, import_id, sync["source_id"], row["page_key"])
+                continue
+            done, lost, taken = _settle_change(
+                data, graph, brain_id, import_id, PageChange.model_validate(row["change"]), hashes,
+            )
+            written, missed, adopted = written + done, missed + lost, adopted + taken
+    except Exception:
+        failed = True
+        raise
+    finally:
+        if failed:
+            attempts = int(sync.get("attempts") or 0) + 1
+            state = "failed" if attempts >= MAX_FINALIZE_ATTEMPTS else sync["state"]
+            manifests.update_one({"_id": import_id}, {"$set": {"sync": {**sync, "attempts": attempts, "state": state}}})
+    if sync.get("hold"):
+        outcome = "held"
+    elif missed:
+        outcome = "partial" if written else "failed"
+    elif written or removed or sync["counts"]["changed"]:
+        outcome = "updated"
+    else:
+        outcome = "unchanged"
+    manifests.update_one({"_id": import_id}, {"$set": {"sync": {
+        **sync, "state": "finalized", "outcome": outcome,
+        "result": {"sections_written": written, "sections_missed": missed,
+                   "pages_removed": removed, "passages_adopted": adopted},
+    }}})
+    return outcome
+
+
+def request_finalize(brain_id: str, import_id: str) -> None:
+    if not ready_to_finalize(brain_id, import_id):
+        return
+    from src.core.saving.ingest_manifest import collection
+
+    collection(brain_id).update_one({"_id": import_id}, {"$set": {"finalize_requested_at": time.time()}})
+    from src.workers.tasks.ingestion import finalize_url_sync
+
+    finalize_url_sync.apply_async(args=[{"brain_id": brain_id, "import_id": import_id}])
+
+
+def resume_finalize(brain_id: str, manifest: dict) -> None:
+    if manifest["sync"]["state"] != "planned":
+        return
+    if time.time() - float(manifest.get("finalize_requested_at") or 0) < FINALIZE_RETRY_SECONDS:
+        return
+    try:
+        request_finalize(brain_id, manifest["_id"])
+    except Exception:
+        log.exception("Could not resume website sync brain=%s import=%s", brain_id, manifest["_id"])
+
+
+def public_sync(sync: dict | None) -> dict | None:
+    if not sync:
+        return None
+    return {key: sync.get(key) for key in (
+        "version", "source_id", "state", "first_run", "limited", "counts", "hold", "outcome", "result",
+    )}
+
+
+def sync_status(sync: dict | None, status: str, rows: int) -> str:
+    if not sync:
+        return status
+    if sync["state"] == "failed":
+        return "failed"
+    if sync["state"] != "finalized":
+        return "started" if status in {"completed", "partial_failed"} or not rows else status
+    if not rows:
+        return "completed"
+    if sync.get("outcome") == "partial" and status == "completed":
+        return "partial_failed"
+    if sync.get("outcome") == "failed" and status == "completed":
+        return "failed"
+    return status

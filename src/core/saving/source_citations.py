@@ -9,10 +9,14 @@ from src.core.saving.validity import close_validity
 def cited_chunk_ids(props: Mapping[str, Any] | None) -> set[str]:
     if not isinstance(props, Mapping):
         return set()
-    raw = props.get("source_chunk_ids") or []
-    if isinstance(raw, str):
-        raw = [raw]
-    return {str(item) for item in raw if item}
+    nested = props.get("properties")
+    found: set[str] = set()
+    for source in (props, nested if isinstance(nested, Mapping) else {}):
+        raw = source.get("source_chunk_ids") or []
+        if isinstance(raw, str):
+            raw = [raw]
+        found.update(str(item) for item in raw if item)
+    return found
 
 
 def chunk_is_current(chunk: Any) -> bool:

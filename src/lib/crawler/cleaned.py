@@ -84,6 +84,28 @@ def cleaned_title(cleaned: dict, fallback: Optional[str] = None) -> Optional[str
     return _text(content.get("title")) or _text(fallback) or None
 
 
+def cleaned_areas(cleaned: dict) -> list:
+    from src.adapters.interfaces.crawler import CrawledArea
+
+    content = _as_dict(cleaned.get("content"))
+    kept = {
+        _text(item.get("text") if isinstance(item, dict) else item).lower()
+        for item in _as_list(content.get("headings"))
+    }
+    areas = []
+    for item in _as_list(cleaned.get("areas")):
+        if not isinstance(item, dict) or not _text(item.get("id")):
+            continue
+        heading = _text(item.get("heading"))
+        areas.append(CrawledArea(
+            id=_text(item.get("id")),
+            heading=heading,
+            text=_text(item.get("markdown")),
+            chrome=bool(heading) and heading.lower() not in kept,
+        ))
+    return areas
+
+
 def cleaned_sections(cleaned: dict) -> list:
     """Only use explicit content boundaries; a headings list is not a section map."""
     from src.adapters.interfaces.crawler import CrawledSection

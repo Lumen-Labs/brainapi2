@@ -103,8 +103,10 @@ async def ingestion_capabilities():
     import os
     from src.services.data.main import data_adapter
     from src.core.saving.pipeline_store import supports_storage
-    return {"progressive": os.getenv("PROGRESSIVE_INGESTION_ENABLED") == "1" and supports_storage(data_adapter.data),
-        "version":"sections-v1","concurrency":2}
+    from src.core.saving.url_sync import VERSION as URL_SYNC_VERSION
+    progressive = os.getenv("PROGRESSIVE_INGESTION_ENABLED") == "1" and supports_storage(data_adapter.data)
+    return {"progressive": progressive, "version":"sections-v1","concurrency":2,
+        "url_sync": URL_SYNC_VERSION if progressive else None}
 
 
 
