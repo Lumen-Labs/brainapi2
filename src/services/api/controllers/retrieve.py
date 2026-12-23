@@ -2279,6 +2279,29 @@ def _extract_source_chunk_ids(*items: Any) -> list[str]:
     return ids
 
 
+_PROVENANCE_LOOKUP_CAP = 80
+
+
+def _provenance_lookup_ids(
+    ranked: list[dict[str, Any]],
+    passage_hits: list,
+    cap: int = _PROVENANCE_LOOKUP_CAP,
+) -> list[str]:
+    provenance_ids: list[str] = []
+    seen: set[str] = set()
+    for hit in passage_hits:
+        chunk_id = hit[0] if hit else None
+        if chunk_id and chunk_id not in seen:
+            seen.add(chunk_id)
+            provenance_ids.append(chunk_id)
+    for candidate in ranked:
+        for chunk_id in candidate.get("chunk_ids") or []:
+            if chunk_id and chunk_id not in seen:
+                seen.add(chunk_id)
+                provenance_ids.append(chunk_id)
+    return provenance_ids[: max(0, cap)]
+
+
 def _session_ids_from_text(text: str) -> list[str]:
     found: list[str] = []
     seen: set[str] = set()
@@ -3090,16 +3113,12 @@ async def _build_context(
         as_of=as_of,
     )
 
-    provenance_ids: list[str] = []
-    for candidate in ranked:
-        provenance_ids.extend(candidate.get("chunk_ids") or [])
     for chunk_id, _, body in passage_hits:
         if body and body not in source_passages:
             source_passages.append(body)
             if compact:
                 passage_ids[body] = chunk_id
-        if chunk_id not in provenance_ids:
-            provenance_ids.append(chunk_id)
+    provenance_ids = _provenance_lookup_ids(ranked, passage_hits)
 
     chunk_sessions: dict[str, list[str]] = {}
     if provenance_ids:

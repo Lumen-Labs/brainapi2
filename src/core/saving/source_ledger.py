@@ -304,9 +304,13 @@ def save_page(brain_id: str, page: LedgerPage, current: LedgerPage | None) -> bo
 
 
 def forget_import(brain_id: str, import_id: str) -> None:
-    from src.core.saving.ingest_manifest import collection
+    if not import_id:
+        return
+    source_pages(brain_id).delete_many({"import_id": import_id})
+    source_changes(brain_id).delete_many({"import_id": import_id})
 
-    manifest = collection(brain_id).find_one({"_id": import_id})
-    source_id = ((manifest or {}).get("sync") or {}).get("source_id")
-    if source_id:
-        source_pages(brain_id).delete_many({"source_id": source_id})
+
+def forget_source(brain_id: str, source_id: str) -> None:
+    if not source_id:
+        return
+    source_pages(brain_id).delete_many({"source_id": source_id})

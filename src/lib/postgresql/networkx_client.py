@@ -46,6 +46,9 @@ class NetworkXGraphClient(GraphClient):
     def __init__(self):
         self._store = PostgreSQLGraphStore()
 
+    def _brain_lock(self, brain_id: str):
+        return self._store._brain_lock(brain_id)
+
     def ensure_database(self, database: str) -> None:
         self._store.ensure_database(database)
 
@@ -1042,9 +1045,13 @@ class NetworkXGraphClient(GraphClient):
             for prop in properties_to_remove:
                 data.pop(self._clean_property_key(prop), None)
         self._store._persist_node(brain_id, uuid, data)
-        brain.graph.nodes[uuid].clear()
-        brain.graph.nodes[uuid].update(data)
-        record = self._store.node_to_record(brain, uuid)
+        with self._brain_lock(brain_id):
+            brain = self._store.get_brain(brain_id)
+            if uuid not in brain.graph:
+                return None
+            brain.graph.nodes[uuid].clear()
+            brain.graph.nodes[uuid].update(data)
+            record = self._store.node_to_record(brain, uuid)
         return Node(
             uuid=record.get("uuid", "") or "",
             name=record.get("name", "") or "",
