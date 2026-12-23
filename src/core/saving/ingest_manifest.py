@@ -59,16 +59,19 @@ def create_manifest(brain_id, import_id, pages, args):
         if not parts and page.text.strip() and not page.skip_reason:
             from src.adapters.interfaces.crawler import CrawledSection
             parts = [CrawledSection(title="Main content", text=page.text.strip())]
+        section_keys = set()
         page_rows.append({"id": page_id, "url": url, "title": page.title,
             "status": "queued" if parts else "skipped",
             "reason": page.skip_reason or (None if parts else "No readable content")})
         for index, part in enumerate(parts):
+            meta_keys = dict(part.metadata) or plain_section_keys(url, part.title, section_keys)
             section_id = hashlib.sha256(f"{import_id}:{page_id}:{index}".encode()).hexdigest()[:32]
             section_col.update_one({"_id": section_id}, {"$setOnInsert": {
                 "import_id": import_id, "page_id": page_id, "ordinal": ordinal,
                 "title": part.title, "heading_path": part.heading_path,
                 "text": part.text, "chars": len(part.text), "url": url,
                 "page_title": page.title, "status": "pending", "stage": "queued",
+                "meta_keys": meta_keys,
                 "task_id": str(uuid4()), "attempt": 1,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }}, upsert=True)
@@ -79,8 +82,21 @@ def create_manifest(brain_id, import_id, pages, args):
         "skip_enrichment": bool(args.get("skip_enrichment")),
         "configuration": args.get("pipeline_configuration"),
         "group_tracking": args.get("group_tracking") or import_id,
+        **({"sync": args["sync_plan"]} if args.get("sync_plan") else {}),
         "created_at": datetime.now(timezone.utc).isoformat(),
     }}, upsert=True)
+
+
+def plain_section_keys(url, title, used):
+    from src.core.saving.help_center_crawl import normalize_source_key
+    from src.core.saving.source_ledger import _unused, slug
+
+    page_key = normalize_source_key(url)
+    if not page_key:
+        return {}
+    name = _unused(slug(title), used)
+    used.add(name)
+    return {"source_key": f"{page_key}#{name}", "page_key": page_key}
 
 
 def manifest_snapshot(brain_id, import_id, offset=0, limit=50, internal=False):
@@ -127,6 +143,12 @@ def manifest_snapshot(brain_id, import_id, offset=0, limit=50, internal=False):
     status = "started" if active else "partial_failed" if failed and done else "failed" if failed or not rows else "completed"
     if staged_state is not None:
         status = "started" if staged_state in {"staging", "publishing", "discarding"} else staged_state
+    from src.core.saving.url_sync import public_sync, resume_finalize, sync_status
+
+    if internal and manifest.get("sync"):
+        resume_finalize(brain_id, manifest)
+    if staged_state is None or staged_state in {"completed", "partial_failed"}:
+        status = sync_status(manifest.get("sync"), status, len(rows))
     fields = ("page_id", "title", "heading_path", "chars", "status", "stage", "task_id", "attempt", "updated_at")
     page_rows = []
     for page in manifest["pages"]:
@@ -145,6 +167,7 @@ def manifest_snapshot(brain_id, import_id, offset=0, limit=50, internal=False):
             item["cost"] = row.get("cost")
         public_rows.append(item)
     return {"version": VERSION, "task_id": import_id, "status": status, "stage": "ingesting", **cancellation,
+        **({"sync": public_sync(manifest["sync"])} if manifest.get("sync") else {}),
         "pages": page_rows, "sections": public_rows,
         "progress": {"done": done + failed, "total": len(rows), "succeeded": done, "failed": failed},
         "characters_completed": sum(row["chars"] for row in rows if row["status"] == "completed"),
@@ -163,7 +186,11 @@ def update_section(brain_id, task_id, status, stage=None, cost=None, error=None)
         patch["cost"] = cost
     if error:
         patch["error"] = str(error)[:500]
-    col.update_one({"_id": row["_id"], "status":{"$nin":list(TERMINAL)}}, {"$set": patch})
+    changed = col.update_one({"_id": row["_id"], "status":{"$nin":list(TERMINAL)}}, {"$set": patch})
+    if status in TERMINAL and changed.modified_count and (row.get("meta_keys") or {}).get("sync_source_id"):
+        from src.core.saving.url_sync import request_finalize
+
+        request_finalize(brain_id, row["import_id"])
 
 
 def _dispatch_sections_locked(brain_id, import_id, section_ids, routing=None):
@@ -202,8 +229,10 @@ def _dispatch_sections_locked(brain_id, import_id, section_ids, routing=None):
         payload = {"brain_id": brain_id, "data": {"data_type": "text", "text_data": row["text"]},
             "meta_keys": {"source_url": row["url"], "source_title": row.get("page_title") or "",
                 "section_title": row["title"], "heading_path": " / ".join(row.get("heading_path") or []),
-                "import_id": import_id, "section_id": row["_id"]},
+                "import_id": import_id, "section_id": row["_id"], **(row.get("meta_keys") or {})},
             "group_tracking": manifest["group_tracking"], "skip_enrichment": manifest["skip_enrichment"]}
+        if (row.get("meta_keys") or {}).get("sync_source_id"):
+            payload["crawl_revision"] = True
         # Non-staged operator retries can assign a new Celery task ID.
         # Keep the original durably stored import acceptance reference.
         payload = with_ingest_reference(payload, manifest.get("created_at"))

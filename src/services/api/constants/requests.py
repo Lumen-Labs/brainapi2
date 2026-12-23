@@ -131,6 +131,18 @@ class IngestionRequestBody(IngestionTaskArgs):
 
 class IngestionUrlRequestBody(BaseModel):
     progressive: bool = False
+    sync: bool = Field(
+        default=False,
+        description="Compare the site with the last synced version and ingest only what changed. Requires progressive and source_id.",
+    )
+    source_id: Optional[str] = Field(
+        default=None, min_length=1, max_length=200, pattern=r"^[A-Za-z0-9._:-]+$",
+        description="Stable identifier of the website being synced. One brain can hold several.",
+    )
+    approved_change: Optional[str] = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$",
+        description="change_hash of a held sync run that the owner approved.",
+    )
 
     url: str = Field(description="Public https URL to crawl.")
     max_pages: int = Field(
@@ -158,6 +170,12 @@ class IngestionUrlRequestBody(BaseModel):
         default=False,
         description="Persist cleaned page text and embeddings only. Skip Scout/Architect.",
     )
+
+    @model_validator(mode="after")
+    def require_sync_identity(self):
+        if self.sync and not (self.progressive and self.source_id):
+            raise ValueError("sync requires progressive and source_id")
+        return self
 
     @field_validator("url")
     @classmethod

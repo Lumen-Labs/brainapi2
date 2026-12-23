@@ -209,6 +209,7 @@ def prepare_source_revision(
     effective_close_at: str | None = None,
     order_by_publication: bool = False,
     revision_override: bool = False,
+    crawl_revision: bool = False,
     on_revision_basis: Callable[[str, list[str]], None] | None = None,
     out_superseded: list[str] | None = None,
 ) -> Revision:
@@ -261,10 +262,10 @@ def prepare_source_revision(
         orders = [_publication_order(chunk, publication, received) for chunk in stale]
         if -1 in orders:
             return "skipped_stale"
-        if stale and meta_keys.get("valid_at_precision") in COARSE_PRECISIONS:
+        if stale and not crawl_revision and meta_keys.get("valid_at_precision") in COARSE_PRECISIONS:
             return "skipped_ambiguous"
         if 0 in orders or None in orders:
-            if not revision_override:
+            if not (revision_override or crawl_revision):
                 return "skipped_ambiguous"
             meta_keys["revision_override_applied"] = True
         candidates = [publication, *(_publication_watermark(chunk) for chunk in current)]

@@ -285,3 +285,36 @@ def test_adapter_delegates_crawl_pages():
     adapter.add_client(FakeClient())
     result = adapter.crawl_pages(_request())
     assert result == [page]
+
+
+def test_known_pages_are_sent_and_unchanged_pages_keep_their_address():
+    from src.adapters.interfaces.crawler import KnownPage
+
+    sent = []
+
+    def handler(request):
+        if request.method == "POST":
+            sent.append(json.loads(request.content))
+            return httpx.Response(202, json={"id": CRAWL_ID, "status": "completed", "cleanup": {"status": "completed"}})
+        if request.url.path.endswith("/pages"):
+            return httpx.Response(200, json={"items": [{
+                "url": "https://example.com/a", "canonical_url": "https://example.com/b", "ok": True,
+                "status_code": 200, "content_hash": "h1", "unchanged": True,
+            }], "next_cursor": None})
+        return httpx.Response(200, json={"id": CRAWL_ID, "status": "completed", "cleanup": {"status": "completed"}})
+
+    client = LumenCrawlerClient(
+        endpoint="https://crawler.test", api_key="k", transport=httpx.MockTransport(handler))
+    request = _request().model_copy(update={"known_pages": [KnownPage(url="https://example.com/b", content_hash="h1")]})
+    pages = list(client.crawl_pages(request))
+    assert sent[0]["known_pages"] == [{"url": "https://example.com/b", "content_hash": "h1"}]
+    assert pages[0].unchanged and pages[0].requested_url == "https://example.com/a"
+
+
+def test_sync_requires_progressive_and_a_source():
+    from pydantic import ValidationError
+    from src.services.api.constants.requests import IngestionUrlRequestBody
+
+    with pytest.raises(ValidationError):
+        IngestionUrlRequestBody(url="https://example.com", sync=True)
+    assert IngestionUrlRequestBody(url="https://example.com", sync=True, progressive=True, source_id="s1").sync
