@@ -43,10 +43,10 @@ def _memory_graph_client() -> NetworkXGraphClient:
     client = NetworkXGraphClient.__new__(NetworkXGraphClient)
     store = PostgreSQLGraphStore.__new__(PostgreSQLGraphStore)
     store._brains = {}
-    store._brains_lock = threading.RLock()
+    store._brain_locks = {}
+    store._brain_locks_guard = threading.Lock()
     store._schema_ready = set()
     store._search_ready_brains = set()
-    store._schema_lock = threading.Lock()
     store._persist_node = MagicMock()
     store._persist_relationship = MagicMock()
 

@@ -59,8 +59,8 @@ def test_ensure_brain_schema_retries_undefined_table(monkeypatch):
     store = object.__new__(PostgreSQLGraphStore)
     store._schema_ready = set()
     store._search_ready_brains = set()
-    store._schema_lock = threading.RLock()
-    store._brains_lock = threading.RLock()
+    store._brain_locks = {}
+    store._brain_locks_guard = threading.Lock()
     calls = {"n": 0}
 
     class FakeCursor:
@@ -112,8 +112,8 @@ def test_ensure_brain_schema_reraises_after_retries(monkeypatch):
     store = object.__new__(PostgreSQLGraphStore)
     store._schema_ready = set()
     store._search_ready_brains = set()
-    store._schema_lock = threading.RLock()
-    store._brains_lock = threading.RLock()
+    store._brain_locks = {}
+    store._brain_locks_guard = threading.Lock()
 
     class FakeCursor:
         def execute(self, sql):
