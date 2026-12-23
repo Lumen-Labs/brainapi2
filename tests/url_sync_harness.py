@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -11,7 +12,7 @@ from src.adapters.graph import GraphAdapter
 from src.adapters.interfaces.crawler import CrawledArea, CrawledPage
 from src.constants.embeddings import Vector
 from src.constants.kg import Node, Predicate
-from src.core.saving import ingest_manifest, url_sync
+from src.core.saving import ingest_manifest, source_revision_lock, url_sync
 from test_as_of_validity_e2e import _configure_postgres, _drop_brain, _restore_postgres
 
 ROOT = "https://docs.test"
@@ -56,6 +57,19 @@ class Site:
             )
 
 
+def memory_locks():
+    held: dict[str, Lock] = {}
+
+    def lock(key, *, blocking_timeout, **_):
+        mutex = held.setdefault(key, Lock())
+        return SimpleNamespace(
+            acquire=lambda **_: mutex.acquire(timeout=blocking_timeout),
+            owned=mutex.locked, reacquire=mutex.locked, release=mutex.release,
+        )
+
+    return SimpleNamespace(lock=lock)
+
+
 class Brain:
     def __init__(self, backend, monkeypatch):
         self.uri = os.environ["PROGRESSIVE_POSTGRES_TEST_URI"]
@@ -91,6 +105,8 @@ class Brain:
         from src.services.kg_agent import main as kg_main
         from src.workers.tasks import ingestion
 
+        locks = memory_locks()
+        monkeypatch.setattr(source_revision_lock, "_redis_client", lambda: locks)
         monkeypatch.setenv("PROGRESSIVE_INGESTION_ENABLED", "1")
         monkeypatch.delenv("STAGED_INGESTION_ENABLED", raising=False)
         monkeypatch.setattr(data_main.data_adapter, "data", self.data.data)
