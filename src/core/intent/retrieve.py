@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Iterable
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
@@ -435,21 +436,32 @@ def _expand_neighbors(
 
 
 def _hydrate_rows(graph: Any, brain_id: str, rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    hydrated: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    getter = getattr(graph, "get_fact_record", None)
+    unique: dict[str, dict[str, Any]] = {}
     for row in rows:
         fact_id = str(row.get("uuid") or "")
-        if not fact_id or fact_id in seen:
-            continue
-        seen.add(fact_id)
+        if fact_id:
+            unique.setdefault(fact_id, row)
+    if not unique:
+        return []
+    batch_getter = getattr(graph, "get_fact_records", None)
+    if callable(batch_getter):
+        try:
+            records = batch_getter(list(unique), brain_id)
+        except Exception as exc:  # noqa: BLE001 - report backend-specific failures as degraded
+            _record_recall_partial("recall.backend", brain_id, exc)
+            return list(unique.values())
+        if isinstance(records, dict):
+            return [records.get(fact_id) or row for fact_id, row in unique.items()]
+
+    hydrated: list[dict[str, Any]] = []
+    getter = getattr(graph, "get_fact_record", None)
+    for fact_id, row in unique.items():
         full = None
         if callable(getter):
             try:
                 full = getter(fact_id, brain_id)
             except Exception as exc:
                 _record_recall_partial("recall.backend", brain_id, exc)
-                full = None
         hydrated.append(full or row)
     return hydrated
 
@@ -544,7 +556,9 @@ def collect_intent_facts(
 ) -> tuple[list[IntentFact], dict[str, float]]:
     """Hybrid recall/check retrieval: keyword + vector + neighbor expand as available."""
     passage_distances: dict[str, float] | None = {} if recall else None
-    with verification_scope(include_rejected=True):
+    scope = getattr(graph, "read_scope", None)
+    graph_scope = scope(brain_id) if recall and callable(scope) else nullcontext()
+    with graph_scope, verification_scope(include_rejected=True):
         keyword_rows, keyword_seeds, keyword_distances = _keyword_graph_hits(
             graph, brain_id, query, as_of=as_of, recall=recall
         )

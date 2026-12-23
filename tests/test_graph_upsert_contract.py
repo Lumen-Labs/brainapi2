@@ -82,7 +82,8 @@ class NetworkXUpsertContractTests(unittest.TestCase):
         brain.upsert_node(["PERSON"], {"uuid": "a"}, {"uuid": "a", "name": "Alice"})
         brain.upsert_node(["PRODUCT"], {"uuid": "b"}, {"uuid": "b", "name": "Widget"})
         store._brains = {"brain-a": brain}
-        store._brains_lock = __import__("threading").RLock()
+        store._brain_locks = {}
+        store._brain_locks_guard = __import__("threading").Lock()
         store._persist_relationship = MagicMock()
         store._persist_node = MagicMock()
 
@@ -122,7 +123,8 @@ class NetworkXUpsertContractTests(unittest.TestCase):
         store = PostgreSQLGraphStore.__new__(PostgreSQLGraphStore)
         brain = _BrainGraph("brain-a")
         store._brains = {"brain-a": brain}
-        store._brains_lock = __import__("threading").RLock()
+        store._brain_locks = {}
+        store._brain_locks_guard = __import__("threading").Lock()
         store._persist_node = MagicMock()
         store._persist_relationship = MagicMock()
 
@@ -161,7 +163,8 @@ class NetworkXUpsertContractTests(unittest.TestCase):
         store = PostgreSQLGraphStore.__new__(PostgreSQLGraphStore)
         stale = _BrainGraph("brain-a")
         store._brains = {"brain-a": stale}
-        store._brains_lock = __import__("threading").RLock()
+        store._brain_locks = {}
+        store._brain_locks_guard = __import__("threading").Lock()
         store._db_graph_counts = MagicMock(return_value=(2, 1))
 
         fresh = _BrainGraph("brain-a")
