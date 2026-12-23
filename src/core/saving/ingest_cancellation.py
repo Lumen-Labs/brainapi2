@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from celery.exceptions import Ignore
 
+from src.core.saving.ingest_batch import active_status, ingest_phase
 from src.core.saving.pipeline_store import collection
 
 TERMINAL = {"completed", "failed", "partial_failed", "cancelled"}
@@ -61,8 +62,8 @@ def request_cancellation(brain_id, task_id, mode):
     def transition(run):
         if run.get("mode") == mode:
             return None
-        if run["status"] == "staging":
-            return {"mode": mode, "status": "discarding" if mode == "rollback" else "publishing"}
+        if ingest_phase(run) == "staging":
+            return {"mode": mode, "status": "discarding" if mode == "rollback" else active_status(run, "publishing")}
         if run["status"] != "active" or mode != "keep_saved":
             raise CancellationConflict
         return {
@@ -74,9 +75,9 @@ def request_cancellation(brain_id, task_id, mode):
 
 
 def cancellation_status(run):
-    if run.get("mode") and run["status"] in {"publishing", "discarding"}:
+    if run.get("mode") and ingest_phase(run) in {"publishing", "discarding"}:
         return "cancelling"
-    return run["status"]
+    return ingest_phase(run)
 
 
 def public_state(brain_id, task_id, payload):
@@ -87,15 +88,19 @@ def public_state(brain_id, task_id, payload):
         from src.core.saving.ingest_batch import public_items
 
         payload = {**payload, "items": public_items(run)}
+    if run and run.get("resolve_mode") == "batch":
+        payload = {
+            **payload, "resolve_mode": "batch", "resolve_state": run["resolve_state"],
+        }
     if run and run.get("mode"):
         status = cancellation_status(run)
         return {**payload, "status": status, "stage": status, "cancellation_mode": run["mode"]}
-    if run and run.get("staged") and run["status"] in {
+    if run and run.get("staged") and ingest_phase(run) in {
         "publishing", "discarding", "completed", "failed", "rollback_failed",
         "publish_partial", "partial_failed",
     }:
-        status = "processing" if run["status"] in {"publishing", "discarding"} else run["status"]
-        extra = {"status": status, "stage": run["status"]}
+        status = "processing" if ingest_phase(run) in {"publishing", "discarding"} else ingest_phase(run)
+        extra = {"status": status, "stage": ingest_phase(run)}
         units = run.get("units") or {}
         if not run.get("text_batch") and len(units) == 1:
             unit = next(iter(units.values()))
@@ -118,8 +123,8 @@ def public_state(brain_id, task_id, payload):
             if run.get("ocr_total_pages"):
                 extra["ocr_total_pages"] = run["ocr_total_pages"]
         return {**payload, **extra}
-    if run and run["status"] in {"active", "staging"}:
-        modes = ["keep_saved", "rollback"] if run["status"] == "staging" else ["keep_saved"]
+    if run and ingest_phase(run) in {"active", "staging"}:
+        modes = ["keep_saved", "rollback"] if ingest_phase(run) == "staging" else ["keep_saved"]
         pages = run.get("ocr_pages") or {}
         accepted = int(run.get("ocr_pages_accepted") or 0) or sum(
             1 for state in pages.values() if state == "accepted"

@@ -328,23 +328,15 @@ def _normalize_relationship_dates(
                 )
 
 
-def _resolve_relationship_entities(
-    relationships: List[ArchitectAgentRelationship],
-    brain_id: str,
-    source_chunk_id: Optional[str] = None,
-    source_timestamp: Optional[str] = None,
-    source_key: Optional[str] = None,
-    effective_context: Optional[dict] = None,
-) -> None:
-    unique_entities = {}
-    for relationship in relationships:
-        for entity in (relationship.tail, relationship.tip):
-            unique_entities.setdefault(_entity_key(entity), entity)
-
+def _prepare_architect_evidence(relationships, source_timestamp, effective_context):
+    """Apply fact evidence while endpoint names still match the original text."""
     from src.core.saving.numeric_literals import retain_numeric_on_relationship
 
     if effective_context is not None:
-        from src.core.saving.effective_dates import EffectiveEvidence, apply_effective_stamp
+        from src.core.saving.effective_dates import (
+            EffectiveEvidence,
+            apply_effective_stamp,
+        )
 
         evidence = EffectiveEvidence(effective_context["text"], effective_context["metadata"])
         for relationship in relationships:
@@ -359,6 +351,52 @@ def _resolve_relationship_entities(
 
     for relationship in relationships:
         retain_numeric_on_relationship(relationship)
+
+
+def _stamp_architect_fact(relationship, source_chunk_id, source_timestamp, source_key, effective_context):
+    from src.core.saving.validity import (
+        format_instant,
+        parse_instant,
+        stamp_valid_from,
+        utc_now,
+    )
+
+    relationship.properties = stamp_provenance(
+        relationship.properties,
+        source_chunk_id=source_chunk_id,
+        source_timestamp=source_timestamp,
+        source_key=source_key,
+    )
+    if effective_context is None:
+        if (
+            parse_instant(source_timestamp) is not None
+            and not (relationship.properties or {}).get("valid_at")
+        ):
+            relationship.properties = {
+                **(relationship.properties or {}),
+                "valid_at": source_timestamp,
+            }
+        relationship.properties = stamp_valid_from(
+            relationship.properties,
+            source_timestamp,
+            recorded_at=format_instant(utc_now()),
+        )
+
+
+def _resolve_relationship_entities(
+    relationships: List[ArchitectAgentRelationship],
+    brain_id: str,
+    source_chunk_id: Optional[str] = None,
+    source_timestamp: Optional[str] = None,
+    source_key: Optional[str] = None,
+    effective_context: Optional[dict] = None,
+) -> None:
+    unique_entities = {}
+    for relationship in relationships:
+        for entity in (relationship.tail, relationship.tip):
+            unique_entities.setdefault(_entity_key(entity), entity)
+
+    _prepare_architect_evidence(relationships, source_timestamp, effective_context)
     pre_stable_rel_ids = {
         id(relationship): stable_relationship_id(
             relationship.tail.uuid,
@@ -580,29 +618,8 @@ def _resolve_relationship_entities(
 
     _apply_resolutions()
 
-    from src.core.saving.validity import format_instant, parse_instant, stamp_valid_from, utc_now
-
     for relationship in relationships:
-        relationship.properties = stamp_provenance(
-            relationship.properties,
-            source_chunk_id=source_chunk_id,
-            source_timestamp=source_timestamp,
-            source_key=source_key,
-        )
-        if effective_context is None:
-            if (
-                parse_instant(source_timestamp) is not None
-                and not (relationship.properties or {}).get("valid_at")
-            ):
-                relationship.properties = {
-                    **(relationship.properties or {}),
-                    "valid_at": source_timestamp,
-                }
-            relationship.properties = stamp_valid_from(
-                relationship.properties,
-                source_timestamp,
-                recorded_at=format_instant(utc_now()),
-            )
+        _stamp_architect_fact(relationship, source_chunk_id, source_timestamp, source_key, effective_context)
         for entity in (relationship.tail, relationship.tip):
             entity.properties = stamp_provenance(
                 entity.properties,
@@ -690,6 +707,7 @@ def _assign_relationship_interval(
     brain_id: str,
     neighbors=None,
     superseded_chunk_ids=None,
+    canonical_uuid: str | None = None,
 ) -> None:
     """Keep a closed interval intact when the same fact is observed again.
 
@@ -780,7 +798,9 @@ def _assign_relationship_interval(
             candidate = stable_uuid("rel-interval", amount_id, token, str(n))
         relationship.uuid = candidate
         return
-    relationship.uuid = amount_id
+    # A batch-resolved duplicate may carry an existing non-standard UUID.
+    # An open or closed historical interval above still takes precedence.
+    relationship.uuid = canonical_uuid or amount_id
 
 
 def _invalidate_superseded_relationships(
@@ -1153,6 +1173,29 @@ def ingest_data(self, args: dict):
     return _ingest_data(self, args)
 
 
+@ingestion_app.task(bind=True, acks_late=True, reject_on_worker_lost=True)
+@guard_worker(lambda args: args.get("brain_id", "default"))
+@tracked_worker(lambda args: args.get("brain_id", "default"))
+def ingest_batch_extract(self, args: dict):
+    """Only new workers recognize this task. Never fall back to per-unit resolution."""
+    from src.core.saving.batch_resolve_lock import batch_enabled, batch_extract_slot
+    from src.core.saving.ingest_worker import execute_staged_unit
+
+    root = (getattr(self.request, "headers", None) or {}).get("staged_ingestion_root")
+    if not batch_enabled() or not isinstance(root, str) or not root:
+        raise Ignore()
+    brain_id = args.get("brain_id", "default")
+    with batch_extract_slot(brain_id) as acquired:
+        if not acquired:
+            # No claim taken; the staged dispatcher will retry pending work.
+            return self.request.id
+        execute_staged_unit(
+            brain_id, root, self.request.id,
+            lambda: _ingest_data(self, args, staged=True, resolve_mode="batch"),
+        )
+    return self.request.id
+
+
 def _effective_ingest_started_at(args, status, fallback_ms, *, precise=False):
     from src.core.saving.effective_dates import INGEST_REFERENCE
     from src.core.saving.validity import format_instant, parse_instant
@@ -1167,7 +1210,13 @@ def _effective_ingest_started_at(args, status, fallback_ms, *, precise=False):
     return format_instant(started_at)
 
 
-def _ingest_data(self, args, *, staged=False):
+def _ingest_data(self, args, *, staged=False, resolve_mode=None):
+    if resolve_mode == "batch":
+        from src.core.saving.batch_resolve_lock import batch_enabled, extract_checkpoint
+        from src.core.saving.ingest_write_buffer import writes_are_staged
+
+        if not staged or not batch_enabled() or not writes_are_staged():
+            raise RuntimeError("Batch extraction requires an enabled staged claim")
     if not staged and os.getenv("PROGRESSIVE_INGESTION_ENABLED") == "1":
         from src.core.saving.ingest_manifest import claim_section_execution
         if not claim_section_execution(args.get("brain_id", "default"), self.request.id, bool((getattr(self.request, "delivery_info", None) or {}).get("redelivered"))):
@@ -1273,7 +1322,7 @@ def _ingest_data(self, args, *, staged=False):
                 recorded_at=recorded_at,
                 extracted=evidence.for_passage(),
             )
-        shared_key = shared_source_key(payload.meta_keys) if effective_dates else None
+        shared_key = shared_source_key(payload.meta_keys) if effective_dates or resolve_mode == "batch" else None
         if shared_key and not staged:
             from src.core.saving.source_revision_lock import source_revision_guard
 
@@ -1431,6 +1480,39 @@ def _ingest_data(self, args, *, staged=False):
             stage="enriched",
             cost=cost_ledger.to_dict(),
         )
+        if resolve_mode == "batch":
+            extract_checkpoint()
+            checkpoint()
+            with track_stage(cost_ledger, "embed"):
+                extracted = extract_architect_relationships(
+                    enrich_result.enrichment_relationships,
+                    brain_id=payload.brain_id,
+                    parent_task_id=parent_task_id,
+                    source_chunk_id=new_chunk_id,
+                    source_key=source_key_from_meta(payload.meta_keys),
+                    source_timestamp=payload.source_timestamp,
+                    effective_context=effective_context,
+                    superseded_chunk_ids=superseded_ids,
+                    session_id=enrich_result.session_id,
+                    cost_ledger=cost_ledger,
+                )
+            extract_checkpoint()
+            checkpoint()
+            from src.core.saving.ingest_write_buffer import capture_operation
+
+            if not capture_operation(payload.brain_id, {
+                "adapter": "batch", "method": "extract", "args": extracted,
+            }):
+                raise RuntimeError("Missing staging buffer for batch extract")
+            # No consolidator, graph reads/writes or child tasks before the
+            # identity lease. Supersessions are still buffered under this claim.
+            _commit_successful_ingest(payload, superseded_ids, new_chunk_id)
+            set_ingestion_task_status(
+                parent_task_id, payload.brain_id, "started", stage="extracted",
+                counts={"relationships": len(extracted["relationships"])},
+                cost=cost_ledger.to_dict(),
+            )
+            return parent_task_id
         steps = []
         if enrich_result.enrichment_relationships:
             set_ingestion_task_status(
@@ -1579,6 +1661,315 @@ def finalize_ingestion_task(
     return parent_task_id
 
 
+def extract_architect_relationships(
+    rows, *, brain_id, parent_task_id, source_chunk_id, source_key, source_timestamp,
+    effective_context=None, superseded_chunk_ids=(), session_id=None, cost_ledger=None,
+):
+    """Produce a JSON-only extraction, without consulting the identity stores.
+
+    Architect UUIDs describe the extraction, not graph membership. Even identical
+    surfaces can denote distinct objects; only intern an identical input record.
+    Unit-level effective_context holds the original text once, not once per edge.
+    """
+    from src.core.saving.batch_identity import strong_ids, type_family
+    from src.core.saving.batch_resolve_lock import extract_checkpoint
+    from src.core.saving.identity import stable_uuid
+
+    relationships = [ArchitectAgentRelationship(**row) for row in rows]
+    _normalize_relationship_dates(relationships, reference_time=source_timestamp)
+    _prepare_architect_evidence(relationships, source_timestamp, effective_context)
+    mentions = {}
+    facts = []
+    provenance = {
+        "source_chunk_id": source_chunk_id, "source_key": source_key,
+        "source_timestamp": source_timestamp,
+    }
+    context = (
+        {key: value for key, value in effective_context.items() if key != "text"}
+        if effective_context is not None else None
+    )
+
+    def mention_id(entity):
+        data = entity.model_dump(mode="json")
+        key = json.dumps(data, sort_keys=True, separators=(",", ":"))
+        if key not in mentions:
+            data["source_uuid"] = data.pop("uuid")
+            data["surface"] = data.pop("name")
+            data["mention_id"] = stable_uuid("mention", parent_task_id, str(len(mentions)))
+            data["strong_ids"] = strong_ids(data)
+            data["properties"] = stamp_provenance(data.get("properties"), **provenance)
+            # Never trust a model-supplied vector pointer.
+            data["properties"].pop("v_id", None)
+            mentions[key] = data
+        return mentions[key]["mention_id"]
+
+    for rel in relationships:
+        _stamp_architect_fact(rel, source_chunk_id, source_timestamp, source_key, effective_context)
+        data = rel.model_dump(mode="json", exclude={"tail", "tip", "uuid"})
+        data["properties"].pop("v_id", None)
+        data["properties"].pop("flow_key", None)
+        data["source_flow_key"] = data["flow_key"]
+        data["flow_key"] = ""
+        for side in ("tail", "tip"):
+            entity = getattr(rel, side)
+            mid = mention_id(entity)
+            data[side + "_mention_id"] = mid
+            if type_family(entity.type) == "EVENT":
+                data["flow_mention_id"] = mid
+        facts.append({**data, **provenance, "effective_context": context})
+
+    def fact_text(row):
+        return (row.get("description") or "").strip() or row["name"]
+
+    texts = list(dict.fromkeys(
+        [m["surface"] for m in mentions.values()] + [fact_text(row) for row in facts]
+    ))
+    vectors = {}
+    for start in range(0, len(texts), 64):
+        extract_checkpoint()
+        checkpoint()
+        group = texts[start:start + 64]
+        embedded = embeddings_adapter.embed_texts(group)
+        if cost_ledger is not None:
+            cost_ledger.embed.add_usage(calls=1)
+        if len(embedded) != len(group) or any(not v.embeddings for v in embedded):
+            raise ValueError("Incomplete batch embeddings; retry this unit")
+        for text, vector in zip(group, embedded, strict=True):
+            vectors[text] = list(vector.embeddings)
+    for mention in mentions.values():
+        mention["name_embedding"] = vectors[mention["surface"]]
+    for row in facts:
+        row["description_embedding"] = vectors[fact_text(row)]
+    return {
+        "brain_id": brain_id, "parent_task_id": parent_task_id, "session_id": session_id,
+        **provenance, "effective_context": effective_context,
+        "superseded_chunk_ids": list(superseded_chunk_ids),
+        "mentions": list(mentions.values()), "relationships": facts,
+    }
+
+
+def _capture_batch_vectors(brain_id, store, rows):
+    """Create just the new vectors. Rollback must never delete a published vector."""
+    from src.constants.embeddings import Vector
+
+    if not rows:
+        return
+    vectors = []
+    for model, embedding, metadata in rows:
+        if not embedding:
+            raise ValueError("Batch persistence requires precomputed embeddings")
+        vectors.append(Vector(
+            id=("node:" if store == "nodes" else "rel:") + model.uuid,
+            embeddings=embedding,
+            metadata={
+                **metadata, "uuid": model.uuid,
+                "ingest_task_ids": model.properties["ingest_task_ids"],
+            },
+        ))
+    ids = vector_store_adapter.add_vectors(vectors, store=store, brain_id=brain_id)
+    if len(ids) != len(rows):
+        raise RuntimeError("Missing staged vector identifiers")
+    for (model, _, _), vector_id in zip(rows, ids, strict=True):
+        model.properties["v_id"] = vector_id
+
+
+def persist_batch_extract(payload, by_mention, nodes):
+    """Project one resolved unit through the same interval and graph write helpers.
+
+    Caller owns the brain lease and supplies a canonical map and pre-deduplicated
+    facts. Nodes are repeated per unit so skipping an earlier unit is safe.
+    """
+    from src.core.saving.batch_resolve_lock import identity_checkpoint
+    from src.core.saving.identity import merge_source_chunk_ids
+    from src.core.saving.ingest_write_buffer import writes_are_staged
+
+    if not writes_are_staged():
+        raise RuntimeError("Batch persistence requires capture_writes")
+    identity_checkpoint()
+    brain_id = payload["brain_id"]
+    task_id = payload["parent_task_id"]
+    mentions = {m["mention_id"]: m for m in payload["mentions"]}
+    labels = {}
+
+    def endpoint(mid):
+        uid = by_mention[mid]
+        node = nodes[uid]
+        m = mentions[mid]
+        props = {**(m.get("properties") or {}), **(node.get("properties") or {})}
+        props.update({
+            key: node[key] for key in ("ckey", "aliases_norm", "aliases", "strong_ids")
+            if key in node
+        })
+        props = stamp_provenance(
+            props, source_chunk_id=payload["source_chunk_id"],
+            source_timestamp=payload.get("source_timestamp"), source_key=payload.get("source_key"),
+            existing_properties=m.get("properties"),
+        )
+        labels[uid] = labels_for_graph_node(list(node.get("labels") or [node["type"]]))
+        return {
+            "uuid": uid, "name": node["name"], "type": node["type"],
+            "description": node.get("description"), "happened_at": node.get("happened_at"),
+            "properties": props, "polarity": m.get("polarity") or "neutral",
+        }
+
+    resolved = []
+    for row in payload["relationships"]:
+        tail = endpoint(row["tail_mention_id"])
+        tip = endpoint(row["tip_mention_id"])
+        if tail["uuid"] == tip["uuid"]:
+            continue
+        flow_key = row.get("flow_key") or by_mention.get(row.get("flow_mention_id"), "")
+        uid = row.get("uuid") or stable_relationship_id(
+            tail["uuid"], row["name"], tip["uuid"], flow_key, row.get("amount"),
+        )
+        rel = ArchitectAgentRelationship(**{
+            **row, "uuid": uid, "flow_key": flow_key, "tail": tail, "tip": tip,
+        })
+        resolved.append((rel, row))
+    if not resolved:
+        graph_adapter.rebuild_topic_index(brain_id)
+        return
+    _stamp_architect_task_ids([rel for rel, _ in resolved], task_id)
+    superseded = payload.get("superseded_chunk_ids") or []
+    neighbors = graph_adapter.get_neighbors(
+        sorted({rel.tail.uuid for rel, _ in resolved}), brain_id=brain_id,
+    )
+    published = {
+        pred.uuid: pred for pairs in (neighbors or {}).values() for pred, _ in pairs
+        if pred and pred.uuid and pred.direction == "out"
+    }
+    endpoints, edges = {}, {}
+    for rel, row in resolved:
+        supplied_uuid = rel.uuid
+        _assign_relationship_interval(
+            rel, brain_id=brain_id, neighbors=neighbors, superseded_chunk_ids=superseded,
+            canonical_uuid=supplied_uuid,
+        )
+        # Reopening a closed interval requires a fresh vector, not a reference
+        # to a historical vector that a later rollback might remove.
+        if rel.uuid != supplied_uuid:
+            rel.properties.pop("v_id", None)
+            row = {**row, "existing": False}
+        if rel.uuid in published:
+            old = published[rel.uuid].properties or {}
+            rel.properties = stamp_provenance(rel.properties, existing_properties=old)
+            if old.get("v_id") is not None:
+                rel.properties["v_id"] = old["v_id"]
+            row = {**row, "existing": True}
+        if rel.uuid in edges:
+            prior = edges[rel.uuid][0]
+            prior.properties["source_chunk_ids"] = merge_source_chunk_ids(
+                prior.properties.get("source_chunk_ids"), rel.properties.get("source_chunk_ids"),
+            )
+            continue
+        for entity in (rel.tail, rel.tip):
+            endpoints.setdefault(entity.uuid, entity)
+        edges[rel.uuid] = rel, row
+
+    _capture_batch_vectors(brain_id, "nodes", [
+        (node, nodes[uid].get("name_embedding"), {"name": node.name, "labels": labels[uid]})
+        for uid, node in sorted(endpoints.items())
+        if not nodes[uid].get("existing") and node.properties.get("v_id") is None
+    ])
+    graph_nodes = [
+        Node(
+            uuid=uid, name=node.name, labels=labels[uid], description=node.description,
+            happened_at=node.happened_at, polarity=node.polarity,
+            properties={k: v for k, v in node.properties.items() if v is not None},
+        )
+        for uid, node in sorted(endpoints.items())
+    ]
+    identity_checkpoint()
+    if len(add_graph_nodes(graph_adapter, graph_nodes, brain_id)) != len(graph_nodes):
+        raise ValueError("Incomplete canonical endpoint set")
+    _capture_batch_vectors(brain_id, "relationships", [
+        (rel, row["description_embedding"], {
+            "node_ids": [rel.tail.uuid, rel.tip.uuid], "predicate": rel.name,
+            **({"amount": rel.amount} if rel.amount is not None else {}),
+        })
+        for rel, row in edges.values()
+        if not row.get("existing") and rel.properties.get("v_id") is None
+    ])
+    for rel, _ in edges.values():
+        rel.tail, rel.tip = endpoints[rel.tail.uuid], endpoints[rel.tip.uuid]
+        _persist_architect_edge(rel, brain_id, rel.properties.get("v_id"), labels=labels)
+        _invalidate_superseded_relationships(
+            rel, brain_id=brain_id, superseded_chunk_ids=superseded, neighbors=neighbors,
+        )
+    touched = sorted(uid for uid, node in endpoints.items() if not _is_event_entity(node))
+    if touched:
+        graph_adapter.refresh_hub_bridges_for_entities(touched, brain_id=brain_id)
+    else:
+        graph_adapter.rebuild_hub_bridge_index(brain_id)
+    graph_adapter.rebuild_topic_index(brain_id)
+    identity_checkpoint()
+
+
+def _stamp_architect_task_ids(relationships, status_task_id):
+    from src.core.saving.ingest_effects import stamp_task_ids
+
+    for relationship in relationships:
+        relationship.properties = {
+            **(relationship.properties or {}),
+            "ingest_task_ids": stamp_task_ids(
+                (relationship.properties or {}).get("ingest_task_ids"),
+                status_task_id,
+            ),
+        }
+        for entity in (relationship.tail, relationship.tip):
+            entity.properties = {
+                **(entity.properties or {}),
+                "ingest_task_ids": stamp_task_ids(
+                    (entity.properties or {}).get("ingest_task_ids"),
+                    status_task_id,
+                ),
+            }
+
+
+def _persist_architect_edge(relationship, brain_id, v_rel_id, *, labels=None):
+    """Common graph projection for inline and batch-resolved facts."""
+    def endpoint(entity):
+        return Node(
+            uuid=entity.uuid,
+            labels=labels[entity.uuid] if labels else [entity.type],
+            name=entity.name,
+            polarity=entity.polarity or "neutral",
+            **({"happened_at": entity.happened_at} if entity.happened_at else {}),
+            properties={**(entity.properties or {})},
+        )
+
+    graph_adapter.add_relationship(
+        endpoint(relationship.tail),
+        Predicate(
+            uuid=relationship.uuid,
+            flow_key=relationship.flow_key,
+            name=relationship.name,
+            description=relationship.description or "",
+            properties={
+                **{
+                    k: v
+                    for k, v in (relationship.properties or {}).items()
+                    if v is not None
+                },
+                **(
+                    {"v_id": v_rel_id}
+                    if v_rel_id is not None
+                    else {}
+                ),
+                **(
+                    {"amount": relationship.amount}
+                    if getattr(relationship, "amount", None) is not None
+                    else {}
+                ),
+            },
+            last_updated=datetime.datetime.now(),
+            amount=relationship.amount,
+        ),
+        endpoint(relationship.tip),
+        brain_id=brain_id,
+    )
+
+
 @ingestion_app.task(bind=True)
 @guard_worker(lambda args: args.get("brain_id", "default"))
 @tracked_worker(lambda args: args.get("brain_id", "default"))
@@ -1656,24 +2047,7 @@ def process_architect_relationships(self, args: dict):
             source_key=source_key,
             **({"effective_context": effective_context} if effective_context is not None else {}),
         )
-        from src.core.saving.ingest_effects import stamp_task_ids
-
-        for relationship in relationships:
-            relationship.properties = {
-                **(relationship.properties or {}),
-                "ingest_task_ids": stamp_task_ids(
-                    (relationship.properties or {}).get("ingest_task_ids"),
-                    status_task_id,
-                ),
-            }
-            for entity in (relationship.tail, relationship.tip):
-                entity.properties = {
-                    **(entity.properties or {}),
-                    "ingest_task_ids": stamp_task_ids(
-                        (entity.properties or {}).get("ingest_task_ids"),
-                        status_task_id,
-                    ),
-                }
+        _stamp_architect_task_ids(relationships, status_task_id)
 
         item_errors: List[dict] = []
         with ThreadPoolExecutor(max_workers=10) as io_executor:
@@ -1866,70 +2240,7 @@ def process_architect_relationships(self, args: dict):
                         except Exception:
                             edge_created = (not subject_exists) and (not object_exists)
                         source_revision_checkpoint()
-                        graph_adapter.add_relationship(
-                            Node(
-                                uuid=relationship.tail.uuid,
-                                labels=[relationship.tail.type],
-                                name=relationship.tail.name,
-                                polarity=(
-                                    relationship.tail.polarity
-                                    if relationship.tail.polarity
-                                    else "neutral"
-                                ),
-                                **(
-                                    {"happened_at": relationship.tail.happened_at}
-                                    if relationship.tail.happened_at
-                                    else {}
-                                ),
-                                properties={
-                                    **(relationship.tail.properties or {}),
-                                },
-                            ),
-                            Predicate(
-                                uuid=relationship.uuid,
-                                flow_key=relationship.flow_key,
-                                name=relationship.name,
-                                description=relationship.description or "",
-                                properties={
-                                    **{
-                                        k: v
-                                        for k, v in (relationship.properties or {}).items()
-                                        if v is not None
-                                    },
-                                    **(
-                                        {"v_id": v_rel_id}
-                                        if v_rel_id is not None
-                                        else {}
-                                    ),
-                                    **(
-                                        {"amount": relationship.amount}
-                                        if getattr(relationship, "amount", None) is not None
-                                        else {}
-                                    ),
-                                },
-                                last_updated=datetime.datetime.now(),
-                                amount=relationship.amount,
-                            ),
-                            Node(
-                                uuid=relationship.tip.uuid,
-                                labels=[relationship.tip.type],
-                                name=relationship.tip.name,
-                                polarity=(
-                                    relationship.tip.polarity
-                                    if relationship.tip.polarity
-                                    else "neutral"
-                                ),
-                                **(
-                                    {"happened_at": relationship.tip.happened_at}
-                                    if relationship.tip.happened_at
-                                    else {}
-                                ),
-                                properties={
-                                    **(relationship.tip.properties or {}),
-                                },
-                            ),
-                            brain_id=brain_id,
-                        )
+                        _persist_architect_edge(relationship, brain_id, v_rel_id)
                         if ledger is not None:
                             ledger["edges"] = [
                                 {

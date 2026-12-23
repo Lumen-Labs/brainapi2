@@ -42,6 +42,7 @@ from celery.signals import (
 from kombu import Queue
 
 from src.config import config
+from src.core.saving.batch_resolve_lock import BATCH_EXTRACT_QUEUE, batch_enabled
 from src.core.plugins.celery_discovery import (
     default_plugin_dirs,
     discover_plugin_celery,
@@ -90,20 +91,22 @@ _PLUGIN_QUEUES, _PLUGIN_ROUTES, _PLUGIN_BEAT = discover_plugin_celery(
     default_plugin_dirs(_project_root)
 )
 
-CELERY_WORKER_QUEUE_NAMES = CORE_WORKER_QUEUE_NAMES + tuple(
+_EXTRACT_QUEUES = (BATCH_EXTRACT_QUEUE,) if batch_enabled() else ()
+CELERY_WORKER_QUEUE_NAMES = CORE_WORKER_QUEUE_NAMES + _EXTRACT_QUEUES + tuple(
     getattr(queue, "name")
     for queue in _PLUGIN_QUEUES
     if getattr(queue, "name", None)
 )
 
 TASK_QUEUES = tuple(
-    Queue(name, routing_key=name) for name in CORE_WORKER_QUEUE_NAMES
+    Queue(name, routing_key=name) for name in CORE_WORKER_QUEUE_NAMES + _EXTRACT_QUEUES
 ) + _PLUGIN_QUEUES
 
 TASK_ROUTES = {
     "src.workers.tasks.ingestion.ingest_url": {"queue": "ingest_data"},
     "src.workers.tasks.ingestion.mark_ingestion_chain_failed": {"queue": "ingest_data"},
     "src.workers.tasks.ingestion.ingest_data": {"queue": "ingest_data"},
+    "src.workers.tasks.ingestion.ingest_batch_extract": {"queue": BATCH_EXTRACT_QUEUE},
     "src.workers.tasks.ingestion.process_architect_relationships": {
         "queue": "process_architect_relationships"
     },
