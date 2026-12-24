@@ -311,6 +311,16 @@ def test_removing_an_ordinary_import_leaves_the_ledger_alone(brain):
     assert len(source_ledger.load_ledger(brain.id, "site-1")) == 6
 
 
+def test_purging_a_later_unchanged_sync_keeps_pages_from_the_first_import(brain):
+    first = brain.sync()
+    second = brain.sync()
+    source_ledger.forget_import(brain.id, second["task_id"])
+    ledger = source_ledger.load_ledger(brain.id, "site-1")
+    assert len(ledger) == 6
+    assert all(page.import_id == first["task_id"] for page in ledger.values())
+    assert not list(source_ledger.source_changes(brain.id).find({"import_id": second["task_id"]}))
+
+
 def test_removal_only_finalize_replay_cannot_close_a_restored_page(brain):
     brain.sync()
     brain.site.status("/p3", 404)

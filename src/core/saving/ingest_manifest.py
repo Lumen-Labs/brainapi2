@@ -145,7 +145,7 @@ def manifest_snapshot(brain_id, import_id, offset=0, limit=50, internal=False):
         status = "started" if staged_state in {"staging", "publishing", "discarding"} else staged_state
     from src.core.saving.url_sync import public_sync, resume_finalize, sync_status
 
-    if internal and manifest.get("sync"):
+    if manifest.get("sync"):
         resume_finalize(brain_id, manifest)
     if staged_state is None or staged_state in {"completed", "partial_failed"}:
         status = sync_status(manifest.get("sync"), status, len(rows))
