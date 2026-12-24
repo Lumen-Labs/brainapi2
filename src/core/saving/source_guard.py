@@ -9,9 +9,7 @@ from pydantic import BaseModel, Field
 from src.core.saving.source_ledger import LedgerPage, PageChange
 
 REMOVED_PAGE_RATIO = 0.2
-CHANGED_PAGE_RATIO = 0.5
 REMAINING_TEXT_RATIO = 0.5
-MIN_PAGES_FOR_CHANGE_RATIO = 5
 SAMPLE = 20
 
 
@@ -51,8 +49,6 @@ def evaluate(
     reasons = []
     if len(removed) > max(1, int(len(known) * REMOVED_PAGE_RATIO)):
         reasons.append("many_pages_removed")
-    if len(known) >= MIN_PAGES_FOR_CHANGE_RATIO and len(changed) > len(known) * CHANGED_PAGE_RATIO:
-        reasons.append("many_pages_changed")
     before = sum(page.chars for page in known.values())
     lost = sum(known[key].chars for key in removed if key in known)
     lost += sum(known[change.page_key].chars - change.next_page.chars for change in changed)

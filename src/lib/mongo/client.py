@@ -82,6 +82,16 @@ class MongoClient(DataClient):
             {"$set": patch},
         )
 
+    def reopen_text_chunks(self, ids: List[str], brain_id: str) -> None:
+        if not ids:
+            return
+        self.get_collection("text_chunks", database=brain_id).update_many(
+            {"id": {"$in": list(ids)}},
+            {"$unset": {
+                "metadata.superseded_at": "", "metadata.valid_to": "", "metadata.superseded_by": "",
+            }},
+        )
+
     def fill_text_chunk_validity(
         self, chunk_id: str, brain_id: str, patch: dict[str, Any]
     ) -> None:

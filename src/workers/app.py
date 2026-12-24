@@ -104,6 +104,7 @@ TASK_ROUTES = {
         "queue": "finalize_ingestion"
     },
     "src.workers.tasks.ingestion.finalize_url_sync": {"queue": "finalize_ingestion"},
+    "src.workers.tasks.ingestion.undo_url_sync": {"queue": "finalize_ingestion"},
     "src.workers.tasks.ingestion.ingest_file": {"queue": "ingest_file"},
     "src.workers.tasks.conflicts.scan_conflicts": {"queue": CONFLICT_SCAN_QUEUE},
     "src.workers.tasks.conflicts.backfill_conflict_keys": {

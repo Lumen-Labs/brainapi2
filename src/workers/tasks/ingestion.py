@@ -3272,6 +3272,17 @@ def finalize_url_sync(self, args: dict):
         raise self.retry(exc=exc, countdown=30 * (2 ** self.request.retries))
 
 
+@ingestion_app.task(bind=True, acks_late=True, reject_on_worker_lost=True, max_retries=4)
+@guard_worker(lambda args: args.get("brain_id", "default"))
+def undo_url_sync(self, args: dict):
+    from src.core.saving.sync_undo import undo_sync
+
+    try:
+        return undo_sync(args["brain_id"], args["import_id"])
+    except Exception as exc:
+        raise self.retry(exc=exc, countdown=30 * (2 ** self.request.retries))
+
+
 def _page_source_id(source_id: Optional[str], index: int, total: int) -> Optional[str]:
     supplied = str(source_id or "").strip() or None
     if not supplied:

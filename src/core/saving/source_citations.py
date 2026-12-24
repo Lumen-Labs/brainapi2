@@ -118,6 +118,48 @@ def close_orphaned_citing_facts(
     return closed
 
 
+def reopen_citing_facts(
+    graph: Any,
+    brain_id: str,
+    chunk_ids: Iterable[str],
+    *,
+    reasons: Iterable[str],
+    superseded_by: Iterable[str] = (),
+) -> int:
+    ids = [str(item) for item in chunk_ids if item]
+    if not ids:
+        return 0
+    known, replacements = set(reasons), {str(item) for item in superseded_by if item}
+    nodes, triples = graph.nodes_and_edges_citing(brain_id, ids, [])
+    entities = [(triple[1], "relationship") for triple in triples or []]
+    entities.extend((node, "node") for node in nodes or [])
+    reopened = 0
+    for entity, kind in entities:
+        props = props_map(entity)
+        fact_id = entity_id(entity)
+        if not fact_id or _is_open(props):
+            continue
+        if props.get("retired_reason") not in known and props.get("superseded_by") not in replacements:
+            continue
+        graph.update_properties(
+            fact_id, kind, brain_id=brain_id, new_properties={"deprecated": False},
+            properties_to_remove=["invalid_at", "valid_to", "superseded_at", "superseded_by", "retired_reason"],
+        )
+        reopened += 1
+    return reopened
+
+
+def closed_citing_facts(graph: Any, brain_id: str, chunk_ids: Iterable[str]) -> set[str]:
+    ids = [str(item) for item in chunk_ids if item]
+    if not ids:
+        return set()
+    nodes, triples = graph.nodes_and_edges_citing(brain_id, ids, [])
+    return {
+        entity_id(entity) for entity in [*(triple[1] for triple in triples or []), *(nodes or [])]
+        if not _is_open(props_map(entity))
+    } - {""}
+
+
 def _is_open(props: Mapping[str, Any]) -> bool:
     return not (props.get("invalid_at") or props.get("valid_to"))
 

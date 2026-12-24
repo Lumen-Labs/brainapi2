@@ -176,6 +176,13 @@ async def control_import(task_id: str, request: Request, brain_id: str = Depends
         dispatch_sections(brain_id, task_id, ids, body.get("routing"))
     elif action == "retry":
         retry_sections(brain_id, task_id, ids)
+    elif action == "undo":
+        from src.core.saving.sync_undo import UndoUnavailable, request_undo
+
+        try:
+            request_undo(brain_id, task_id)
+        except UndoUnavailable as exc:
+            raise HTTPException(409, str(exc)) from exc
     elif action != "snapshot":
         raise HTTPException(422, "Unknown control action")
     result = manifest_snapshot(brain_id, task_id, max(0, int(body.get("offset", 0))), 100, internal=True)
