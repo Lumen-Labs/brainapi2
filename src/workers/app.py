@@ -28,7 +28,6 @@ warnings.filterwarnings(
 )
 
 from src.workers.kombu_redis_patch import apply_kombu_redis_unblocked_patch
-from src.workers.redis_url import redis_connection_url
 
 apply_kombu_redis_unblocked_patch()
 
@@ -49,6 +48,7 @@ from src.core.plugins.celery_discovery import (
 )
 from src.lib.tracing import start_runtime_monitoring
 from src.lib.tracing.workers import install_celery_tracing
+from src.workers.broker import BROKER_TRANSPORT_OPTIONS, BROKER_URL, RESULT_BACKEND
 from src.workers.queues import (
     CONFLICT_SCAN_QUEUE,
     CORE_WORKER_QUEUE_NAMES,
@@ -59,26 +59,10 @@ from src.workers.queues import (
 
 os.environ.setdefault("GRPC_ENABLE_FORK_SUPPORT", "1")
 
-REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
-REDIS_PORT = os.getenv("REDIS_PORT", "6379")
-REDIS_URL = redis_connection_url(
-    REDIS_HOST,
-    REDIS_PORT,
-    os.getenv("REDIS_PASSWORD"),
-)
-
 ingestion_app = Celery(
     "ingestion_app",
-    broker=(
-        "amqp://kalo:kalo@localhost:5672/"
-        if os.getenv("CELERY_BACKEND") == "rabbitmq"
-        else REDIS_URL
-    ),
-    backend=(
-        "rpc://"
-        if os.getenv("CELERY_BACKEND") == "rabbitmq"
-        else REDIS_URL
-    ),
+    broker=BROKER_URL,
+    backend=RESULT_BACKEND,
     include=[
         "src.workers.tasks.ingestion",
         "src.workers.tasks.explore",
@@ -150,11 +134,7 @@ ingestion_app.conf.update(
     task_track_started=True,
     task_time_limit=86400,
     task_soft_time_limit=86400,
-    broker_transport_options={
-        "visibility_timeout": 86400,
-        "fanout_prefix": True,
-        "fanout_patterns": True,
-    },
+    broker_transport_options=BROKER_TRANSPORT_OPTIONS,
     worker_redirect_stdouts=True,
     worker_redirect_stdouts_level="DEBUG",
 )
