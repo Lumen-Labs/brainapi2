@@ -31,8 +31,11 @@ from src.services.api.constants.responses import (
 tasks_router = APIRouter(prefix="/tasks", tags=["tasks"])
 
 
+# Redis and the durable task store are synchronous. FastAPI dispatches
+# regular functions to its worker pool, keeping the event loop available
+# to serve retrievals and health checks while a large import is polled.
 @tasks_router.get("/", response_model=TaskListResponse)
-async def get_tasks(brain_id: str = Depends(get_brain_id)):
+def get_tasks(brain_id: str = Depends(get_brain_id)):
     try:
         task_keys = cache_adapter.get_task_keys(brain_id)
         results = []
@@ -61,7 +64,7 @@ async def get_tasks(brain_id: str = Depends(get_brain_id)):
 
 
 @tasks_router.get("/{task_id}", response_model=TaskStateResponse)
-async def get_task(task_id: str, brain_id: str = Depends(get_brain_id)):
+def get_task(task_id: str, brain_id: str = Depends(get_brain_id)):
     """
     Get the result of a task by its ID.
     """
