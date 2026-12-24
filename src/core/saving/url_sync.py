@@ -41,6 +41,8 @@ ADOPTED = "source re-read by website sync"
 MAX_FINALIZE_ATTEMPTS = 5
 FINALIZE_RETRY_SECONDS = 120
 CHUNK_PAGE = 100
+DESCRIBED_PAGES = 20
+DESCRIBED_SECTIONS = 3
 CHUNK_CAP = 500
 log = logging.getLogger(__name__)
 
@@ -51,8 +53,9 @@ def _rotated(keys: Iterable[str], seed: str) -> list[str]:
 
 def _crawl(crawler: Any, args: dict, import_id: str, live: dict[str, LedgerPage], on_progress=None):
     known = [
-        KnownPage(url=page.url, content_hash=page.page_hash)
-        for page in live.values() if page.page_hash
+        KnownPage(url=page.url, content_hash=digest)
+        for page in live.values()
+        if (digest := (page.undone and page.undone.page_hash) or page.page_hash)
     ]
     scope = {
         "allowed_domains": args.get("allowed_domains") or [],
@@ -126,10 +129,13 @@ def plan_sync(brain_id: str, import_id: str, args: dict, crawler: Any, *, staged
         ({key for key in classified["gone_keys"]} & set(live))
         | source_ledger.moved_pages(pages, ledger)
     ) - live_keys
+    removed = {key for key in removed if not (ledger[key].undone and ledger[key].undone.missing)}
     changes, unusable = {}, set()
     for page in readable:
         key = page_key_for(page)
         change = source_ledger.diff_page(source_id, page, ledger.get(key))
+        if source_ledger.was_undone(page, change, ledger.get(key)):
+            continue
         if change is None and not source_ledger.same_page(page, ledger.get(key)):
             unusable.add(key)
         if change:
@@ -152,7 +158,7 @@ def plan_sync(brain_id: str, import_id: str, args: dict, crawler: Any, *, staged
     }
     if hold:
         changes, removed = {}, set()
-    _store_changes(brain_id, import_id, changes.values(), removed)
+    _store_changes(brain_id, import_id, changes.values(), removed, ledger)
     shared = {"sync_source_id": source_id, "crawl_root": crawl_root_key(args["url"])}
     reason = HELD_REASON if hold else UNCHANGED_REASON
     rows = [_with_sections(page, changes.get(page_key_for(page)), shared, reason) for page in readable]
@@ -162,26 +168,49 @@ def plan_sync(brain_id: str, import_id: str, args: dict, crawler: Any, *, staged
         "first_run": not live, "limited": bool(classified.get("truncated")),
         "counts": counts, "hold": hold.model_dump() if hold else None,
         "outcome": "held" if hold else None,
+        "changes": _describe(changes.values(), removed, ledger),
+        "undoable": bool(live and (removed or any(change.is_change for change in changes.values()))),
     }
     create_manifest(brain_id, import_id, rows, {**args, "staged": staged, "sync_plan": sync})
     return sync
 
 
-def _store_changes(brain_id: str, import_id: str, changes: Iterable[PageChange], removed: Iterable[str]) -> None:
+def _describe(changes: Iterable[PageChange], removed: Iterable[str], ledger: dict[str, LedgerPage]) -> list[dict]:
+    pages = [
+        {"kind": "added" if change.is_new else "changed", "url": change.next_page.url, "title": change.next_page.title,
+         "sections": [section.title for section in [*change.pending, *change.removed]][:DESCRIBED_SECTIONS]}
+        for change in changes if change.is_change
+    ]
+    pages.extend(
+        {"kind": "removed", "url": ledger[key].url, "title": ledger[key].title, "sections": []}
+        for key in removed
+    )
+    return sorted(pages, key=lambda page: (page["kind"] != "removed", page["url"]))[:DESCRIBED_PAGES]
+
+
+def _store_changes(
+    brain_id: str, import_id: str, changes: Iterable[PageChange], removed: Iterable[str], ledger: dict[str, LedgerPage],
+) -> None:
     store = source_ledger.source_changes(brain_id)
+
+    def previous(key: str) -> dict | None:
+        return ledger[key].model_dump(mode="json") if key in ledger else None
+
     for change in changes:
         document = change.model_dump(mode="json")
         for section in document["pending"]:
             section["text"] = ""
         store.update_one(
             {"_id": f"{import_id}:{change.next_page.document_id}"},
-            {"$setOnInsert": {"import_id": import_id, "kind": "page", "change": document}},
+            {"$setOnInsert": {"import_id": import_id, "kind": "page", "change": document,
+                              "previous": previous(change.page_key)}},
             upsert=True,
         )
     for key in removed:
         store.update_one(
             {"_id": f"{import_id}:gone:{hashlib.sha256(key.encode()).hexdigest()[:40]}"},
-            {"$setOnInsert": {"import_id": import_id, "kind": "removed", "page_key": key}},
+            {"$setOnInsert": {"import_id": import_id, "kind": "removed", "page_key": key,
+                              "previous": previous(key)}},
             upsert=True,
         )
 
@@ -232,13 +261,19 @@ def _landed(data: Any, graph: Any, brain_id: str, key: str, text_hash: str) -> b
     return True
 
 
-def _adopt(data: Any, graph: Any, brain_id: str, page: LedgerPage) -> int:
+def _adopt(data: Any, graph: Any, brain_id: str, import_id: str, page: LedgerPage) -> int:
     closed = 0
+    row = {"_id": f"{import_id}:{page.document_id}"}
+    store = source_ledger.source_changes(brain_id)
     for url in {page.url, page.requested_url, page.page_key} - {""}:
         previous = [
             chunk for chunk in _chunks(data, brain_id, {"source_url": url})
             if not (chunk.metadata or {}).get("sync_source_id")
         ]
+        ids = {str(chunk.id) for chunk in previous if _is_current(chunk)}
+        if ids:
+            noted = (store.find_one(row) or {}).get("adopted") or []
+            store.update_one(row, {"$set": {"adopted": sorted(ids | set(noted))}})
         closed += _close(data, graph, brain_id, previous, ADOPTED)
     return closed
 
@@ -261,7 +296,7 @@ def _settle_change(data: Any, graph: Any, brain_id: str, import_id: str, change:
         for section in change.removed:
             _close(data, graph, brain_id, _chunks(data, brain_id, {"source_key": section.key}), REMOVED)
         if change.is_new:
-            adopted = _adopt(data, graph, brain_id, change.next_page)
+            adopted = _adopt(data, graph, brain_id, import_id, change.next_page)
     source_ledger.save_page(brain_id, source_ledger.settle_page(change, current, landed), current)
     return len(landed), len(change.pending) - len(landed), adopted
 
@@ -377,6 +412,9 @@ def request_finalize(brain_id: str, import_id: str) -> None:
 
 
 def resume_finalize(brain_id: str, manifest: dict) -> None:
+    from src.core.saving.sync_undo import resume_undo
+
+    resume_undo(brain_id, manifest)
     if manifest["sync"]["state"] != "planned":
         return
     if time.time() - float(manifest.get("finalize_requested_at") or 0) < FINALIZE_RETRY_SECONDS:
@@ -390,9 +428,17 @@ def resume_finalize(brain_id: str, manifest: dict) -> None:
 def public_sync(sync: dict | None) -> dict | None:
     if not sync:
         return None
-    return {key: sync.get(key) for key in (
+    public = {key: sync.get(key) for key in (
         "version", "source_id", "state", "first_run", "limited", "counts", "hold", "outcome", "result",
     )}
+    undo = sync.get("undo") or {}
+    return {
+        **public,
+        "changes": sync.get("changes") or [],
+        "undoable": bool(sync.get("undoable") and sync.get("outcome") in {"updated", "partial"}
+                         and undo.get("state") != "done"),
+        "undo": {key: undo.get(key) for key in ("state", "result")} if undo else None,
+    }
 
 
 def sync_status(sync: dict | None, status: str, rows: int) -> str:

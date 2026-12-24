@@ -541,6 +541,25 @@ class PostgreSQLDataClient(DataClient):
                 )
             conn.commit()
 
+    def reopen_text_chunks(self, ids: List[str], brain_id: str) -> None:
+        if not ids:
+            return
+        closing = ["superseded_at", "valid_to", "superseded_by"]
+        with self._brain_connection(brain_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE data_text_chunks
+                    SET metadata = COALESCE(metadata, '{}'::jsonb) - %s::text[],
+                        document = CASE WHEN jsonb_typeof(document->'metadata') = 'object'
+                            THEN jsonb_set(document, '{metadata}', (document->'metadata') - %s::text[])
+                            ELSE document END
+                    WHERE id = ANY(%s)
+                    """,
+                    (closing, closing, list(ids)),
+                )
+            conn.commit()
+
     def fill_text_chunk_validity(
         self, chunk_id: str, brain_id: str, patch: dict[str, Any]
     ) -> None:

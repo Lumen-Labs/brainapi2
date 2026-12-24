@@ -23,6 +23,13 @@ class LedgerSection(BaseModel):
     chars: int = 0
 
 
+class UndoneUpdate(BaseModel):
+    imports: list[str] = Field(default_factory=list)
+    page_hash: str | None = None
+    text_hash: str | None = None
+    missing: bool = False
+
+
 class LedgerPage(BaseModel):
     source_id: str
     page_key: str
@@ -35,6 +42,7 @@ class LedgerPage(BaseModel):
     import_id: str = ""
     areas: dict[str, tuple[str, bool]] = Field(default_factory=dict)
     sections: list[LedgerSection] = Field(default_factory=list)
+    undone: UndoneUpdate | None = None
 
     @property
     def document_id(self) -> str:
@@ -160,6 +168,19 @@ def same_page(page: CrawledPage, previous: LedgerPage | None) -> bool:
     return bool(previous and previous.live and previous.page_hash and (
         page.unchanged or page.content_hash == previous.page_hash
     ))
+
+
+def text_hash(page: LedgerPage) -> str:
+    return hashlib.sha256("\0".join(sorted(section.hash for section in page.sections)).encode()).hexdigest()
+
+
+def was_undone(page: CrawledPage, change: PageChange | None, previous: LedgerPage | None) -> bool:
+    undone = previous.undone if previous else None
+    if undone is None or not undone.text_hash:
+        return False
+    if undone.page_hash and (page.unchanged or page.content_hash == undone.page_hash):
+        return True
+    return bool(change and text_hash(change.next_page) == undone.text_hash)
 
 
 def diff_page(source_id: str, page: CrawledPage, previous: LedgerPage | None) -> PageChange | None:

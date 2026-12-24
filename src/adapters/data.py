@@ -70,6 +70,9 @@ class DataAdapter:
             valid_to=valid_to,
         )
 
+    def reopen_text_chunks(self, ids: List[str], brain_id: str = "default") -> None:
+        self.data.reopen_text_chunks(ids=list(ids), brain_id=brain_id)
+
     def fill_text_chunk_validity(
         self, chunk_id: str, brain_id: str = "default", patch: dict | None = None
     ) -> None:

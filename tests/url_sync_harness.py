@@ -12,7 +12,7 @@ from src.adapters.graph import GraphAdapter
 from src.adapters.interfaces.crawler import CrawledArea, CrawledPage
 from src.constants.embeddings import Vector
 from src.constants.kg import Node, Predicate
-from src.core.saving import ingest_manifest, source_revision_lock, url_sync
+from src.core.saving import ingest_manifest, source_revision_lock, sync_undo, url_sync
 from test_as_of_validity_e2e import _configure_postgres, _drop_brain, _restore_postgres
 
 ROOT = "https://docs.test"
@@ -140,6 +140,15 @@ class Brain:
             ingestion.finalize_url_sync, "apply_async",
             lambda args: url_sync.finalize_sync(args[0]["brain_id"], args[0]["import_id"], self.data, self.graph),
         )
+
+        monkeypatch.setattr(
+            ingestion.undo_url_sync, "apply_async",
+            lambda args: sync_undo.undo_sync(args[0]["brain_id"], args[0]["import_id"], self.data, self.graph),
+        )
+
+    def undo(self, run):
+        sync_undo.request_undo(self.id, run["task_id"])
+        return self.snapshot(run["task_id"])["sync"]["undo"]
 
     def add_fact(self, *chunks):
         name = "fact-" + "-".join(str(chunk.id)[:12] for chunk in chunks)

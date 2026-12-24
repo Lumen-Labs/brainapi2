@@ -139,7 +139,18 @@ def test_failed_section_does_not_advance_and_is_retried(brain):
     assert not any("Page 2 costs 2 euros" in text for text in brain.texts())
 
 
-def test_large_change_is_held_until_the_exact_change_is_approved(brain):
+def test_many_changed_pages_go_live_without_approval(brain):
+    brain.sync()
+    for index in range(1, 7):
+        brain.site.put(f"/p{index}", {"intro": f"Page {index} intro", "price": f"Page {index} costs {index}00 euros"})
+    result = brain.sync()
+    assert result["sync"]["outcome"] == "updated"
+    assert result["sync"]["undoable"]
+    assert len(result["sync"]["changes"]) == 6
+    assert sum("00 euros" in text for text in brain.texts()) == 6
+
+
+def test_large_loss_is_held_until_the_exact_change_is_approved(brain):
     brain.sync()
     before = brain.texts()
     for index in range(1, 6):
