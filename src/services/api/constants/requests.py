@@ -879,7 +879,10 @@ class SearchRequestBody(BaseModel):
         default=None,
         description="none or plugin:<name>. Unknown plugin names return 400.",
     )
-    mode: Literal["default", "catalog"] = "default"
+    mode: Literal["default", "catalog", "evidence"] = Field(
+        "default",
+        description="Evidence ranks current PostgreSQL passages only (up to 20 results, 4000 query characters).",
+    )
     profile_stages: bool = False
     extras: Optional[Dict[str, str]] = None
     target: Optional[str] = None
@@ -908,6 +911,40 @@ class SearchRequestBody(BaseModel):
             for key, item in value.items()
             if item is not None
         } or None
+
+    @model_validator(mode="before")
+    @classmethod
+    def check_evidence_keys(cls, value):
+        # A misspelled filter must not silently broaden an evidence request.
+        if isinstance(value, dict) and value.get("mode") == "evidence":
+            if value.keys() - cls.model_fields.keys():
+                raise ValueError("Unknown evidence search option.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_evidence(self):
+        if self.mode != "evidence":
+            return self
+        if not self.query.strip() or len(self.query) > 4000:
+            raise ValueError("Evidence queries require 1 to 4000 characters.")
+        if self.k > 20:
+            raise ValueError("Evidence search allows at most 20 results.")
+        if (
+            self.channels != ["passages"]
+            or self.as_of is not None
+            or self.include_validity_unknown
+            or self.include_rejected
+            or self.node_labels is not None
+            or self.community_labels is not None
+            or self.expand != "none"
+            or self.fusion is not None
+            or self.fusion_alpha is not None
+            or self.rerank not in (None, "none")
+            or self.extras is not None
+            or self.target is not None
+        ):
+            raise ValueError("Evidence search supports only current passages without filters.")
+        return self
 
 
 class SearchHitScores(BaseModel):

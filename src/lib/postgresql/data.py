@@ -142,6 +142,39 @@ CREATE INDEX IF NOT EXISTS idx_data_text_chunks_search_tsv
 """
 
 
+# Restrict and rank on the stored GIN-indexed vector. Only the best current
+# chunks are detoasted. Keep full long chapters for match-centered excerpts,
+# bounding both individual text length and total bytes crossing the connection.
+_EVIDENCE_SQL = """
+WITH q AS (
+    SELECT websearch_to_tsquery('english', %s) AS terms
+), candidates AS MATERIALIZED (
+    SELECT c.id, ts_rank(c.search_tsv, q.terms) AS relevance
+    FROM data_text_chunks c CROSS JOIN q
+    WHERE c.search_tsv @@ q.terms
+      AND NULLIF(c.metadata->>'superseded_at', '') IS NULL
+      AND NULLIF(c.metadata->>'valid_to', '') IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM data_text_chunks newer
+          WHERE btrim(newer.metadata->>'source_key') = NULLIF(btrim(c.metadata->>'source_key'), '')
+            AND NULLIF(newer.metadata->>'superseded_at', '') IS NULL
+            AND newer.inserted_at > c.inserted_at
+      )
+    ORDER BY relevance DESC, c.id
+    LIMIT 96
+), excerpts AS MATERIALIZED (
+    SELECT c.id, c.relevance, left(d.text, 300000) AS body
+    FROM candidates c JOIN data_text_chunks d ON d.id = c.id
+), sized AS (
+    SELECT id, relevance, body,
+           sum(octet_length(body)) OVER (ORDER BY relevance DESC, id) AS bytes_used
+    FROM excerpts
+)
+SELECT id, body FROM sized WHERE bytes_used <= 4194304
+ORDER BY relevance DESC, id
+"""
+
+
 def _search_alt_ddl(regconfig: str) -> str:
     if regconfig not in SEARCH_FTS_REGCONFIGS:
         raise ValueError(f"Unsupported FTS regconfig {regconfig!r}")
@@ -647,6 +680,19 @@ class PostgreSQLDataClient(DataClient):
                         for row in cur.fetchall()
                     ]
         return SearchResult(text_chunks=text_chunks, observations=observations)
+
+    def search_evidence(
+        self, terms: list[str], brain_id: str
+    ) -> list[tuple[str, str]]:
+        """Select current passage text from one brain without loading documents."""
+        if not terms:
+            return []
+        with self._brain_connection(brain_id) as conn:
+            with conn.cursor() as cur:
+                # The pool rolls back the transaction on return, including SET LOCAL.
+                cur.execute("SET LOCAL statement_timeout = '1800ms'")
+                cur.execute(_EVIDENCE_SQL, (" OR ".join(terms),))
+                return cur.fetchall()
 
     def search_bm25(
         self,
