@@ -17,7 +17,7 @@ import threading
 import time
 from typing import Any, Dict, List, Literal, Optional, Tuple, TypedDict
 from neo4j import GraphDatabase, Query, READ_ACCESS, WRITE_ACCESS
-from neo4j.exceptions import ClientError
+from neo4j.exceptions import ClientError, TransientError
 from src.adapters.interfaces.embeddings import VectorStoreClient
 from src.adapters.interfaces.graph import GraphClient, PredicateWithFlowKey
 from src.config import config
@@ -54,6 +54,7 @@ from src.lib.cypher_safety import (
 )
 
 from src.core.saving.normalize import normalize_predicate, normalize_value
+from src.lib.neo4j import batch
 from src.utils.logging import log
 from src.utils.serialization.data import always_dict
 
@@ -965,20 +966,32 @@ class Neo4jClient(GraphClient):
         max_retries: int = 3,
         retry_delay: float = 0.1,
         parameters: Optional[dict] = None,
+        *,
+        retry_transient: bool = False,
+        result_transformer=None,
     ):
         """
-        Execute a query with retry logic for DatabaseNotFound errors.
+        Retry missing databases, plus bounded transient retries for batch writes.
         Verifies database accessibility instead of using sleep.
         """
         last_exception = None
         params = parameters or {}
+        options = {"result_transformer_": result_transformer} if result_transformer else {}
         for attempt in range(max_retries):
             try:
                 return self.driver.execute_query(
-                    query, parameters_=params, database_=database
+                    query, parameters_=params, database_=database, **options
                 )
-            except ClientError as e:
+            except (ClientError, TransientError) as e:
                 error_code = getattr(e, "code", None)
+                if retry_transient and (
+                    isinstance(e, TransientError)
+                    or error_code == "Neo.TransientError.Transaction.DeadlockDetected"
+                ):
+                    if attempt + 1 == max_retries:
+                        raise
+                    time.sleep(min(1.0, retry_delay * 2**attempt))
+                    continue
                 if error_code == "Neo.ClientError.Database.DatabaseNotFound":
                     last_exception = e
                     if attempt < max_retries - 1:
@@ -1274,6 +1287,187 @@ class Neo4jClient(GraphClient):
 
     def _node_from_stored(self, payload: Any) -> Node:
         return self._node_from_stored_fields(payload)
+
+    def find_nodes_by_ckey(self, ckeys: list[str], brain_id: str) -> list[Node]:
+        """Resolve only exact keys. Expose a label to the planner for range seeks."""
+        if not ckeys:
+            return []
+        self.ensure_database(brain_id)
+        labels = self._node_labels(brain_id)
+        match = "MATCH (n) WHERE n.ckey IN $keys"
+        # Avoid unbounded UNION plans or skipping unrelated legacy label formats.
+        if labels and len(labels) <= 32:
+            try:
+                branches = [
+                    "MATCH (n:"
+                    + quote_identifier(label, kind="label")
+                    + ") WHERE n.ckey IN $keys RETURN n"
+                    for label in sorted(set(labels))
+                ]
+            except InvalidCypherIdentifier:
+                pass
+            else:
+                match = "CALL { " + " UNION ".join(branches) + " }"
+        return self._batch_candidates(match, ckeys, brain_id)
+
+    def find_nodes_by_alias(self, aliases_norm: list[str], brain_id: str) -> list[Node]:
+        if not aliases_norm:
+            return []
+        self.ensure_database(brain_id)
+        return self._batch_candidates(
+            "MATCH (n) WHERE any(a IN n.aliases_norm WHERE a IN $keys)",
+            aliases_norm,
+            brain_id,
+        )
+
+    def _batch_candidates(
+        self, match: str, keys: list[str], brain_id: str
+    ) -> list[Node]:
+        nodes = {}
+        for part in batch.chunks(sorted(set(keys))):
+            result = self._run_query(
+                match + " RETURN n.uuid AS uuid, labels(n) AS labels, "
+                "n.description AS description, properties(n) AS properties, "
+                "n.happened_at AS happened_at, n.last_updated AS last_updated, "
+                "elementId(n) AS element LIMIT $max_rows",
+                brain_id,
+                {"keys": part, "max_rows": batch.MAX_ROWS + 1},
+                ensure=False,
+            )
+            if len(result.records) > batch.MAX_ROWS:
+                raise ValueError(
+                    "Ambiguous batch lookup: too many canonical candidates"
+                )
+            for record in result.records:
+                node = self._node_from_stored_fields(record)
+                element = record["element"]
+                if not node.uuid or (
+                    node.uuid in nodes and nodes[node.uuid][0] != element
+                ):
+                    raise ValueError("Ambiguous canonical node UUID")
+                nodes[node.uuid] = element, node
+        return [nodes[key][1] for key in sorted(nodes)]
+
+    def _write_batch_rows(self, query: str, brain_id: str, rows: list[dict]) -> None:
+        expected = [row["uuid"] for row in rows]
+
+        def check_rows(result):
+            # Runs inside execute_query's managed transaction. A missing endpoint
+            # or ambiguous pre-existing UUID rolls back the entire statement.
+            if sorted(record["uuid"] for record in result) != expected:
+                raise ValueError(
+                    "Batch write found missing or ambiguous graph identities"
+                )
+
+        self._execute_query_with_retry(
+            query,
+            brain_id,
+            parameters={"rows": rows},
+            retry_transient=True,
+            result_transformer=check_rows,
+        )
+
+    def add_nodes_batch(
+        self,
+        nodes: list[Node],
+        brain_id: str,
+        identification_params: dict | None = None,
+        metadata: dict | None = None,
+    ) -> list[Node]:
+        """Replay one resolved unit. The caller holds its brain identity lease."""
+        from src.core.saving.identity import merge_source_chunk_ids
+        from src.core.verification.facts import is_reserved_verification_key
+
+        rows = []
+        for node in nodes:
+            labels = tuple(sorted(set(self._clean_labels(node.labels))))
+            props = {}
+            for key, value in {
+                **node.properties,
+                **(identification_params or {}),
+            }.items():
+                key = self._clean_property_key(key)
+                if (
+                    key != "uuid"
+                    and not is_reserved_verification_key(key)
+                    and value is not None
+                ):
+                    props[key] = self._bind_property_value(value)
+            props.update(original_type_properties(node.labels))
+            props.update(name=node.name, name_key=normalize_value(node.name))
+            combined = {**(metadata or {}), **(node.metadata or {})}
+            if combined:
+                props["metadata"] = self._bind_property_value(combined)
+            for attr in ("happened_at", "last_updated", "observations", "polarity"):
+                value = getattr(node, attr)
+                if value is not None:
+                    props[attr] = self._bind_property_value(value)
+            props.pop("description", None)
+            row = {
+                "uuid": node.uuid,
+                "description": node.description,
+                "props": props,
+                "source_chunk_ids": batch.split_provenance(props),
+            }
+            for key in ("aliases", "aliases_norm", "ingest_task_ids"):
+                row[key] = merge_source_chunk_ids(props.pop(key, None))
+            rows.append((labels, row))
+
+        if rows:
+            self.ensure_database(brain_id)
+            for labels, part in batch.grouped_rows(rows):
+                self._write_batch_rows(batch.node_query(labels), brain_id, part)
+                for label in labels:
+                    self._note_written_node_label(brain_id, label)
+            self._ensure_conflict_key_indexes(brain_id, pending_only=True)
+        return nodes
+
+    def add_relationships_batch(
+        self,
+        relationships: list[tuple[Node, Predicate, Node]],
+        brain_id: str,
+    ) -> str:
+        """Replay one unit's edges with atomic, replay-safe provenance union."""
+        rows = []
+        for subject, predicate, target in relationships:
+            if not subject.uuid or not target.uuid:
+                raise ValueError("Batch relationship endpoints require UUIDs")
+            rel_type = clean_label(predicate.name)
+            props = self._relationship_property_primitives(predicate.properties)
+            for key in ("uuid", "weight", "corroboration"):
+                props.pop(key, None)
+            props.update(
+                description=predicate.description,
+                pred_key=normalize_predicate(predicate.name),
+            )
+            for attr in ("flow_key", "last_updated", "amount"):
+                value = getattr(predicate, attr)
+                if value is not None:
+                    props[attr] = self._neo4j_property_value(value)
+            rows.append(
+                (
+                    (rel_type,),
+                    {
+                        "uuid": predicate.uuid,
+                        "subject_uuid": subject.uuid,
+                        "object_uuid": target.uuid,
+                        "props": props,
+                        "source_chunk_ids": batch.split_provenance(props),
+                    },
+                )
+            )
+
+        if rows:
+            self.ensure_database(brain_id)
+            for (rel_type,), part in batch.grouped_rows(rows):
+                self._write_batch_rows(
+                    batch.relationship_query(rel_type), brain_id, part
+                )
+                self._note_written_relationship_type(brain_id, rel_type)
+                self._note_written_conflict_rel_type(brain_id, rel_type)
+            self._ensure_validity_indexes(brain_id, pending_only=True)
+            self._ensure_conflict_key_indexes(brain_id, pending_only=True)
+        return "ok"
 
     def add_nodes(
         self,

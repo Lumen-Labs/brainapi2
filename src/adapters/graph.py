@@ -9,6 +9,7 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 """
 
 import re
+from contextlib import nullcontext
 from abc import ABC, abstractmethod
 from typing import Dict, List, Literal, Optional, Tuple
 from src.adapters.interfaces.graph import GraphClient, PredicateWithFlowKey
@@ -1123,6 +1124,15 @@ class GraphAdapter:
             for triple in triples
             if not fact_tuple_is_rejected(*triple[:5])
         ]
+
+    def read_scope(self, brain_id: str):
+        """Reuse backend read state where the graph implementation supports it."""
+        scope = getattr(self.graph, "read_scope", None)
+        return scope(brain_id) if callable(scope) else nullcontext()
+
+    def get_fact_records(self, fact_ids: list[str], brain_id: str) -> dict | None:
+        getter = getattr(self.graph, "get_fact_records", None)
+        return getter(fact_ids, brain_id) if callable(getter) else None
 
     def get_fact_record(self, fact_id: str, brain_id: str = "default") -> dict | None:
         return self.graph.get_fact_record(fact_id, brain_id)

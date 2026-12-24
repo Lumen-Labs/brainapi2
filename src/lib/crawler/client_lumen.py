@@ -7,7 +7,12 @@ from urllib.parse import urljoin
 import httpx
 
 from src.adapters.interfaces.crawler import CrawledPage, CrawlerClient, CrawlRequest
-from src.lib.crawler.cleaned import cleaned_title, format_cleaned_page, cleaned_sections
+from src.lib.crawler.cleaned import (
+    cleaned_areas,
+    cleaned_sections,
+    cleaned_title,
+    format_cleaned_page,
+)
 from src.lib.crawler.errors import (
     CrawlerConfigError,
     CrawlerFailedError,
@@ -75,6 +80,8 @@ class LumenCrawlerClient(CrawlerClient):
         }
         if request.allowed_path_prefixes:
             body["allowed_path_prefixes"] = request.allowed_path_prefixes
+        if request.known_pages:
+            body["known_pages"] = [page.model_dump() for page in request.known_pages]
         response = client.post(
             self._url("/v1/crawls"),
             headers=self._headers(request.idempotency_key),
@@ -156,9 +163,17 @@ class LumenCrawlerClient(CrawlerClient):
             if not fallback_url:
                 return None
             return CrawledPage(url=str(fallback_url), text="", title=item.get("title"),
-                status_code=item.get("status_code"), skip_reason=reason)
+                status_code=item.get("status_code"), skip_reason=reason,
+                requested_url=item.get("url"))
         if not item.get("ok"):
             return skipped("The crawler could not read this page")
+        if item.get("unchanged") is True and fallback_url:
+            return CrawledPage(
+                url=str(fallback_url), canonical_url=item.get("canonical_url"),
+                requested_url=item.get("url"), title=item.get("title"), text="",
+                content_hash=item.get("content_hash"), status_code=item.get("status_code"),
+                unchanged=True,
+            )
         cleaned = item.get("cleaned")
         if not isinstance(cleaned, dict):
             return skipped("Cleaned content is unavailable")
@@ -178,6 +193,7 @@ class LumenCrawlerClient(CrawlerClient):
             page_type=cleaned.get("page_type"), text=text,
             content_hash=item.get("content_hash"), status_code=item.get("status_code"),
             sections=sections, skip_reason=None if sections else "No readable content",
+            requested_url=item.get("url"), areas=cleaned_areas(cleaned),
         )
 
     def _raise_for_status(self, response: httpx.Response) -> None:

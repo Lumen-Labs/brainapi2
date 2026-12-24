@@ -961,6 +961,9 @@ def purge_task(
     if not digest:
         return summary
     confirm_digest(plan, digest)
+    from src.core.saving.source_ledger import forget_import
+
+    forget_import(brain_id, task_id)
     try:
         apply_actions(plan, BrainSink(brain_id))
     except PurgePartial as exc:

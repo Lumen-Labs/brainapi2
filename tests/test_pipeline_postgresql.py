@@ -107,3 +107,19 @@ def test_usage_export_ack_and_dispatch_lease(store):
     query = {'_id':'op','$or':[{'dispatch_until':{'$lt':100}}, {'dispatch_until':{'$exists':False}}]}
     assert roots.find_one_and_update(query, {'$set':{'dispatch_until':120}})['total'] == 3
     assert roots.find_one_and_update(query, {'$set':{'dispatch_until':120}}) is None
+
+
+def test_nested_state_predicate_uses_bound_json_path():
+    clause, args = predicate({"_id": "root", "sync.state": "planned"})
+    assert clause == "document @> %s::jsonb AND (document #> %s::text[]) = %s::jsonb"
+    assert args == ['{"_id": "root"}', ["sync", "state"], '"planned"']
+
+
+def test_nested_terminal_state_compare_and_swap(store):
+    roots = store("ingest_manifests")
+    roots.insert_one({"_id": "root", "sync": {"state": "planned", "attempts": 0}})
+    query = {"_id": "root", "sync.state": "planned"}
+    winner = {"state": "finalized", "outcome": "updated", "result": {"pages_removed": 1}}
+    assert roots.update_one(query, {"$set": {"sync": winner}}).matched_count == 1
+    assert roots.update_one(query, {"$set": {"sync": {"state": "failed"}}}).matched_count == 0
+    assert roots.find_one({"_id": "root"})["sync"] == winner

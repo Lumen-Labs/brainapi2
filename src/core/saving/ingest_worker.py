@@ -13,6 +13,12 @@ def execute_staged_unit(brain_id, root_id, unit_id, process, *, discovery=False,
     attempt = ingest_staging.claim_unit(brain_id, root_id, unit_id)
     if attempt is None:
         return False
+    from src.core.saving.batch_resolve_lock import extract_checkpoint
+
+    def valid_claim():
+        extract_checkpoint()
+        return ingest_staging.renew_claim(brain_id, root_id, unit_id, attempt)
+
     stop = Event()
 
     def renew():
@@ -26,7 +32,7 @@ def execute_staged_unit(brain_id, root_id, unit_id, process, *, discovery=False,
         try:
             with capture_writes(
                 brain_id,
-                lambda: ingest_staging.renew_claim(brain_id, root_id, unit_id, attempt),
+                valid_claim,
             ) as operations:
                 result = process()
             if discovery and (operations or (not result and not wait_for_sections)):
@@ -36,7 +42,7 @@ def execute_staged_unit(brain_id, root_id, unit_id, process, *, discovery=False,
         except Exception:
             ingest_staging.record_unit_failure(brain_id, root_id, unit_id, attempt)
             raise
-        if not ingest_staging.renew_claim(brain_id, root_id, unit_id, attempt):
+        if not valid_claim():
             return False
         if discovery:
             return ingest_staging.complete_discovery(
@@ -65,6 +71,15 @@ def dispatch_staged_source(brain_id, root_id, unit_id, _message=None):
         return
     payload = {**message["payload"], "brain_id": brain_id}
     headers = {**message.get("headers", {}), "staged_ingestion_root": root_id}
+    if message.get("kind") == "batch_extract_v1":
+        from src.core.saving.batch_resolve_lock import BATCH_EXTRACT_QUEUE, batch_enabled
+        from src.workers.tasks.ingestion import ingest_batch_extract
+
+        if batch_enabled():
+            ingest_batch_extract.apply_async(
+                args=[payload], task_id=unit_id, headers=headers, queue=BATCH_EXTRACT_QUEUE,
+            )
+        return
     if message.get("kind") == "file_discovery":
         ingest_file.apply_async(kwargs=payload, task_id=unit_id, headers=headers)
         return

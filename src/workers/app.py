@@ -28,7 +28,6 @@ warnings.filterwarnings(
 )
 
 from src.workers.kombu_redis_patch import apply_kombu_redis_unblocked_patch
-from src.workers.redis_url import redis_connection_url
 
 apply_kombu_redis_unblocked_patch()
 
@@ -42,12 +41,14 @@ from celery.signals import (
 from kombu import Queue
 
 from src.config import config
+from src.core.saving.batch_resolve_lock import BATCH_EXTRACT_QUEUE, batch_enabled
 from src.core.plugins.celery_discovery import (
     default_plugin_dirs,
     discover_plugin_celery,
 )
 from src.lib.tracing import start_runtime_monitoring
 from src.lib.tracing.workers import install_celery_tracing
+from src.workers.broker import BROKER_TRANSPORT_OPTIONS, BROKER_URL, RESULT_BACKEND
 from src.workers.queues import (
     CONFLICT_SCAN_QUEUE,
     CORE_WORKER_QUEUE_NAMES,
@@ -58,26 +59,10 @@ from src.workers.queues import (
 
 os.environ.setdefault("GRPC_ENABLE_FORK_SUPPORT", "1")
 
-REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
-REDIS_PORT = os.getenv("REDIS_PORT", "6379")
-REDIS_URL = redis_connection_url(
-    REDIS_HOST,
-    REDIS_PORT,
-    os.getenv("REDIS_PASSWORD"),
-)
-
 ingestion_app = Celery(
     "ingestion_app",
-    broker=(
-        "amqp://kalo:kalo@localhost:5672/"
-        if os.getenv("CELERY_BACKEND") == "rabbitmq"
-        else REDIS_URL
-    ),
-    backend=(
-        "rpc://"
-        if os.getenv("CELERY_BACKEND") == "rabbitmq"
-        else REDIS_URL
-    ),
+    broker=BROKER_URL,
+    backend=RESULT_BACKEND,
     include=[
         "src.workers.tasks.ingestion",
         "src.workers.tasks.explore",
@@ -90,20 +75,22 @@ _PLUGIN_QUEUES, _PLUGIN_ROUTES, _PLUGIN_BEAT = discover_plugin_celery(
     default_plugin_dirs(_project_root)
 )
 
-CELERY_WORKER_QUEUE_NAMES = CORE_WORKER_QUEUE_NAMES + tuple(
+_EXTRACT_QUEUES = (BATCH_EXTRACT_QUEUE,) if batch_enabled() else ()
+CELERY_WORKER_QUEUE_NAMES = CORE_WORKER_QUEUE_NAMES + _EXTRACT_QUEUES + tuple(
     getattr(queue, "name")
     for queue in _PLUGIN_QUEUES
     if getattr(queue, "name", None)
 )
 
 TASK_QUEUES = tuple(
-    Queue(name, routing_key=name) for name in CORE_WORKER_QUEUE_NAMES
+    Queue(name, routing_key=name) for name in CORE_WORKER_QUEUE_NAMES + _EXTRACT_QUEUES
 ) + _PLUGIN_QUEUES
 
 TASK_ROUTES = {
     "src.workers.tasks.ingestion.ingest_url": {"queue": "ingest_data"},
     "src.workers.tasks.ingestion.mark_ingestion_chain_failed": {"queue": "ingest_data"},
     "src.workers.tasks.ingestion.ingest_data": {"queue": "ingest_data"},
+    "src.workers.tasks.ingestion.ingest_batch_extract": {"queue": BATCH_EXTRACT_QUEUE},
     "src.workers.tasks.ingestion.process_architect_relationships": {
         "queue": "process_architect_relationships"
     },
@@ -116,6 +103,7 @@ TASK_ROUTES = {
     "src.workers.tasks.ingestion.finalize_ingestion_task": {
         "queue": "finalize_ingestion"
     },
+    "src.workers.tasks.ingestion.finalize_url_sync": {"queue": "finalize_ingestion"},
     "src.workers.tasks.ingestion.ingest_file": {"queue": "ingest_file"},
     "src.workers.tasks.conflicts.scan_conflicts": {"queue": CONFLICT_SCAN_QUEUE},
     "src.workers.tasks.conflicts.backfill_conflict_keys": {
@@ -146,11 +134,7 @@ ingestion_app.conf.update(
     task_track_started=True,
     task_time_limit=86400,
     task_soft_time_limit=86400,
-    broker_transport_options={
-        "visibility_timeout": 86400,
-        "fanout_prefix": True,
-        "fanout_patterns": True,
-    },
+    broker_transport_options=BROKER_TRANSPORT_OPTIONS,
     worker_redirect_stdouts=True,
     worker_redirect_stdouts_level="DEBUG",
 )

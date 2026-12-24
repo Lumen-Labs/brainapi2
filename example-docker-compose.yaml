@@ -299,10 +299,7 @@ services:
     cpus: 2
     healthcheck:
       test:
-        [
-          "CMD-SHELL",
-          "python -m celery -A src.workers.app inspect ping --timeout 5 >/dev/null 2>&1 && q=$(redis-cli -h redis -p 6379 LLEN ingest_data 2>/dev/null || echo 0); [ \"$q\" -lt \"${CELERY_QUEUE_HEALTH_THRESHOLD:-50}\" ]",
-        ]
+        ["CMD", "python", "-m", "src.workers.health"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -346,10 +343,7 @@ services:
     cpus: 1
     healthcheck:
       test:
-        [
-          "CMD-SHELL",
-          "python -m celery -A src.workers.app inspect ping --timeout 5 >/dev/null 2>&1",
-        ]
+        ["CMD", "python", "-m", "src.workers.health"]
       interval: 30s
       timeout: 10s
       retries: 5

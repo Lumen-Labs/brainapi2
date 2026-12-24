@@ -65,5 +65,5 @@ def test_light_profile_uses_probe_without_relaxing_timeout():
     root = Path(__file__).resolve().parents[1]
     compose = yaml.safe_load((root / "deploy/docker-compose.light.yaml").read_text())
     probe = compose["services"]["brainapi-worker"]["healthcheck"]
-    assert probe["test"] == ["CMD", "python", "-m", "src.workers.healthcheck"]
+    assert probe["test"] == ["CMD", "python", "-m", "src.workers.health"]
     assert probe["timeout"] == "10s"

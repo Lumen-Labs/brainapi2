@@ -7,6 +7,9 @@ from src.constants.data import Observation, StructuredData, TextChunk
 from src.constants.embeddings import Vector
 from src.constants.kg import Node, Predicate
 from src.core.saving import ingest_cancellation, ingest_staging
+from src.core.saving.batch_resolve_lock import identity_checkpoint
+from src.core.saving.identity import merge_source_chunk_ids
+from src.core.saving.ingest_batch import ingest_phase
 from src.core.saving.ingest_staged_output import discard_outputs, load_output
 from src.core.saving.ingest_staging import (
     abort_publish_rollback,
@@ -210,7 +213,7 @@ def _as_list(value):
     return []
 
 
-def _existing_nodes(client, brain_id, uuids):
+def _existing_nodes(client, brain_id, uuids, *, unique=False):
     found = {}
     wanted = [str(item) for item in uuids if item]
     if not wanted:
@@ -228,11 +231,13 @@ def _existing_nodes(client, brain_id, uuids):
             continue
         uuid = getattr(node, "uuid", None) or (getattr(node, "properties", None) or {}).get("uuid")
         if uuid:
+            if unique and str(uuid) in found:
+                raise ValueError('Multiple stored nodes share a batch UUID')
             found[str(uuid)] = node
     return found
 
 
-def _existing_edges(client, brain_id, uuids):
+def _existing_edges(client, brain_id, uuids, *, unique=False):
     found = {}
     wanted = [str(item) for item in uuids if item]
     if not wanted:
@@ -244,6 +249,8 @@ def _existing_edges(client, brain_id, uuids):
         predicate = triple[1]
         uuid = getattr(predicate, "uuid", None) or (getattr(predicate, "properties", None) or {}).get("uuid")
         if uuid:
+            if unique and str(uuid) in found:
+                raise ValueError('Multiple stored relationships share a batch UUID')
             found[str(uuid)] = predicate
     return found
 
@@ -265,16 +272,40 @@ def _touches_for_graph_operation(client, brain_id, operation):
     args = operation["args"]
     if method == "add_nodes":
         nodes = [Node.model_validate(node) for node in args.get("nodes") or []]
-        existing = _existing_nodes(client, brain_id, [node.uuid for node in nodes])
+        existing = _existing_nodes(client, brain_id, [node.uuid for node in nodes], unique=bool(args.get('batch')))
         return [
             {
                 "kind": "node",
                 "uuid": node.uuid,
                 "created": node.uuid not in existing,
                 "prior": _entity_snapshot(existing.get(node.uuid)),
-                "changed": _changed_keys(node),
+                "changed": list(dict.fromkeys([
+                *_changed_keys(node), *(
+                    ["name_key", "original_type", "original_types", "ckey", "aliases_norm"]
+                    if args.get("batch") else []
+                ),
+            ])),
             }
             for node in nodes
+        ]
+    if method == "add_relationships":
+        triples = args["relationships"]
+        existing = _existing_edges(
+            client, brain_id, [row["predicate"]["uuid"] for row in triples], unique=True
+        )
+        return [
+            {
+                "kind": "edge",
+                "uuid": row["predicate"]["uuid"],
+                "created": row["predicate"]["uuid"] not in existing,
+                "prior": _entity_snapshot(existing.get(row["predicate"]["uuid"])),
+                "changed": list(dict.fromkeys([
+                    *_changed_keys(row["predicate"]),
+                    "pred_key", "weight", "corroboration", "source_chunk_ids",
+                ])),
+                **row,
+            }
+            for row in triples
         ]
     if method == "add_relationship":
         predicate = Predicate.model_validate(args["predicate"])
@@ -351,9 +382,37 @@ def replay_graph_operation(client, brain_id, operation, *, record_touch=None):
         record_touch(_touches_for_graph_operation(client, brain_id, operation))
     if method == "add_nodes":
         nodes = [Node.model_validate(node) for node in args["nodes"]]
-        result = client.add_nodes(nodes, brain_id, args["identification_params"], args["metadata"])
+        writer = (
+            getattr(client, "add_nodes_batch", client.add_nodes)
+            if args.get("batch") else client.add_nodes
+        )
+        result = writer(nodes, brain_id, args["identification_params"], args["metadata"])
         if isinstance(result, str):
             raise RuntimeError("Staged graph nodes could not be applied")
+    elif method == "add_relationships":
+        rows = [
+            (Node.model_validate(row["subject"]), Predicate.model_validate(row["predicate"]),
+             Node.model_validate(row["to_object"]))
+            for row in args["relationships"]
+        ]
+        writer = getattr(client, "add_relationships_batch", None)
+        if callable(writer):
+            writer(rows, brain_id)
+        else:
+            existing = _existing_edges(client, brain_id, [predicate.uuid for _, predicate, _ in rows])
+            for subject, predicate, tip in rows:
+                identity_checkpoint()
+                prior = existing.get(predicate.uuid)
+                prior_properties = (prior.get("properties") if isinstance(prior, dict)
+                                    else getattr(prior, "properties", None)) or {}
+                sources = merge_source_chunk_ids(
+                    prior_properties.get("source_chunk_ids"), predicate.properties.get("source_chunk_ids"),
+                )
+                predicate.properties = {
+                    **predicate.properties, "source_chunk_ids": sources,
+                    "weight": len(sources), "corroboration": len(sources),
+                }
+                client.add_relationship(subject, predicate, tip, brain_id)
     elif method in {"add_relationship", "deprecate_relationship"}:
         getattr(client, method)(
             Node.model_validate(args["subject"]),
@@ -488,7 +547,7 @@ def _precheck_graph_step(client, operation, touches):
     reused = [touch for touch in marked if not touch.get("created")]
     if created and method == "add_nodes" and not callable(getattr(client, "remove_nodes", None)):
         raise GraphRollbackUnsafe("Staged graph node rollback requires remove_nodes")
-    if created and method == "add_relationship" and not callable(getattr(client, "remove_relationships", None)):
+    if created and method in {"add_relationship", "add_relationships"} and not callable(getattr(client, "remove_relationships", None)):
         raise GraphRollbackUnsafe("Staged graph relationship rollback requires remove_relationships")
     if reused and not callable(getattr(client, "update_properties", None)):
         raise GraphRollbackUnsafe("Staged graph property rollback requires update_properties")
@@ -497,7 +556,7 @@ def _precheck_graph_step(client, operation, touches):
         if any(not node.get("uuid") for node in nodes):
             raise GraphRollbackUnsafe("Staged graph nodes cannot be rolled back without uuids")
     if method not in {
-        "add_nodes", "add_relationship", "update_properties",
+        "add_nodes", "add_relationship", "add_relationships", "update_properties",
         "set_fact_verification", "deprecate_relationship",
     } | _GRAPH_INDEX_METHODS:
         raise GraphRollbackUnsafe(f"Unsupported staged graph rollback {method}")
@@ -559,7 +618,7 @@ def rollback_graph_operation(
             remove_nodes([touch["uuid"]], brain_id)
             finish(item_id)
         return completed
-    if method == "add_relationship":
+    if method in {"add_relationship", "add_relationships"}:
         created = []
         for touch in marked:
             item_id = item_id_for(touch)
@@ -612,7 +671,9 @@ def publish_next_unit(brain_id, root_id, replay_operation):
     operations = load_output(brain_id, root_id, unit["output_ref"])
     if not _starts_with_revision_check(operations):
         for index, operation in enumerate(operations):
+            identity_checkpoint()
             replay_operation(brain_id, f'{unit["operation_id"]}:{index}', operation)
+        identity_checkpoint()
         advance_publication(brain_id, root_id, unit["cursor"])
         return True
 
@@ -628,6 +689,7 @@ def publish_next_unit(brain_id, root_id, replay_operation):
         # Keep the Redis lease through the check, replay and cursor commit.
         # The legacy brain gate alone does not serialize workers across volumes.
         with source_revision_guard(brain_id, marker["args"]["source_key"]):
+            identity_checkpoint()
             if next_publication_unit(brain_id, root_id) != unit:
                 return True  # A publisher on another host advanced while we waited.
             outcome = replay_operation(
@@ -635,13 +697,16 @@ def publish_next_unit(brain_id, root_id, replay_operation):
             )
             if outcome == "approved":
                 for index, operation in enumerate(operations[1:], 1):
+                    identity_checkpoint()
                     source_revision_checkpoint()
                     replay_operation(brain_id, f'{unit["operation_id"]}:{index}', operation)
+            identity_checkpoint()
             source_revision_checkpoint()
             advance_publication(brain_id, root_id, unit["cursor"])
     except SourceRevisionLockUnavailable as exc:
         if next_publication_unit(brain_id, root_id) != unit:
             return True
+        identity_checkpoint()
         outcome = record_revision_publication_check(
             brain_id, root_id, unit["cursor"], unit["unit_id"], exc.code,
         )
@@ -667,6 +732,19 @@ def _conflict_touches(operation):
     return fact_id, subject_uuid
 
 
+def _record_conflict_scope(operation, fact_ids, subject_uuids):
+    if operation.get("adapter") == "graph" and operation.get("method") == "add_relationships":
+        for row in operation["args"]["relationships"]:
+            _record_conflict_scope({"adapter": "graph", "method": "add_relationship", "args": row},
+                                   fact_ids, subject_uuids)
+        return
+    fact_id, subject_uuid = _conflict_touches(operation)
+    if fact_id:
+        fact_ids.append(str(fact_id))
+    if subject_uuid:
+        subject_uuids.append(str(subject_uuid))
+
+
 def _collect_prior_conflict_touches(brain_id, root_id, fact_ids, subject_uuids):
     """Add already-published units to ingest conflict scope. True if a read failed."""
     incomplete = False
@@ -685,11 +763,7 @@ def _collect_prior_conflict_touches(brain_id, root_id, fact_ids, subject_uuids):
             incomplete = True
             continue
         for operation in prior:
-            fact_id, subject_uuid = _conflict_touches(operation)
-            if fact_id:
-                fact_ids.append(str(fact_id))
-            if subject_uuid:
-                subject_uuids.append(str(subject_uuid))
+            _record_conflict_scope(operation, fact_ids, subject_uuids)
     return incomplete
 
 
@@ -699,6 +773,7 @@ def publish_staged_run(brain_id, root_id, acquire_gate, data_client, vector_clie
     subject_uuids = []
 
     def replay(target, operation_id, operation):
+        identity_checkpoint()
         if operation["adapter"] == "revision":
             from src.core.saving.source_passages import current_revision_ids
             from src.core.saving.source_revision_lock import source_revision_checkpoint
@@ -713,7 +788,10 @@ def publish_staged_run(brain_id, root_id, acquire_gate, data_client, vector_clie
                 return decided
             args = operation["args"]
             live = current_revision_ids(data_client, brain_id, args["source_key"])
-            outcome = "approved" if live == args["chunk_ids"] else "skipped_ambiguous"
+            outcome = (
+                "approved" if not operation.get("resolution_skip") and live == args["chunk_ids"]
+                else "skipped_ambiguous"
+            )
             source_revision_checkpoint()
             decided = record_revision_publication_check(
                 brain_id, root_id, unit["cursor"], unit["unit_id"], outcome,
@@ -724,11 +802,7 @@ def publish_staged_run(brain_id, root_id, acquire_gate, data_client, vector_clie
                     root_id, decided,
                 )
             return decided
-        fact_id, subject_uuid = _conflict_touches(operation)
-        if fact_id:
-            fact_ids.append(str(fact_id))
-        if subject_uuid:
-            subject_uuids.append(str(subject_uuid))
+        _record_conflict_scope(operation, fact_ids, subject_uuids)
         adapter = operation["adapter"]
         if adapter == "data":
             replay_data_operation(data_client, target, operation)
@@ -746,19 +820,22 @@ def publish_staged_run(brain_id, root_id, acquire_gate, data_client, vector_clie
             raise ValueError(f"Unsupported staged operation {operation_id}")
 
     with acquire_gate(brain_id, root_id):
+        identity_checkpoint()
         prior_incomplete = _collect_prior_conflict_touches(
             brain_id, root_id, fact_ids, subject_uuids
         )
         while publish_next_unit(brain_id, root_id, replay):
             pass
         run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
-        if not run or run["status"] != "publishing":
+        if not run or ingest_phase(run) != "publishing":
             return
+        identity_checkpoint()
         finished = finish_publication(brain_id, root_id)
         if finished is None:
             return
         discard_outputs(brain_id, root_id)
         ingest_staging.mark_cleanup_complete(brain_id, root_id)
+        _request_site_sync_finalize(brain_id, root_id)
         if prior_incomplete:
             logger.warning(
                 "skipping ingest conflict scan after incomplete prior-unit read brain_id=%s root_id=%s",
@@ -777,6 +854,18 @@ def publish_staged_run(brain_id, root_id, acquire_gate, data_client, vector_clie
                 root_id,
             )
         return finished
+
+
+def _request_site_sync_finalize(brain_id, root_id):
+    try:
+        from src.core.saving.url_sync import request_finalize
+
+        request_finalize(brain_id, root_id)
+    except Exception:
+        logger.warning(
+            "Could not queue website sync settlement brain_id=%s root_id=%s",
+            brain_id, root_id, exc_info=True,
+        )
 
 
 def _rollback_steps(brain_id, root_id):

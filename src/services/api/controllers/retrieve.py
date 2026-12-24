@@ -2580,6 +2580,9 @@ async def _build_context(
     max_passages = max(1, request.max_passages)
     historical_context: list[str] = []
     source_passages: list[str] = []
+    compact = request.context_format == "compact"
+    passage_ids: dict[str, str] = {}
+    passage_metadata: dict[str, object] = {}
     candidates: list[dict[str, Any]] = []
     seed_hits: list[tuple[str, float, str]] = []
     passage_hits: list[tuple[str, float, str]] = []
@@ -3093,6 +3096,8 @@ async def _build_context(
     for chunk_id, _, body in passage_hits:
         if body and body not in source_passages:
             source_passages.append(body)
+            if compact:
+                passage_ids[body] = chunk_id
         if chunk_id not in provenance_ids:
             provenance_ids.append(chunk_id)
 
@@ -3114,6 +3119,8 @@ async def _build_context(
                 for chunk in chunks:
                     raw = (chunk.text or "").strip()
                     chunk_id = str(getattr(chunk, "id", "") or "")
+                    if compact and chunk_id:
+                        passage_metadata[chunk_id] = getattr(chunk, "metadata", None)
                     if chunk_id and raw:
                         sessions = _session_ids_from_text(raw)
                         if sessions:
@@ -3128,6 +3135,8 @@ async def _build_context(
                     )
                     if body and body not in source_passages:
                         source_passages.append(body)
+                        if compact and chunk_id:
+                            passage_ids[body] = chunk_id
             except Exception:
                 pass
 
@@ -3267,6 +3276,8 @@ async def _build_context(
             for chunk_id, _, body in extra_passages:
                 if body and body not in source_passages:
                     source_passages.append(body)
+                    if compact:
+                        passage_ids[body] = chunk_id
                 if chunk_id not in provenance_ids:
                     provenance_ids.append(chunk_id)
             source_passages = source_passages[:max_passages]
@@ -3299,6 +3310,8 @@ async def _build_context(
                     for chunk in chunks:
                         body = (chunk.text or "").strip()
                         chunk_id = str(getattr(chunk, "id", "") or "")
+                        if compact and chunk_id:
+                            passage_metadata[chunk_id] = getattr(chunk, "metadata", None)
                         if chunk_id and body:
                             sessions = _session_ids_from_text(body)
                             if sessions:
@@ -3328,8 +3341,33 @@ async def _build_context(
             for t in response_topics
             if isinstance(t, dict) and t.get("label")
         ]
-        passage_block = [f"[passage] {p}" for p in source_passages]
-        text_context = "\n".join(topic_block + passage_block + text_lines)
+        if compact:
+            from src.core.intent.compact_context import (
+                DEFAULT_TOKEN_BUDGET,
+                PassageSource,
+                render_compact_context,
+            )
+
+            # Budgeting changes only text_context, never retrieval or no-match.
+            sources = {
+                body: PassageSource.from_metadata(chunk_id, passage_metadata.get(chunk_id))
+                for body, chunk_id in passage_ids.items()
+            }
+            text_context = await asyncio.to_thread(
+                render_compact_context,
+                request.text,
+                source_passages,
+                text_lines,
+                sources=sources,
+                topics=topic_block,
+                token_budget=request.token_budget or DEFAULT_TOKEN_BUDGET,
+                expand_query=request.compact_query_expansion,
+            )
+            has_context = bool(topic_block or source_passages or "\n".join(text_lines))
+        else:
+            passage_block = [f"[passage] {p}" for p in source_passages]
+            text_context = "\n".join(topic_block + passage_block + text_lines)
+            has_context = bool(text_context)
 
     from src.core.saving.validity import dedupe_unknown_items
 
@@ -3341,7 +3379,7 @@ async def _build_context(
             envelope["validity_unknown"] = unknown_items
 
     return GetContextResponse(
-        no_match=not (text_context or historical_context),
+        no_match=not (has_context or historical_context),
         text_context=text_context,
         triples=triples,
         historical_context=historical_context,

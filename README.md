@@ -272,6 +272,15 @@ curl -X POST http://localhost:8000/retrieve/context \
 #    (optional: graph_session_ids, topics, paths; tune with max_facts / max_passages)
 ```
 
+To shorten the text you give a model, send `"context_format": "compact"` in the
+POST body. It selects verbatim evidence spans from the same retrieved pool, with
+repeated paragraphs removed and compact facts first. Set `"token_budget": 3000`
+(default in compact mode, range 1–32768, measured in `cl100k_base` tokens).
+Set `"compact_query_expansion": false` to disable the local ranking heuristics.
+Whole evidence units that do not fit can be omitted. `source_passages`,
+`triples`, `historical_context` and no-match semantics are unchanged. Existing
+clients receive the same full format unless they opt in.
+
 **Check if an entity exists:**
 
 ```sh

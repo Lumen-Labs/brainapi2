@@ -126,7 +126,11 @@ services:
     cpus: 0.50
     security_opt: [no-new-privileges:true]
     healthcheck:
-      test: ["CMD", "python", "-m", "src.workers.healthcheck"]
+      test:
+        - CMD
+        - python
+        - -m
+        - src.workers.health
       interval: 30s
       timeout: 10s
       retries: 5
@@ -145,7 +149,7 @@ services:
     cpus: 0.50
     security_opt: [no-new-privileges:true]
     healthcheck:
-      test: ["CMD-SHELL", "python -m celery -A src.workers.app inspect ping --timeout 5 >/dev/null 2>&1"]
+      test: ["CMD", "python", "-m", "src.workers.health"]
       interval: 30s
       timeout: 10s
       retries: 5

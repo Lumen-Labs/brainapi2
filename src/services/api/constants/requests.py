@@ -131,6 +131,18 @@ class IngestionRequestBody(IngestionTaskArgs):
 
 class IngestionUrlRequestBody(BaseModel):
     progressive: bool = False
+    sync: bool = Field(
+        default=False,
+        description="Compare the site with the last synced version and ingest only what changed. Requires progressive and source_id.",
+    )
+    source_id: Optional[str] = Field(
+        default=None, min_length=1, max_length=200, pattern=r"^[A-Za-z0-9._:-]+$",
+        description="Stable identifier of the website being synced. One brain can hold several.",
+    )
+    approved_change: Optional[str] = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$",
+        description="change_hash of a held sync run that the owner approved.",
+    )
 
     url: str = Field(description="Public https URL to crawl.")
     max_pages: int = Field(
@@ -158,6 +170,12 @@ class IngestionUrlRequestBody(BaseModel):
         default=False,
         description="Persist cleaned page text and embeddings only. Skip Scout/Architect.",
     )
+
+    @model_validator(mode="after")
+    def require_sync_identity(self):
+        if self.sync and not (self.progressive and self.source_id):
+            raise ValueError("sync requires progressive and source_id")
+        return self
 
     @field_validator("url")
     @classmethod
@@ -752,6 +770,21 @@ class GetContextRequestBody(BaseModel):
     historical_limit: int = 10
     max_facts: int = Field(40, ge=0)
     max_passages: int = 8
+    context_format: Literal["full", "compact"] = Field(
+        "full",
+        description="Compact mode shortens only the rendered text_context.",
+    )
+    token_budget: int | None = Field(
+        None,
+        ge=1,
+        le=32768,
+        strict=True,
+        description="Compact text_context token cap (default 3000, cl100k_base).",
+    )
+    compact_query_expansion: bool = Field(
+        True,
+        description="Enable deterministic keyword expansion for compact ranking.",
+    )
     apply_fact_filter: bool = True
     use_ppr: bool = True
     sufficiency_retry: bool = False
@@ -846,7 +879,10 @@ class SearchRequestBody(BaseModel):
         default=None,
         description="none or plugin:<name>. Unknown plugin names return 400.",
     )
-    mode: Literal["default", "catalog"] = "default"
+    mode: Literal["default", "catalog", "evidence"] = Field(
+        "default",
+        description="Evidence ranks current PostgreSQL passages only (up to 20 results, 4000 query characters).",
+    )
     profile_stages: bool = False
     extras: Optional[Dict[str, str]] = None
     target: Optional[str] = None
@@ -875,6 +911,40 @@ class SearchRequestBody(BaseModel):
             for key, item in value.items()
             if item is not None
         } or None
+
+    @model_validator(mode="before")
+    @classmethod
+    def check_evidence_keys(cls, value):
+        # A misspelled filter must not silently broaden an evidence request.
+        if isinstance(value, dict) and value.get("mode") == "evidence":
+            if value.keys() - cls.model_fields.keys():
+                raise ValueError("Unknown evidence search option.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_evidence(self):
+        if self.mode != "evidence":
+            return self
+        if not self.query.strip() or len(self.query) > 4000:
+            raise ValueError("Evidence queries require 1 to 4000 characters.")
+        if self.k > 20:
+            raise ValueError("Evidence search allows at most 20 results.")
+        if (
+            self.channels != ["passages"]
+            or self.as_of is not None
+            or self.include_validity_unknown
+            or self.include_rejected
+            or self.node_labels is not None
+            or self.community_labels is not None
+            or self.expand != "none"
+            or self.fusion is not None
+            or self.fusion_alpha is not None
+            or self.rerank not in (None, "none")
+            or self.extras is not None
+            or self.target is not None
+        ):
+            raise ValueError("Evidence search supports only current passages without filters.")
+        return self
 
 
 class SearchHitScores(BaseModel):
