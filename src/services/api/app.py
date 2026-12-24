@@ -29,6 +29,7 @@ from src.services.api.middlewares.auth import BrainPATMiddleware
 from src.services.api.middlewares.brains import BrainMiddleware
 from src.services.api.middlewares.ingest_publication import IngestPublicationMiddleware
 from src.services.api.routes.ingest import ingest_router
+from src.services.api.routes.memory import memory_router
 from src.services.api.routes.meta import meta_router
 from src.services.api.routes.model import model_router
 from src.services.api.routes.public import public_router
@@ -214,6 +215,7 @@ app.add_middleware(DependencyOutageMiddleware)
 app.include_router(ingest_router)
 app.include_router(spreadsheets_router)
 app.include_router(retrieve_router)
+app.include_router(memory_router)
 app.include_router(meta_router)
 app.include_router(model_router)
 app.include_router(system_router)

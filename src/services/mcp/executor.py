@@ -99,6 +99,7 @@ async def execute_mcp_tool(
                 valid_from=str(params.get("valid_from") or ""),
                 source_key=str(params.get("source_key") or ""),
                 brain_id=str(params.get("brain_id") or ""),
+                separate_from=[str(item) for item in params.get("separate_from") or []],
             )
             return _stringify_tool_result(result)
         if tool_name == "brainapi_correct":

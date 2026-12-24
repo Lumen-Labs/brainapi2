@@ -2,11 +2,15 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+from uuid import uuid4
 
 from src.constants.data import TextChunk
+from src.constants.embeddings import Vector
 from src.constants.kg import IdentificationParams, Node, Predicate
 from src.core.intent.brain import writer_from_token
+from src.core.intent.compare import Statement, compare
 from src.core.intent.format import clamp_page, render_check, render_facts
+from src.core.intent.index import INDEX_PENDING, FactIndex
 from src.core.intent.models import (
     CheckResult,
     CorrectResult,
@@ -43,6 +47,30 @@ def _as_of_instant(value: Any) -> datetime | None:
         raise ValueError(str(exc)) from exc
 
 
+def _existing_node(graph: Any, name: str, entity_type: str, brain_id: str) -> Node | None:
+    getter = getattr(graph, "get_by_identification_params", None)
+    if not callable(getter):
+        return None
+    try:
+        found = getter(
+            IdentificationParams(name=name, entity_types=[entity_type]),
+            brain_id=brain_id,
+            entity_types=[entity_type],
+        )
+    except Exception:
+        return None
+    return found if found and getattr(found, "uuid", None) else None
+
+
+def _node_uuid(graph: Any, name: str, entity_type: str, brain_id: str) -> str:
+    found = _existing_node(graph, name, entity_type, brain_id)
+    return str(found.uuid) if found else stable_node_id(name, entity_type)
+
+
+def subject_uuid_for(graph: Any, parsed: ParsedFact, brain_id: str) -> str:
+    return _node_uuid(graph, parsed.subject, parsed.subject_type, brain_id)
+
+
 def _upsert_node(graph: Any, name: str, labels: list[str], brain_id: str) -> Node:
     entity_type = (labels[0] if labels else "ENTITY") or "ENTITY"
     node = Node(
@@ -51,18 +79,9 @@ def _upsert_node(graph: Any, name: str, labels: list[str], brain_id: str) -> Nod
         labels=[entity_type],
         description=name,
     )
-    getter = getattr(graph, "get_by_identification_params", None)
-    if callable(getter):
-        try:
-            found = getter(
-                IdentificationParams(name=name, entity_types=[entity_type]),
-                brain_id=brain_id,
-                entity_types=[entity_type],
-            )
-        except Exception:
-            found = None
-        if found and getattr(found, "uuid", None):
-            return found
+    found = _existing_node(graph, name, entity_type, brain_id)
+    if found:
+        return found
     added = graph.add_nodes([node], brain_id)
     if isinstance(added, list) and added:
         return added[0]
@@ -120,10 +139,115 @@ def _current_source_chunks(data: Any, brain_id: str, source_key: str) -> list[An
     live = []
     for chunk in chunks or []:
         meta = getattr(chunk, "metadata", None) or {}
-        if meta.get("superseded_at") or meta.get("valid_to"):
+        if meta.get("superseded_at") or meta.get("valid_to") or not meta.get("fact_id"):
             continue
         live.append(chunk)
     return live
+
+
+def _retire_passages(
+    data: Any,
+    *,
+    brain_id: str,
+    fact_ids: list[str],
+    closed_at: str,
+    superseded_by: str | None,
+) -> None:
+    getter = getattr(data, "get_text_chunks", None)
+    marker = getattr(data, "mark_text_chunks_superseded", None)
+    if not callable(getter) or not callable(marker):
+        return
+    for fact_id in fact_ids:
+        chunks, _total = getter(
+            brain_id=brain_id, limit=20, skip=0, metadata_eq={"fact_id": fact_id}
+        )
+        stale = [
+            str(chunk.id)
+            for chunk in chunks or []
+            if not (getattr(chunk, "metadata", None) or {}).get("superseded_at")
+        ]
+        if stale:
+            marker(stale, closed_at, brain_id, superseded_by=superseded_by, valid_to=closed_at)
+
+
+def _current_repeat(
+    graph: Any, parsed: ParsedFact, brain_id: str, subject_uuid: str
+) -> dict[str, Any] | None:
+    try:
+        neighbors = graph.get_neighbors([subject_uuid], brain_id=brain_id)
+    except Exception:
+        return None
+    wanted = Statement.from_parsed(parsed)
+    for predicate, _neighbor in (neighbors or {}).get(subject_uuid) or []:
+        if (getattr(predicate, "direction", None) or "").strip().lower() == "in":
+            continue
+        fact_id = str(getattr(predicate, "uuid", "") or "")
+        row = graph.get_fact_record(fact_id, brain_id) if fact_id else None
+        if row is None:
+            continue
+        fact = intent_fact_from_row(row)
+        if fact.status not in {"verified", "unverified"}:
+            continue
+        if compare(wanted, Statement.from_fact(fact)) == "same":
+            return row
+    return None
+
+
+def _close_fact(
+    graph: Any, *, brain_id: str, fact_id: str, closed_at: str, superseded_by: str, reason: str
+) -> bool:
+    return apply_open_update(
+        graph,
+        fact_id,
+        brain_id,
+        {
+            "invalid_at": closed_at,
+            "deprecated": True,
+            "valid_to": closed_at,
+            SUPERSEDED_BY: superseded_by,
+            "retired_reason": reason,
+        },
+    )
+
+
+def store_index(
+    graph: Any,
+    index: FactIndex,
+    row: dict[str, Any],
+    brain_id: str,
+    vector: Vector | None = None,
+) -> bool:
+    def endpoint(side: str) -> Node:
+        uuid = str(row.get(f"{side}_uuid") or "")
+        name = str(row.get(f"{side}_name") or "")
+        getter = getattr(graph, "get_by_uuid", None)
+        try:
+            found = getter(uuid, brain_id) if callable(getter) else None
+        except Exception:
+            found = None
+        return found or Node(uuid=uuid, name=name, labels=list(row.get(f"{side}_labels") or []))
+
+    fact = intent_fact_from_row(row)
+    return index.store(
+        graph,
+        brain_id=brain_id,
+        fact_id=fact.fact_id,
+        predicate=fact.predicate,
+        text=fact.text,
+        subject=endpoint("subject"),
+        object_node=endpoint("object"),
+        vector=vector,
+    )
+
+
+def _index_state(
+    graph: Any, index: FactIndex | None, row: dict[str, Any], brain_id: str
+) -> bool | None:
+    if index is None:
+        return None
+    if not _properties_map(row).get(INDEX_PENDING):
+        return True
+    return store_index(graph, index, row, brain_id)
 
 
 def _save_passage(
@@ -174,6 +298,7 @@ def _write_graph_fact(
     *,
     brain_id: str,
     properties: dict[str, Any],
+    revision: str = "",
 ) -> tuple[Node, Predicate, Node]:
     subject = _upsert_node(graph, parsed.subject, [parsed.subject_type], brain_id)
     obj = _upsert_node(graph, parsed.object, [parsed.object_type], brain_id)
@@ -182,7 +307,7 @@ def _write_graph_fact(
         subject.uuid,
         parsed.predicate,
         obj.uuid,
-        str(valid_from or properties.get("source_key") or ""),
+        str(valid_from or properties.get("source_key") or "") + revision,
     )
     predicate = Predicate(
         uuid=rel_uuid,
@@ -207,6 +332,13 @@ def remember_fact(
     parsed: ParsedFact | None = None,
     graph: Any,
     data: Any | None = None,
+    index: FactIndex | None = None,
+    vector: Vector | None = None,
+    writer: str | None = None,
+    replaces: list[str] | None = None,
+    keep_open: list[str] | None = None,
+    restores: bool = False,
+    retires: list[str] | None = None,
 ) -> RememberResult:
     parsed = parsed or parse_fact_text(fact)
     source_fields = parse_source(source, source_key)
@@ -217,7 +349,7 @@ def remember_fact(
     except InvalidAsOf as exc:
         raise ValueError(str(exc)) from exc
     stamp = format_instant(start)
-    writer = writer_from_token(token, brain_id)
+    writer = writer or writer_from_token(token, brain_id)
     props = stamp_valid_from(
         {
             "fact_text": parsed.text,
@@ -232,10 +364,44 @@ def remember_fact(
         },
         stamp,
     )
-    lock_uuid = stable_node_id(parsed.subject, parsed.subject_type)
+    if index is not None and vector is None:
+        vector = index.embed(parsed.text)
+    lock_uuid = subject_uuid_for(graph, parsed, brain_id)
     with subject_write_lock(brain_id, lock_uuid, parsed.predicate):
+        repeat = _current_repeat(graph, parsed, brain_id, lock_uuid)
+        if repeat is not None:
+            known = intent_fact_from_row(repeat)
+            return RememberResult(
+                text=f"Already known: {known.natural_id()}",
+                brain_id=brain_id,
+                fact=known,
+                created=False,
+                indexed=_index_state(graph, index, repeat, brain_id),
+            )
+        closed_row = graph.get_fact_record(
+            stable_relationship_id(
+                lock_uuid,
+                parsed.predicate,
+                _node_uuid(graph, parsed.object, parsed.object_type, brain_id),
+                stamp,
+            ),
+            brain_id,
+        )
+        if closed_row is not None and valid_from and not restores:
+            known = intent_fact_from_row(closed_row)
+            return RememberResult(
+                text=f"Already recorded as history: {known.natural_id()}",
+                brain_id=brain_id,
+                fact=known,
+                created=False,
+                indexed=_index_state(graph, index, closed_row, brain_id),
+            )
         subject, predicate, obj = _write_graph_fact(
-            graph, parsed, brain_id=brain_id, properties=props
+            graph,
+            parsed,
+            brain_id=brain_id,
+            properties=props,
+            revision=f"#{uuid4()}" if closed_row is not None else "",
         )
         chunk_meta = {
             **props,
@@ -271,8 +437,27 @@ def remember_fact(
             superseded_by=predicate.uuid,
             superseded_chunk_ids=superseded_chunks,
             require_functional_or_source=True,
+            skip_uuids=keep_open,
+            only_uuids=retires,
         )
         closed = list(retirement.closed)
+        for fact_id in replaces or []:
+            if fact_id not in closed and _close_fact(
+                graph,
+                brain_id=brain_id,
+                fact_id=fact_id,
+                closed_at=stamp,
+                superseded_by=predicate.uuid,
+                reason="replaced by a newer value",
+            ):
+                closed.append(fact_id)
+        _retire_passages(
+            data,
+            brain_id=brain_id,
+            fact_ids=closed,
+            closed_at=stamp,
+            superseded_by=str(_saved_chunk.id) if _saved_chunk is not None else None,
+        )
         if retirement.successor_start:
             incoming_start = parse_instant(stamp)
             successor_start = parse_instant(retirement.successor_start)
@@ -302,13 +487,20 @@ def remember_fact(
             "object_name": obj.name,
             "object_labels": obj.labels,
         }
+        indexed = (
+            store_index(graph, index, row, brain_id, vector) if index is not None else None
+        )
         intent = intent_fact_from_row(row)
         heading = f"Remembered unverified fact: {intent.natural_id()}"
+        if indexed is False:
+            heading = f"{heading} (saved, but not searchable by meaning yet)"
         return RememberResult(
             text=heading,
             brain_id=brain_id,
             fact=intent,
             superseded=closed,
+            created=True,
+            indexed=indexed,
         )
 
 
@@ -502,13 +694,16 @@ def correct_fact(
     correction: str | None = None,
     graph: Any,
     data: Any | None = None,
+    index: FactIndex | None = None,
+    writer: str | None = None,
+    only_target: bool = False,
 ) -> CorrectResult:
     reason_text = (reason or "").strip()
     if not reason_text:
         raise ValueError("reason is required")
     row = _load_target(graph, brain_id, fact_id, text)
     previous = intent_fact_from_row(row)
-    writer = writer_from_token(token, brain_id)
+    writer = writer or writer_from_token(token, brain_id)
     stamp = format_instant(utc_now())
     correction_text = (correction or "").strip()
     lock_uuid = str(row.get("subject_uuid") or "")
@@ -568,6 +763,8 @@ def correct_fact(
         if previous.subject and parsed.subject.lower() != previous.subject.lower():
             parsed.subject = previous.subject
             parsed.subject_type = (row.get("subject_labels") or ["ENTITY"])[0]
+        if parsed.predicate == "STATES":
+            parsed.object = parsed.text
         if previous.predicate:
             parsed.predicate = previous.predicate
         remembered = remember_fact(
@@ -580,6 +777,10 @@ def correct_fact(
             source_key=previous.source.source_key,
             graph=graph,
             data=data,
+            index=index,
+            writer=writer,
+            restores=True,
+            retires=[] if only_target else None,
         )
         keep_uuid = remembered.fact.fact_id if remembered.fact else None
         retirement = retire_outgoing_matches(
@@ -593,6 +794,7 @@ def correct_fact(
             superseded_by=keep_uuid,
             require_functional_or_source=True,
             always_uuids=[previous.fact_id],
+            only_uuids=[previous.fact_id] if only_target else None,
         )
         closed = list(retirement.closed)
         if previous.fact_id not in closed and previous.fact_id != keep_uuid:
@@ -609,6 +811,13 @@ def correct_fact(
                 },
             )
             closed.append(previous.fact_id)
+        _retire_passages(
+            data,
+            brain_id=brain_id,
+            fact_ids=closed,
+            closed_at=stamp,
+            superseded_by=None,
+        )
         updated_previous = intent_fact_from_row(graph.get_fact_record(previous.fact_id, brain_id) or row)
         heading = (
             f"Corrected {updated_previous.natural_id()} → {remembered.fact.natural_id()} "
@@ -620,4 +829,6 @@ def correct_fact(
             fact=remembered.fact,
             previous=updated_previous,
             superseded=list(dict.fromkeys([*closed, *remembered.superseded])),
+            indexed=remembered.indexed,
+            created=remembered.created,
         )

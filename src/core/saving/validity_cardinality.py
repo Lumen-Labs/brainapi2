@@ -13,7 +13,8 @@ conflicts. Ingest-time invalidation passes ``require_same_source=True``
 so a single-valued type is closed only when the incoming edge shares
 ``source_key`` with the existing one, or when either side has no
 ``source_key`` (legacy / unknown source). Intent remember/correct still
-close functional types across sources.
+close functional types across sources. A document sent by a person's own
+agent (``source_key`` starts with ``agent:``) never closes a verified fact.
 
 Multi-valued types such as ``WORKS_AT``, ``LOCATED_IN``, ``FOUNDED``,
 and ``OPERATES`` accumulate. ``REQUIRES`` is multi-valued by default (a
@@ -47,6 +48,8 @@ SINGLE_VALUED_RELATIONSHIP_TYPES = frozenset(
         "STATUS",
     }
 )
+
+AGENT_SOURCE_PREFIX = "agent:"
 
 _ENV = "VALIDITY_SINGLE_VALUED_REL_TYPES"
 
@@ -111,6 +114,12 @@ def should_close_outgoing_edge(
     incoming_source_key: str | None = None,
     require_same_source: bool = False,
 ) -> bool:
+    from src.core.verification.facts import entity_is_verified
+
+    if str(incoming_source_key or "").strip().startswith(
+        AGENT_SOURCE_PREFIX
+    ) and entity_is_verified(existing_properties):
+        return False
     if existing_edge_from_superseded_source(
         existing_properties, superseded_chunk_ids
     ):
