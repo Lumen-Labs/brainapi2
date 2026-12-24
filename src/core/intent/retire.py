@@ -127,6 +127,8 @@ def retire_outgoing_matches(
     superseded_chunk_ids: Iterable[str] | None = None,
     require_functional_or_source: bool = True,
     always_uuids: Iterable[str] | None = None,
+    skip_uuids: Iterable[str] | None = None,
+    only_uuids: Iterable[str] | None = None,
 ) -> RetirementResult:
     reason_text = (reason or "").strip()
     if not reason_text:
@@ -134,6 +136,10 @@ def retire_outgoing_matches(
     if not subject_uuid or not predicate_name:
         return RetirementResult()
     forced = {str(item) for item in (always_uuids or []) if item}
+    skipped = {str(item) for item in (skip_uuids or []) if item}
+    only = None if only_uuids is None else {str(item) for item in only_uuids if item}
+    if only is not None and not only:
+        return RetirementResult()
     incoming_start = parse_instant(closed_at)
     try:
         neighbors = graph.get_neighbors([subject_uuid], brain_id=brain_id)
@@ -154,6 +160,8 @@ def retire_outgoing_matches(
             continue
         fact_id = str(getattr(predicate, "uuid", "") or "")
         if keep_uuid and fact_id == keep_uuid:
+            continue
+        if only is not None and fact_id not in only:
             continue
         props = _props_map(predicate)
         if not _is_open(props):
@@ -179,6 +187,8 @@ def retire_outgoing_matches(
             if successor_start is None or existing_start < successor_start:
                 successor_start = existing_start
                 successor_uuid = fact_id
+            continue
+        if fact_id in skipped:
             continue
         close_stamp = closed_at
         if existing_start is not None:

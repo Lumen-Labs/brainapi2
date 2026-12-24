@@ -32,7 +32,11 @@ def _held_keys() -> set[str]:
     return keys
 
 
-def _redis_lock(key: str):
+class WriteLockBusy(RuntimeError):
+    """Raised when another writer holds the lock for longer than the wait."""
+
+
+def _redis_lock(key: str, required: bool = False):
     try:
         from src.lib.redis.client import _redis_client
 
@@ -44,11 +48,14 @@ def _redis_lock(key: str):
             timeout=30,
             blocking_timeout=10,
         )
-        if not lock.acquire(blocking=True):
-            return None
-        return lock
+        acquired = lock.acquire(blocking=True)
     except Exception:
         return None
+    if acquired:
+        return lock
+    if required:
+        raise WriteLockBusy("another save is still running for this brain")
+    return None
 
 
 @contextmanager
@@ -56,6 +63,7 @@ def subject_write_lock(
     brain_id: str,
     subject_uuid: str,
     predicate: str = "",
+    required: bool = False,
 ) -> Iterator[None]:
     """Serialize remember/correct retirement for one brain+subject+predicate.
 
@@ -71,7 +79,7 @@ def subject_write_lock(
     if key in held:
         yield
         return
-    redis_lock = _redis_lock(key)
+    redis_lock = _redis_lock(key, required)
     local = _local_lock(key)
     local.acquire()
     held.add(key)
@@ -88,3 +96,10 @@ def subject_write_lock(
                 redis_lock.release()
             except Exception:
                 pass
+
+
+@contextmanager
+def brain_save_lock(brain_id: str) -> Iterator[None]:
+    """Serialize compare-then-save for one brain, whatever the facts are about."""
+    with subject_write_lock(brain_id, "agent-memory-save", required=True):
+        yield

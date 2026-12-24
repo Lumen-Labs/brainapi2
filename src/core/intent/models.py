@@ -12,6 +12,9 @@ CheckVerdict = Literal["supported", "contradicted", "superseded", "unknown"]
 
 ResponseFormat = Literal["concise", "detailed"]
 
+SAVE_OUTCOMES = ("added", "already_known", "updated", "needs_decision", "failed")
+SaveOutcome = Literal["added", "already_known", "updated", "needs_decision", "failed"]
+
 
 class FactSource(BaseModel):
     doc: Optional[str] = None
@@ -78,9 +81,39 @@ class RememberResult(BaseModel):
     brain_id: str = ""
     fact: Optional[IntentFact] = None
     superseded: list[str] = Field(default_factory=list)
+    created: bool = False
+    outcome: Optional[SaveOutcome] = None
+    reason: Optional[str] = None
+    related: list[IntentFact] = Field(default_factory=list)
+    indexed: Optional[bool] = None
     error: Optional[str] = None
     code: Optional[str] = None
     hint: Optional[str] = None
+
+
+class FactInput(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    source: str = Field(min_length=1, max_length=2000)
+    valid_from: Optional[str] = Field(None, max_length=64)
+    source_key: Optional[str] = Field(None, max_length=300)
+    separate_from: list[str] = Field(default_factory=list, max_length=20)
+
+
+class SaveFactResult(BaseModel):
+    outcome: SaveOutcome
+    text: str
+    reason: Optional[str] = None
+    fact: Optional[IntentFact] = None
+    previous: list[IntentFact] = Field(default_factory=list)
+    related: list[IntentFact] = Field(default_factory=list)
+    indexed: Optional[bool] = None
+
+
+class SaveResult(BaseModel):
+    brain_id: str = ""
+    results: list[SaveFactResult] = Field(default_factory=list)
+    stored_chars: int = 0
+    replayed: bool = False
 
 
 class CorrectResult(BaseModel):
@@ -89,6 +122,8 @@ class CorrectResult(BaseModel):
     fact: Optional[IntentFact] = None
     previous: Optional[IntentFact] = None
     superseded: list[str] = Field(default_factory=list)
+    indexed: Optional[bool] = None
+    created: bool = False
     error: Optional[str] = None
     code: Optional[str] = None
     hint: Optional[str] = None
