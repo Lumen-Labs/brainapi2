@@ -8,7 +8,7 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 -----
 """
 
-import json
+import asyncio
 import os
 from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -17,7 +17,6 @@ from starlette import status
 from src.services.api.console_static import is_console_path
 from src.services.api.errors import error_response
 from src.services.api.middlewares.routing import request_matches_registered_route
-from src.services.kg_agent.main import cache_adapter
 from src.services.data.main import data_adapter
 from src.utils.tokens import pat_matches
 
@@ -80,8 +79,6 @@ class BrainPATMiddleware(BaseHTTPMiddleware):
                 message="A brain identifier is required.",
                 resolution="Send X-Brain-ID with the intended alphanumeric brain name.",
             )
-        cachepat_key = f"brainpat:{brain_id}"
-        scope_cache_key = f"brainpat-scopes:{brain_id}"
         if pat_matches(brainpat, system_pat):
             from src.core.auth.scopes import env_system_pat_scopes, principal_for_system
 
@@ -90,53 +87,17 @@ class BrainPATMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         from src.core.auth.scopes import effective_pat_scopes, principal_for_brain
 
-        stored_brain = None
-        scopes = None
+        # Always consult the registry. A cache hit can outlive a primary key
+        # rotation or brain deletion, regardless of its TTL or invalidation order.
         try:
-            cached_brainpat = cache_adapter.get(key=cachepat_key, brain_id="system")
-
-            if not cached_brainpat:
-                stored_brain = data_adapter.get_brain(name_key=brain_id)
-                if not stored_brain or not pat_matches(brainpat, stored_brain.pat):
-                    return error_response(
-                        request,
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Invalid or missing BrainPAT header",
-                    )
-                cache_adapter.set(
-                    key=cachepat_key, value=stored_brain.pat, brain_id="system"
-                )
-                scopes = effective_pat_scopes(stored_brain)
-                cache_adapter.set(
-                    key=scope_cache_key,
-                    value=json.dumps(scopes),
-                    brain_id="system",
-                    expires_in=30,
-                )
-            elif not pat_matches(brainpat, cached_brainpat):
+            stored_brain = await asyncio.to_thread(data_adapter.get_brain, name_key=brain_id)
+            if not stored_brain or not pat_matches(brainpat, stored_brain.pat):
                 return error_response(
                     request,
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Invalid or missing BrainPAT header",
                 )
-            else:
-                cached_scopes = cache_adapter.get(key=scope_cache_key, brain_id="system")
-                if cached_scopes:
-                    try:
-                        scopes = json.loads(cached_scopes)
-                    except (TypeError, ValueError):
-                        scopes = None
-                if scopes is None:
-                    stored_brain = data_adapter.get_brain(name_key=brain_id)
-                    scopes = (
-                        effective_pat_scopes(stored_brain) if stored_brain else []
-                    )
-                    cache_adapter.set(
-                        key=scope_cache_key,
-                        value=json.dumps(scopes),
-                        brain_id="system",
-                        expires_in=30,
-                    )
+            scopes = effective_pat_scopes(stored_brain)
         except Exception:
             return error_response(
                 request,
