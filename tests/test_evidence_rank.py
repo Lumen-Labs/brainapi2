@@ -58,3 +58,107 @@ def test_matching_preserves_the_original_source_and_id():
     text = "  ## Plan\n\nLa città di Milano · 12.5 percent.  "
     [(key, _, snippet)] = rank_evidence("città 12.5", [("page", text)], 1)
     assert key == "page" and snippet == text.strip()
+
+
+def test_compound_question_needs_more_than_one_incidental_match():
+    rows = [
+        ("catalogue", "The Carter collection has a large catalogue of paintings."),
+        ("caption", "A bronze statue in a museum."),
+        ("repeated", "Carter " * 120),
+    ]
+    assert not rank_evidence("Who played Carter in the bronze orchestra?", rows, 8)
+    assert not rank_evidence("What is Carter's orchestra?", rows, 8)
+    assert rank_evidence("Carter", rows, 1)
+
+
+def test_separated_terms_do_not_establish_a_local_match():
+    rows = [("book", "Lunar " + "filler " * 180 + "eclipse")]
+    assert not rank_evidence("lunar eclipse", rows, 2)
+    assert not rank_evidence("!!! ???", rows, 1)
+
+
+def test_single_term_and_acronym_glossary_entries():
+    rows = [
+        ("related", "The private ferry means a chartered boat. " * 8),
+        ("definition", "Ferry (FB) means a vessel carrying passengers across a river."),
+    ]
+    assert rank_evidence("What counts as a ferry?", rows, 1)[0][0] == "definition"
+    rows = [
+        ("intro", "The marsh habitat is an example of a wetland."),
+        ("glossary", "Marsh habitat\n[Ecology Manual]\nA seasonally flooded area."),
+    ]
+    assert rank_evidence("What is marsh habitat?", rows, 1)[0][0] == "glossary"
+
+
+def test_numbered_heading_beats_a_cross_reference_and_preserves_a_long_list():
+    section = (
+        "### § 417.13 Scope\n"
+        + "Include all application forms. " * 80
+        + "(h) Sign here."
+    )
+    rows = [
+        ("index", "See 417.13 for scope and criteria. " * 14),
+        ("chapter", "Preface " * 500 + "\n" + section + "\n" + "Appendix " * 200),
+    ]
+    [(key, _, text)] = rank_evidence("What is the scope of 417.13?", rows, 1)
+    assert key == "chapter"
+    assert section in text
+    assert len(text) <= 3000 and text in dict(rows)[key]
+
+
+def test_distinct_rules_can_share_a_source_but_keep_their_own_excerpts():
+    book = (
+        "### Pump inspection\nThe pump inspection is required every 4 months.\n"
+        + "Other provisions. " * 340
+        + "\n### Pump inspection\nAfter a flood, the pump inspection is due within 3 days."
+    )
+    hits = rank_evidence("When is a pump inspection due?", [("book", book)], 8)
+    assert len(hits) == 2
+    assert all(key == "book" and snippet in book for key, _, snippet in hits)
+    assert all(any(value in t for _, _, t in hits) for value in ("4 months", "3 days"))
+
+
+def test_timing_question_prefers_an_explicit_time_window():
+    rows = [
+        ("directory", "File renewal applications using the renewal applications form."),
+        ("rule", "Renewal applications must be filed within 45 calendar days."),
+    ]
+    assert rank_evidence("When are renewal applications due?", rows, 1)[0][0] == "rule"
+
+
+def test_negative_constraint_keeps_the_preceding_instruction():
+    passage = "### Manual start\nTurn the crank clockwise. " + "Reference. " * 54
+    rows = [
+        ("summary", "Start the generator with these steps. " * 8),
+        (
+            "manual",
+            "Index " * 600
+            + "\n"
+            + passage
+            + "Start the generator without electricity. "
+            + "End. " * 700,
+        ),
+    ]
+    [(key, _, text)] = rank_evidence(
+        "How can I start the generator without electricity?", rows, 1
+    )
+    assert key == "manual" and "Turn the crank" in text
+
+
+def test_comparison_can_draw_on_separate_entries_but_requires_both():
+    rows = [
+        ("up", "Upland means the higher area."),
+        ("low", "Lowland means the lower area."),
+    ]
+    query = "Distinguish upland from lowland"
+    assert len(rank_evidence(query, rows, 2)) == 2
+    assert not rank_evidence(query, rows[:1], 2)
+
+
+def test_inflections_keep_the_subject_with_its_requirement():
+    rows = [
+        ("chapter", "License registration requires a notification within 30 days."),
+        ("index", "See the index for a notice."),
+    ]
+    hits = rank_evidence("When do we register and give notice?", rows, 1)
+    assert hits and hits[0][0] == "chapter"

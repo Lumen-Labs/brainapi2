@@ -19,14 +19,28 @@ a an and are as at be been before between by can could did do does for from give
 has have how i in into is it its may me of on one or please should so than that
 the their there these this those to was were what when where which who why will
 with would you your about according also any example describe explain different
-difference differ distinguish compare mean means definition define term text
-recommend doing say
+difference differ distinguish compare mean means definition define term
+recommend doing say itself themselves myself ourselves yourself himself herself them
+using someone somebody our we us get tell refers whether never after
 """
 _STOP = frozenset(_STOP_WORDS.split())
+# Glossaries often put a parenthesized abbreviation between the name and
+# definition, or start the definition with a capitalized indefinite article.
 _DEFINITION = re.compile(
-    r"""^["'”’)*\s,:.-]{0,12}(?:means?\b|refers? to\b|is defined as\b|\([A-Z]{2,6}\)\s*[—–:-])""",
+    r"""^[\s"”’'*,:.-]{0,12}(?:\([^()\n]{1,34}\)\s*)?"""
+    r"""(?:\n\[[^\]\n]{1,48}\]\n|(?i:means?\b|refers? to\b|is defined as\b|is an?\b)|[—–:]\s|An? [a-z])"""
+)
+_DEFINE_QUERY = re.compile(
+    r"\b(?:define|defined|distinguish|types?|meaning|means?|definition|purpose|"
+    r"counts? as|what (?:is|are)|who is|become)\b",
     re.IGNORECASE,
 )
+# Paragraph captions such as "(a) Treatment. (1) ..." are also section headings.
+_HEADING = re.compile(
+    r"(?m)^[ \t]*(?:(?:#{1,6}[ \t]+|§[ \t]*)[^\n]{1,150}"
+    r"|\([a-z]\) [^\n.]{1,90}\.(?= \(1\)))"
+)
+_REFERENCE = re.compile(r"(?:\d{2,}\.\d+|\d+(?:\.\d+){2,})")
 _HEADER = re.compile(r"^\s*\[Source:[^\]\n]{1,900}\]\s*", re.IGNORECASE)
 _MAX_TERMS = 32
 _WIDTH = 560
@@ -43,17 +57,43 @@ def search_terms(query: str) -> list[str]:
         flags=re.IGNORECASE,
     )
     subject = focus[-1] if len(focus) > 1 and len(focus[-1].split()) >= 3 else query
+    subject = re.sub(r"\bcounts? as\b", "", subject, flags=re.IGNORECASE)
     words = [
         w
         for w in _WORD.findall(subject.casefold())
         if len(w) <= 64 and (len(w) > 1 or w.isdigit())
     ]
     useful = [w for w in words if w not in _STOP]
-    return list(dict.fromkeys(useful or words))[:_MAX_TERMS]
+    return list(dict.fromkeys(useful))[:_MAX_TERMS]
 
 
 def _root(word: str) -> str:
     # Match common inflections without a model, keeping short names intact.
+    if word in (
+        "notify",
+        "notification",
+        "notifications",
+        "notified",
+        "notices",
+        "notice",
+    ):
+        return "noti"
+    if word in (
+        "register",
+        "registering",
+        "registered",
+        "registration",
+        "registrations",
+    ):
+        return "regist"
+    if word.endswith("osures") and len(word) >= 8:
+        return word[:-4]
+    if word.endswith("osure") and len(word) >= 7:
+        return word[:-3]
+    if word.endswith("ability") and len(word) >= 10:
+        return word[:-5] + "l"
+    if word.endswith("able") and len(word) >= 7:
+        return word[:-1]
     if word.endswith("ization") and len(word) > 9:
         return word[:-5]
     if word.endswith("ies") and len(word) > 5:
@@ -76,6 +116,11 @@ class _Window:
     terms: Counter[str]
     pairs: set[tuple[str, str]]
     definitions: set[str]
+    headings: set[str]
+    section: bool = False
+    anchor: int | None = None
+    lead: bool = False
+    introduction: bool = False
 
 
 def _windows(
@@ -83,7 +128,11 @@ def _windows(
 ):
     # Overlap windows by half. Only allocate a window when a term matches.
     windows: dict[int, _Window] = {}
+    headings = iter(_HEADING.finditer(text))
+    heading = next(headings, None)
+    previous_heading = None
     last = None
+    run_start = 0
     for hit in pattern.finditer(text):
         term = _root(hit.group().casefold())
         if term not in roots:
@@ -92,16 +141,37 @@ def _windows(
         # A run of the same word does not provide independent support.
         repetition = last is not None and last[0] == term and pos - last[1] < 4
         bucket = pos // (_WIDTH // 2)
-        definition = _DEFINITION.match(text[end : end + 36])
+        if not last or pos - last[1] > 16 or (last[0], term) not in pairs:
+            run_start = pos
+        definition = _DEFINITION.match(text[end : end + 72])
+        while heading and heading.end() <= pos:
+            previous_heading = heading
+            heading = next(headings, None)
+        in_title = heading is not None and heading.start() <= pos
         for key in (bucket - 1, bucket):
             window = windows.get(key)
             if window is None:
-                window = windows[key] = _Window(pos, end, Counter(), set(), set())
+                window = windows[key] = _Window(
+                    pos, end, Counter(), set(), set(), set()
+                )
+            if previous_heading and pos - previous_heading.start() <= _WIDTH:
+                window.introduction = True
             window.end = end
             if not repetition or term not in window.terms:
                 window.terms[term] += 1
             if definition:
                 window.definitions.add(term)
+                prefix = text[max(0, run_start - 28) : run_start]
+                if not prefix or re.search(r"(?:^|[.!?] |\n)[ *#‘“'\"]*$", prefix):
+                    window.lead = True
+                    window.anchor = pos
+                elif window.anchor is None:
+                    window.anchor = pos
+            if in_title:
+                window.headings.add(term)
+                if _REFERENCE.fullmatch(term):
+                    window.section = True
+                    window.anchor = pos
             if last:
                 prev, offset = last
                 if pos - offset <= 16 and (prev, term) in pairs:
@@ -111,16 +181,20 @@ def _windows(
 
 
 def _excerpt(text: str, w: _Window) -> str:
-    if len(text) <= _SNIPPET:
+    # Preserve contiguous source text. Leave room for complete requirements
+    # and enumerated lists in sections while respecting the Hub excerpt cap.
+    size = 2950 if w.headings else _SNIPPET
+    if len(text) <= size:
         return text.strip()
     # Leave more room for the rest of the definition, list, or procedure.
-    margin = 320 if w.definitions else 650
-    start = max(0, min(w.start - margin, len(text) - _SNIPPET))
+    margin = 320 if w.definitions or w.headings else 805
+    focus = w.anchor if w.anchor is not None else w.start
+    start = max(0, min(focus - margin, len(text) - size))
     if start:
         space = text.find(" ", start, w.start)
         if space >= 0:
             start = space + 1
-    end = start + _SNIPPET
+    end = start + size
     if end < len(text):
         cut = text.rfind(" ", max(w.end, end - 80), end)
         if cut > 0:
@@ -138,10 +212,16 @@ def rank_evidence(
     ordered = [_root(w) for w in _WORD.findall(query.casefold()) if w in terms]
     roots = set(ordered)
     pairs = set(pairwise(ordered))
+    # Instructions often omit qualifiers between a verb and its object.
+    if (
+        re.match(r"how (?:do|can|should) (?:I|we)\b", query, re.IGNORECASE)
+        and len(ordered) >= 3
+    ):
+        pairs.add((ordered[0], ordered[2]))
     # Restrict the regex to literal query prefixes and a small set of endings.
     prefixes = {t[:-1] if t.endswith("y") and len(t) >= 4 else t for t in roots}
     pattern = re.compile(
-        r"\b(?:" + "|".join(map(re.escape, sorted(prefixes))) + r")\w{0,6}\b",
+        r"\b(?:" + "|".join(map(re.escape, sorted(prefixes))) + r")\w{0,9}\b",
         re.IGNORECASE,
     )
     documents = []
@@ -160,34 +240,115 @@ def rank_evidence(
         for t in roots
     }
 
-    definition_intent = re.search(
-        r"\b(define|defined|distinguish|types?|meaning|means?|definition|purpose|what is a)\b",
-        query,
+    # A lone incidental term should not establish relevance for a compound
+    # subject. Require a local conjunction before scoring secondary evidence.
+    minimum = min(3, 1 + len(roots) // 2)
+    if not any(
+        len(w.terms) >= minimum or w.section
+        for _, _, windows in documents
+        for w in windows
+    ):
+        # A comparison may need two entries in separate glossaries. Neither
+        # entry alone is enough to answer a question about both subjects.
+        if len(roots) != 2 or not re.search(
+            r"\b(?:compare|distinguish|differentiate|difference)\b",
+            query,
+            re.IGNORECASE,
+        ):
+            return []
+        defined = {
+            root
+            for _, _, windows in documents
+            for w in windows
+            if w.lead
+            for root in w.definitions
+        }
+        if defined != roots:
+            return []
+
+    definition_intent = bool(_DEFINE_QUERY.search(query)) and not re.search(
+        r"\bwhat is the (?:name|title|number) of\b", query, re.IGNORECASE
+    )
+    subject_pair = tuple(ordered[:2])
+    timing = re.search(
+        r"\b(?:when|deadline|due|how long|time limit|how often)\b", query, re.IGNORECASE
+    )
+    duration = re.compile(
+        r"\b(?:within|every|preceding|later than|at least|after|before|maximum of|minimum of)\s+(?:the\s+)?"
+        r"(?:\d+|one|two|three|six|twelve)\s+(?:(?:calendar|business)\s+)?"
+        r"(?:hours?|days?|weeks?|months?|years?)\b",
         re.IGNORECASE,
     )
 
-    def score(w: _Window) -> float:
+    # For negative constraints the named term may appear in a later
+    # example under the heading which explains the alternative.
+    constraint = re.search(
+        r"\b(?:without|instead of|alternative to)\s+(?:(?:a|an|the)\s+)?(\w+)",
+        query,
+        re.IGNORECASE,
+    )
+    focus = _root(constraint[1].casefold()) if constraint else None
+
+    def score(w: _Window, text: str) -> float:
         # Saturate repeated terms. Two nearby uses are useful, but a long
         # keyword list cannot outweigh coverage of the whole question.
         unique = math.fsum(weights[t] + 0.8 * min(n - 1, 2) for t, n in w.terms.items())
         phrase = math.fsum(weights[a] + weights[b] for a, b in w.pairs)
-        # Give direct definitions priority over scattered references.
-        defining = sum(1 for a, b in w.pairs if b in w.definitions)
-        define = 14 if definition_intent else 1
-        return unique + 0.55 * phrase + define * len(w.definitions) + 5 * defining
+        # A question often leads with the subject before adding qualifications.
+        if subject_pair in w.pairs:
+            phrase += weights[ordered[0]] + weights[ordered[1]]
+        # Exact phrases and standalone definitions can supply one side of a
+        # comparison even when the remaining terms occur in another chapter.
+        defining = sum(1 for _, term in w.pairs if term in w.definitions)
+        definition = 5 * defining
+        if w.definitions:
+            if definition_intent and (defining or w.lead or len(w.terms) >= minimum):
+                definition += 21 if w.lead else 12
+            else:
+                definition += 1
+
+        # A heading matched by number identifies the main clause, whereas
+        # ordinary title words are weaker evidence, especially in glossaries.
+        title = 0.6 * len(w.headings) + 32 * w.section
+        if w.headings and len(roots) >= 3 and not definition_intent:
+            title += max(weights[t] for t in w.headings)
+            if len(w.headings) >= 2 and len(w.terms) >= 3:
+                title += 5
+        if w.start < _WIDTH:
+            if w.pairs:
+                title += 3
+            elif w.headings and len(w.terms) >= 2:
+                title += 4
+        if w.introduction and len(w.terms) >= 2:
+            title += 3
+
+        intent = 3 * weights[focus] if focus and focus in w.terms else 0
+        if timing and not definition_intent and (w.pairs or len(w.terms) >= minimum):
+            nearby = text[max(0, w.start - 250) : w.end + 1250]
+            if duration.search(nearby):
+                intent += 14
+        return unique + 0.55 * phrase + definition + title + intent
 
     candidates = []
     for chunk_id, text, windows in documents:
         # Long chapters frequently appear in overlapping uploads. Keep
         # alternative windows so a duplicate need not waste a result slot.
-        for window in sorted(windows, key=score, reverse=True)[:12]:
-            candidates.append((score(window), chunk_id, text, window))
+        scored = [(score(w, text), w) for w in windows]
+        for value, window in sorted(scored, key=lambda x: -x[0])[:12]:
+            candidates.append((value, chunk_id, text, window))
     candidates.sort(key=lambda c: (-c[0], c[1]))
     answers = []
     seen = []
-    selected = set()
+    selected: dict[str, list[int]] = {}
     for value, chunk_id, text, best in candidates:
-        if chunk_id in selected:
+        previous = selected.get(chunk_id, [])
+        # Distinct clauses can be thousands of words apart in the same chapter.
+        # Allow one additional, non-adjacent match for a phrase or section opening.
+        if previous and (
+            len(previous) >= 2
+            or not (best.pairs or (best.introduction and len(best.terms) >= 2))
+            or abs(previous[0] - best.start) < 3000
+        ):
             continue
         snippet = _excerpt(text, best)
         words = snippet.casefold().split()
@@ -196,7 +357,7 @@ def rank_evidence(
             len(key & prior) > 0.7 * min(len(key), len(prior)) for prior in seen
         ):
             answers.append((chunk_id, value, snippet))
-            selected.add(chunk_id)
+            selected.setdefault(chunk_id, []).append(best.start)
             seen.append(key)
             if len(answers) == k:
                 break
