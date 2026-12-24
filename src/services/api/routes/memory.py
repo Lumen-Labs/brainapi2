@@ -10,7 +10,7 @@ from src.core.intent.lock import WriteLockBusy, brain_save_lock
 from src.core.intent.models import CorrectResult, FactInput, RecallResult, SaveResult
 from src.core.intent.reconcile import save_facts
 from src.core.intent.replay import RequestIdReused, RequestInProgress, run_once
-from src.core.intent.service import correct_fact, recall_facts
+from src.core.intent.service import CorrectRefused, correct_fact, recall_facts
 from src.core.intent.status import intent_fact_from_row
 from src.core.verification.service import FactNotFound
 from src.services.api.dependencies import get_brain_id
@@ -208,4 +208,12 @@ def correct_memory(
             code="fact_not_found",
             message="No fact with that fact_id exists in this brain.",
             resolution="Look up the current fact and use its fact_id.",
+        ) from exc
+    except CorrectRefused as exc:
+        raise CodedHTTPException(
+            status_code=409,
+            detail=str(exc),
+            code=exc.code,
+            message=str(exc),
+            resolution=exc.hint or "Look up the current fact and use its fact_id.",
         ) from exc

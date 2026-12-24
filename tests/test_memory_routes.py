@@ -188,8 +188,22 @@ class MemoryRouteTests(unittest.TestCase):
 
     def test_correct_without_a_replacement_rejects_the_fact(self):
         old = self.save("Alice lives in Paris").json()["results"][0]["fact"]["fact_id"]
+        live = [
+            chunk
+            for chunk in self.data.chunks
+            if (chunk.metadata or {}).get("fact_id") == old
+            and not (chunk.metadata or {}).get("superseded_at")
+        ]
+        self.assertTrue(live)
         body = self.correct(old).json()
         self.assertEqual((body["fact"]["status"], body["stored_chars"]), ("rejected", 0))
+        stale = [
+            chunk
+            for chunk in self.data.chunks
+            if (chunk.metadata or {}).get("fact_id") == old
+            and not (chunk.metadata or {}).get("superseded_at")
+        ]
+        self.assertEqual(stale, [])
 
     def test_correct_refuses_verified_and_unknown_facts(self):
         old = self.save("Alice lives in Paris").json()["results"][0]["fact"]["fact_id"]

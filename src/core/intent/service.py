@@ -40,6 +40,15 @@ from src.core.verification.facts import UNVERIFIED
 from src.core.verification.service import FactNotFound, apply_verification_action
 
 
+class CorrectRefused(Exception):
+    """Raised when an agent tries to change a verified or non-current fact."""
+
+    def __init__(self, code: str, message: str, *, hint: str | None = None):
+        super().__init__(message)
+        self.code = code
+        self.hint = hint
+
+
 def _as_of_instant(value: Any) -> datetime | None:
     try:
         return optional_instant(value, name="as_of")
@@ -637,7 +646,7 @@ def check_claim(
     return result
 
 
-def _load_target(
+def load_correct_target(
     graph: Any,
     brain_id: str,
     fact_id: str | None,
@@ -684,6 +693,98 @@ def _load_target(
     return row
 
 
+def _matching_correction_retry(
+    graph: Any,
+    brain_id: str,
+    previous: Any,
+    correction_text: str,
+) -> CorrectResult | None:
+    if not (
+        correction_text
+        and previous.status == "superseded"
+        and previous.superseded_by
+    ):
+        return None
+    existing_row = graph.get_fact_record(previous.superseded_by, brain_id)
+    if existing_row is None:
+        return None
+    existing = intent_fact_from_row(existing_row)
+    wanted = parse_fact_text(correction_text)
+    if previous.subject:
+        wanted.subject = previous.subject
+    if previous.predicate:
+        wanted.predicate = previous.predicate
+    if _same_triple(wanted, existing) and _same_object(wanted, existing):
+        return CorrectResult(
+            text=f"Already corrected {previous.natural_id()} → {existing.natural_id()}",
+            brain_id=brain_id,
+            fact=existing,
+            previous=previous,
+            superseded=[previous.fact_id],
+        )
+    return None
+
+
+def _refuse_if_not_agent_correctable(previous: Any) -> None:
+    if previous.status == "verified":
+        raise CorrectRefused(
+            "verified_fact",
+            "This fact is verified, so an agent cannot change it.",
+            hint="Ask a person to review it in the dashboard.",
+        )
+    if previous.status != "unverified":
+        raise CorrectRefused(
+            "fact_not_current",
+            "This fact has already changed.",
+            hint="Look up the current fact and use its fact_id.",
+        )
+
+
+def _reject_without_replacement(
+    graph: Any,
+    data: Any | None,
+    brain_id: str,
+    previous: Any,
+    details: tuple[dict[str, Any], str, str, str],
+) -> CorrectResult:
+    row, writer, reason_text, stamp = details
+    apply_verification_action(
+        graph,
+        fact_id=previous.fact_id,
+        brain_id=brain_id,
+        action="reject",
+        verified_by=writer,
+        verification_source=previous.source.doc or previous.source.url,
+        note=reason_text,
+    )
+    closed = graph.get_fact_record(previous.fact_id, brain_id) or row
+    props = _properties_map(closed)
+    if not props.get("retired_reason"):
+        graph.update_properties(
+            previous.fact_id,
+            closed.get("kind") or "relationship",
+            brain_id=brain_id,
+            new_properties={"retired_reason": reason_text},
+        )
+        closed = graph.get_fact_record(previous.fact_id, brain_id) or closed
+    updated = intent_fact_from_row(closed)
+    _retire_passages(
+        data,
+        brain_id=brain_id,
+        fact_ids=[updated.fact_id],
+        closed_at=stamp,
+        superseded_by=None,
+    )
+    heading = f"Rejected {updated.natural_id()} ({reason_text})"
+    return CorrectResult(
+        text=heading,
+        brain_id=brain_id,
+        fact=updated,
+        previous=previous,
+        superseded=[updated.fact_id],
+    )
+
+
 def correct_fact(
     *,
     reason: str,
@@ -701,62 +802,26 @@ def correct_fact(
     reason_text = (reason or "").strip()
     if not reason_text:
         raise ValueError("reason is required")
-    row = _load_target(graph, brain_id, fact_id, text)
+    row = load_correct_target(graph, brain_id, fact_id, text)
     previous = intent_fact_from_row(row)
     writer = writer or writer_from_token(token, brain_id)
     stamp = format_instant(utc_now())
     correction_text = (correction or "").strip()
     lock_uuid = str(row.get("subject_uuid") or "")
     with subject_write_lock(brain_id, lock_uuid, previous.predicate or ""):
-        if (
-            correction_text
-            and previous.status == "superseded"
-            and previous.superseded_by
-        ):
-            existing_row = graph.get_fact_record(previous.superseded_by, brain_id)
-            if existing_row is not None:
-                existing = intent_fact_from_row(existing_row)
-                wanted = parse_fact_text(correction_text)
-                if previous.subject:
-                    wanted.subject = previous.subject
-                if previous.predicate:
-                    wanted.predicate = previous.predicate
-                if _same_triple(wanted, existing) and _same_object(wanted, existing):
-                    return CorrectResult(
-                        text=f"Already corrected {previous.natural_id()} → {existing.natural_id()}",
-                        brain_id=brain_id,
-                        fact=existing,
-                        previous=previous,
-                        superseded=[previous.fact_id],
-                    )
+        retried = _matching_correction_retry(
+            graph, brain_id, previous, correction_text
+        )
+        if retried is not None:
+            return retried
+        _refuse_if_not_agent_correctable(previous)
         if not correction_text:
-            apply_verification_action(
+            return _reject_without_replacement(
                 graph,
-                fact_id=previous.fact_id,
-                brain_id=brain_id,
-                action="reject",
-                verified_by=writer,
-                verification_source=previous.source.doc or previous.source.url,
-                note=reason_text,
-            )
-            closed = graph.get_fact_record(previous.fact_id, brain_id) or row
-            props = _properties_map(closed)
-            if not props.get("retired_reason"):
-                graph.update_properties(
-                    previous.fact_id,
-                    closed.get("kind") or "relationship",
-                    brain_id=brain_id,
-                    new_properties={"retired_reason": reason_text},
-                )
-                closed = graph.get_fact_record(previous.fact_id, brain_id) or closed
-            updated = intent_fact_from_row(closed)
-            heading = f"Rejected {updated.natural_id()} ({reason_text})"
-            return CorrectResult(
-                text=heading,
-                brain_id=brain_id,
-                fact=updated,
-                previous=previous,
-                superseded=[updated.fact_id],
+                data,
+                brain_id,
+                previous,
+                (row, writer, reason_text, stamp),
             )
 
         parsed = parse_fact_text(correction_text)

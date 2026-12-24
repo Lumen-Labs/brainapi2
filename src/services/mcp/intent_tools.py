@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from src.core.intent.brain import BrainResolutionError, resolve_brain
 from src.core.intent.format import estimate_tokens
+from src.core.intent.lock import WriteLockBusy, brain_save_lock
 from src.core.intent.models import (
     CheckResult,
     CorrectResult,
@@ -20,7 +21,14 @@ from src.core.intent.models import (
 from src.core.intent.index import default_index
 from src.core.intent.models import FactInput
 from src.core.intent.reconcile import save_facts
-from src.core.intent.service import check_claim, correct_fact, recall_facts
+from src.core.intent.service import (
+    CorrectRefused,
+    check_claim,
+    correct_fact,
+    load_correct_target,
+    recall_facts,
+)
+from src.core.intent.status import intent_fact_from_row
 from src.core.verification.service import FactNotFound
 from src.services.mcp.utils import guard_brainpat
 
@@ -268,6 +276,43 @@ def _check_sync(claim: str, as_of: str, brain_id: str) -> Any:
         return _error(CheckResult, "check_failed", f"Could not check that claim: {exc}")
 
 
+def _correct_current_fact(
+    graph: Any,
+    data: Any,
+    brain_id: str,
+    request: tuple[str, str, str, str],
+) -> Any:
+    fact_id, text, correction, reason = request
+    row = load_correct_target(graph, brain_id, fact_id or None, text or None)
+    current = intent_fact_from_row(row)
+    if current.status == "verified":
+        return _error(
+            CorrectResult,
+            "verified_fact",
+            "This fact is verified, so an agent cannot change it.",
+            hint="Ask a person to review it in the dashboard.",
+        )
+    if current.status != "unverified":
+        return _error(
+            CorrectResult,
+            "fact_not_current",
+            "This fact has already changed.",
+            hint="Look up the current fact and use its fact_id.",
+        )
+    result = correct_fact(
+        reason=reason,
+        brain_id=brain_id,
+        token=_auth_token(),
+        fact_id=current.fact_id,
+        correction=correction or None,
+        graph=graph,
+        data=data,
+        index=default_index(),
+        only_target=True,
+    )
+    return _result(_dump(result))
+
+
 def _correct_sync(
     fact_id: str,
     text: str,
@@ -278,19 +323,11 @@ def _correct_sync(
     try:
         resolved = _resolve(brain_id)
         graph, data = _graph_and_data()
-        result = correct_fact(
-            reason=reason,
-            brain_id=resolved,
-            token=_auth_token(),
-            fact_id=fact_id or None,
-            text=text or None,
-            correction=correction or None,
-            graph=graph,
-            data=data,
-            index=default_index(),
-        )
-        return _result(_dump(result))
-    except BrainResolutionError as exc:
+        with brain_save_lock(resolved):
+            return _correct_current_fact(
+                graph, data, resolved, (fact_id, text, correction, reason)
+            )
+    except (BrainResolutionError, CorrectRefused) as exc:
         return _error(CorrectResult, exc.code, str(exc), exc.hint)
     except FactNotFound:
         return _error(
@@ -298,6 +335,13 @@ def _correct_sync(
             "fact_not_found",
             "No matching fact to correct.",
             hint="Pass fact_id from recall, or the exact fact text.",
+        )
+    except WriteLockBusy as exc:
+        return _error(
+            CorrectResult,
+            "request_in_progress",
+            str(exc) or "Another save is still running for this brain.",
+            hint="Wait a few seconds, then retry.",
         )
     except ValueError as exc:
         return _error(CorrectResult, "invalid_argument", str(exc))
