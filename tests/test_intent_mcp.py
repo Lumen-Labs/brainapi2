@@ -44,7 +44,7 @@ from src.core.intent.parse import tokenize
 from src.core.intent.brain import BrainResolutionError, resolve_brain
 from src.core.intent.parse import parse_fact_text, parse_fact_text_regex
 from src.core.intent.retire import RetireLookupError, apply_open_update
-from src.core.intent.service import check_claim, correct_fact, recall_facts, remember_fact
+from src.core.intent.service import CorrectRefused, check_claim, correct_fact, recall_facts, remember_fact
 
 _LLM_DISABLED = patch("src.core.intent.parse._configured_llm", return_value=None)
 _LLM_DISABLED.start()
@@ -1100,6 +1100,340 @@ class IntentMcpToolE2ETests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("MATCH", as_of_answer.content[0].text)
         self.assertNotIn("SELECT", as_of_answer.content[0].text)
         self.assertNotIn("brain_id", as_of_answer.content[0].text.lower())
+
+
+class IntentCorrectGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.graph = FakeGraph()
+        self.data = FakeData([FakeBrain("alpha", "pat-alpha")])
+        self.token = "pat-alpha"
+        self.brain_id = "alpha"
+
+    def _remember(self, fact, source="handbook.md", **kwargs):
+        return remember_fact(
+            fact=fact,
+            source=source,
+            brain_id=self.brain_id,
+            token=self.token,
+            graph=self.graph,
+            data=self.data,
+            **kwargs,
+        )
+
+    def _live_passages(self, fact_id):
+        chunks, _total = self.data.get_text_chunks(
+            brain_id=self.brain_id, limit=20, metadata_eq={"fact_id": fact_id}
+        )
+        return [
+            chunk
+            for chunk in chunks
+            if not (chunk.metadata or {}).get("superseded_at")
+        ]
+
+    def test_correct_without_correction_retires_passages(self):
+        remembered = self._remember("Alice lives in Paris")
+        self.assertTrue(self._live_passages(remembered.fact.fact_id))
+        result = correct_fact(
+            reason="no longer true",
+            brain_id=self.brain_id,
+            token=self.token,
+            fact_id=remembered.fact.fact_id,
+            graph=self.graph,
+            data=self.data,
+        )
+        self.assertEqual(result.fact.status, "rejected")
+        self.assertEqual(self._live_passages(remembered.fact.fact_id), [])
+        chunks, _total = self.data.get_text_chunks(
+            brain_id=self.brain_id,
+            limit=20,
+            metadata_eq={"fact_id": remembered.fact.fact_id},
+        )
+        self.assertTrue(chunks)
+        self.assertTrue(
+            all((chunk.metadata or {}).get("superseded_at") for chunk in chunks)
+        )
+        self.assertTrue(all((chunk.metadata or {}).get("valid_to") for chunk in chunks))
+
+    def test_correct_with_replacement_still_retires_passages(self):
+        remembered = self._remember("Alice lives in Paris")
+        self.assertTrue(self._live_passages(remembered.fact.fact_id))
+        correct_fact(
+            reason="moved",
+            brain_id=self.brain_id,
+            token=self.token,
+            fact_id=remembered.fact.fact_id,
+            correction="Alice lives in London",
+            graph=self.graph,
+            data=self.data,
+        )
+        self.assertEqual(self._live_passages(remembered.fact.fact_id), [])
+
+    def test_correct_fact_refuses_verified_facts_but_humans_can_reject(self):
+        remembered = self._remember("Alice lives in Paris")
+        apply_verification_action(
+            self.graph,
+            fact_id=remembered.fact.fact_id,
+            brain_id=self.brain_id,
+            action="verify",
+            verified_by="analyst",
+            verification_source="hr",
+        )
+        with self.assertRaises(CorrectRefused) as verified:
+            correct_fact(
+                reason="moved",
+                brain_id=self.brain_id,
+                token=self.token,
+                fact_id=remembered.fact.fact_id,
+                correction="Alice lives in London",
+                graph=self.graph,
+                data=self.data,
+            )
+        self.assertEqual(verified.exception.code, "verified_fact")
+        with self.assertRaises(CorrectRefused) as rejected:
+            correct_fact(
+                reason="no longer true",
+                brain_id=self.brain_id,
+                token=self.token,
+                fact_id=remembered.fact.fact_id,
+                graph=self.graph,
+                data=self.data,
+            )
+        self.assertEqual(rejected.exception.code, "verified_fact")
+        row = self.graph.get_fact_record(remembered.fact.fact_id, self.brain_id)
+        self.assertEqual((row["properties"] or {}).get("verification_state"), "verified")
+        self.assertFalse((row["properties"] or {}).get("invalid_at"))
+        apply_verification_action(
+            self.graph,
+            fact_id=remembered.fact.fact_id,
+            brain_id=self.brain_id,
+            action="reject",
+            verified_by="analyst",
+            note="human review",
+        )
+        rejected_row = self.graph.get_fact_record(remembered.fact.fact_id, self.brain_id)
+        self.assertEqual(
+            (rejected_row["properties"] or {}).get("verification_state"), "rejected"
+        )
+
+    def test_correct_fact_refuses_superseded_and_rejected_facts(self):
+        remembered = self._remember("Alice lives in Paris")
+        correct_fact(
+            reason="moved",
+            brain_id=self.brain_id,
+            token=self.token,
+            fact_id=remembered.fact.fact_id,
+            correction="Alice lives in London",
+            graph=self.graph,
+            data=self.data,
+        )
+        with self.assertRaises(CorrectRefused) as superseded:
+            correct_fact(
+                reason="try again",
+                brain_id=self.brain_id,
+                token=self.token,
+                fact_id=remembered.fact.fact_id,
+                correction="Alice lives in Oslo",
+                graph=self.graph,
+                data=self.data,
+            )
+        self.assertEqual(superseded.exception.code, "fact_not_current")
+        other = self._remember("Bob lives in Lyon")
+        correct_fact(
+            reason="left",
+            brain_id=self.brain_id,
+            token=self.token,
+            fact_id=other.fact.fact_id,
+            graph=self.graph,
+            data=self.data,
+        )
+        with self.assertRaises(CorrectRefused) as rejected:
+            correct_fact(
+                reason="rewrite",
+                brain_id=self.brain_id,
+                token=self.token,
+                fact_id=other.fact.fact_id,
+                correction="Bob lives in Nice",
+                graph=self.graph,
+                data=self.data,
+            )
+        self.assertEqual(rejected.exception.code, "fact_not_current")
+
+    def test_matching_retry_of_a_superseded_correction_stays_idempotent(self):
+        remembered = self._remember("Alice lives in Paris")
+        first = correct_fact(
+            reason="moved",
+            brain_id=self.brain_id,
+            token=self.token,
+            fact_id=remembered.fact.fact_id,
+            correction="Alice lives in London",
+            graph=self.graph,
+            data=self.data,
+        )
+        again = correct_fact(
+            reason="moved",
+            brain_id=self.brain_id,
+            token=self.token,
+            fact_id=remembered.fact.fact_id,
+            correction="Alice lives in London",
+            graph=self.graph,
+            data=self.data,
+        )
+        self.assertEqual(again.fact.fact_id, first.fact.fact_id)
+        self.assertIn("Already corrected", again.text)
+
+
+class IntentMcpCorrectGuardTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.graph = FakeGraph()
+        self.data = FakeData([FakeBrain("alpha", "pat-alpha")])
+
+    def _patches(self):
+        from src.services.mcp import intent_tools as tools
+
+        return (
+            patch.object(tools, "_graph_and_data", lambda: (self.graph, self.data)),
+            patch.object(tools, "_auth_token", return_value="pat-alpha"),
+            patch.object(tools, "guard_brainpat", _guard),
+        )
+
+    async def _remember(self, fact, **kwargs):
+        from src.services.mcp import intent_tools as tools
+
+        return await tools.brainapi_remember(fact=fact, source="hr-handbook", **kwargs)
+
+    async def test_mcp_correct_refuses_to_overwrite_or_reject_a_verified_fact(self):
+        from src.services.mcp import intent_tools as tools
+
+        with contextlib.ExitStack() as stack:
+            for item in self._patches():
+                stack.enter_context(item)
+            remembered = await self._remember("Alice lives in Paris")
+            fact_id = remembered.structuredContent["fact"]["fact_id"]
+            apply_verification_action(
+                self.graph,
+                fact_id=fact_id,
+                brain_id="alpha",
+                action="verify",
+                verified_by="analyst",
+                verification_source="hr",
+            )
+            overwrite = await tools.brainapi_correct(
+                reason="moved",
+                fact_id=fact_id,
+                correction="Alice lives in London",
+            )
+            reject = await tools.brainapi_correct(reason="no longer true", fact_id=fact_id)
+        self.assertEqual(overwrite.structuredContent["code"], "verified_fact")
+        self.assertEqual(reject.structuredContent["code"], "verified_fact")
+        row = self.graph.get_fact_record(fact_id, "alpha")
+        self.assertEqual((row["properties"] or {}).get("verification_state"), "verified")
+        self.assertFalse((row["properties"] or {}).get("invalid_at"))
+        self.assertEqual(row["object_name"], "Paris")
+
+    async def test_mcp_correct_refuses_non_current_facts(self):
+        from src.services.mcp import intent_tools as tools
+
+        with contextlib.ExitStack() as stack:
+            for item in self._patches():
+                stack.enter_context(item)
+            remembered = await self._remember("Alice lives in Paris")
+            fact_id = remembered.structuredContent["fact"]["fact_id"]
+            changed = await tools.brainapi_correct(
+                reason="moved",
+                fact_id=fact_id,
+                correction="Alice lives in London",
+            )
+            stale = await tools.brainapi_correct(
+                reason="moved again",
+                fact_id=fact_id,
+                correction="Alice lives in Oslo",
+            )
+            rejected = await self._remember("Bob lives in Lyon")
+            rejected_id = rejected.structuredContent["fact"]["fact_id"]
+            await tools.brainapi_correct(reason="left", fact_id=rejected_id)
+            rewrite = await tools.brainapi_correct(
+                reason="rewrite",
+                fact_id=rejected_id,
+                correction="Bob lives in Nice",
+            )
+        self.assertEqual(changed.structuredContent["fact"]["object"], "London")
+        self.assertEqual(stale.structuredContent["code"], "fact_not_current")
+        self.assertEqual(rewrite.structuredContent["code"], "fact_not_current")
+        current = [
+            self.graph.nodes[object_uuid].name
+            for _subject, predicate, object_uuid in self.graph.edges
+            if predicate.name == "LIVES_IN"
+            and not (predicate.properties or {}).get("invalid_at")
+            and (predicate.properties or {}).get("verification_state") != "rejected"
+        ]
+        self.assertEqual(sorted(current), ["London"])
+
+    async def test_mcp_correct_uses_brain_save_lock_and_only_target(self):
+        from src.core.intent.lock import brain_save_lock
+        from src.services.mcp import intent_tools as tools
+
+        seen = {}
+        real_correct = tools.correct_fact
+        lock_brains = []
+
+        def tracking_lock(brain_id):
+            lock_brains.append(brain_id)
+            return brain_save_lock(brain_id)
+
+        def tracking_correct(**kwargs):
+            seen.update(kwargs)
+            return real_correct(**kwargs)
+
+        with contextlib.ExitStack() as stack:
+            for item in self._patches():
+                stack.enter_context(item)
+            stack.enter_context(patch.object(tools, "brain_save_lock", tracking_lock))
+            stack.enter_context(patch.object(tools, "correct_fact", tracking_correct))
+            remembered = await self._remember("Alice lives in Paris")
+            fact_id = remembered.structuredContent["fact"]["fact_id"]
+            result = await tools.brainapi_correct(
+                reason="moved",
+                fact_id=fact_id,
+                correction="Alice lives in London",
+            )
+        self.assertEqual(result.structuredContent["fact"]["object"], "London")
+        self.assertEqual(lock_brains, ["alpha"])
+        self.assertTrue(seen.get("only_target"))
+        self.assertEqual(seen.get("fact_id"), fact_id)
+
+    async def test_mcp_correct_does_not_retire_a_verified_sibling(self):
+        from src.services.mcp import intent_tools as tools
+
+        with contextlib.ExitStack() as stack:
+            for item in self._patches():
+                stack.enter_context(item)
+            verified = await self._remember("Alice lives in Paris")
+            verified_id = verified.structuredContent["fact"]["fact_id"]
+            apply_verification_action(
+                self.graph,
+                fact_id=verified_id,
+                brain_id="alpha",
+                action="verify",
+                verified_by="analyst",
+                verification_source="hr",
+            )
+            sibling = await tools.brainapi_remember(
+                fact="Alice lives in London",
+                source="hr-handbook",
+                separate_from=[verified_id],
+            )
+            sibling_id = sibling.structuredContent["fact"]["fact_id"]
+            changed = await tools.brainapi_correct(
+                reason="moved",
+                fact_id=sibling_id,
+                correction="Alice lives in Oslo",
+            )
+        self.assertEqual(changed.structuredContent["superseded"], [sibling_id])
+        verified_row = self.graph.get_fact_record(verified_id, "alpha")
+        self.assertFalse((verified_row["properties"] or {}).get("valid_to"))
+        self.assertEqual(
+            (verified_row["properties"] or {}).get("verification_state"), "verified"
+        )
 
 
 class IntentAgentE2ETests(unittest.TestCase):
