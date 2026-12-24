@@ -91,9 +91,9 @@ def _root(word: str) -> str:
     if word.endswith("osure") and len(word) >= 7:
         return word[:-3]
     if word.endswith("ability") and len(word) >= 10:
-        return word[:-5] + "l"
+        return word[:-5]
     if word.endswith("able") and len(word) >= 7:
-        return word[:-1]
+        return word[:-2]
     if word.endswith("ization") and len(word) > 9:
         return word[:-5]
     if word.endswith("ies") and len(word) > 5:
@@ -184,13 +184,16 @@ def _excerpt(text: str, w: _Window) -> str:
     # Preserve contiguous source text. Leave room for complete requirements
     # and enumerated lists in sections while respecting the Hub excerpt cap.
     size = 2950 if w.headings else _SNIPPET
-    if len(text) <= size:
-        return text.strip()
     # Leave more room for the rest of the definition, list, or procedure.
     margin = 320 if w.definitions or w.headings else 805
     focus = w.anchor if w.anchor is not None else w.start
-    start = max(0, min(focus - margin, len(text) - size))
-    if start:
+    start = max(0, min(w.start, focus - margin, len(text) - size))
+    # Do not cut through a short heading immediately before the first hit.
+    if start and w.headings and w.start - start < 150:
+        line = text.rfind("\n", 0, w.start) + 1
+        if w.start - line <= 150:
+            start = min(line, start)
+    if start and text[start - 1] != "\n":
         space = text.find(" ", start, w.start)
         if space >= 0:
             start = space + 1
@@ -199,7 +202,18 @@ def _excerpt(text: str, w: _Window) -> str:
         cut = text.rfind(" ", max(w.end, end - 80), end)
         if cut > 0:
             end = cut
-    return text[start:end].strip()
+    snippet = text[start:end]
+    # The Hub counts UTF-16 code units. For supplementary characters, trim
+    # either side of the match without splitting a pair or losing the anchor.
+    if len(snippet) > 1500 and not snippet.isascii():
+        encoded = snippet.encode("utf-16-le")
+        if len(encoded) > 6000:
+            left = len(text[start : w.start].encode("utf-16-le"))
+            offset = min(max(0, left - 1200), len(encoded) - 6000)
+            snippet = encoded[offset : offset + 6000].decode(
+                "utf-16-le", errors="ignore"
+            )
+    return snippet.strip()
 
 
 def rank_evidence(
@@ -242,19 +256,23 @@ def rank_evidence(
 
     # A lone incidental term should not establish relevance for a compound
     # subject. Require a local conjunction before scoring secondary evidence.
+    comparison = re.search(
+        r"\b(?:compare|distinguish|differentiate|difference)\b", query, re.IGNORECASE
+    )
+    reference = re.search(
+        r"§|\b(?:section|clause|rule|standard|regulation|criterion|cfr|part)\b",
+        query,
+        re.IGNORECASE,
+    )
     minimum = min(3, 1 + len(roots) // 2)
     if not any(
-        len(w.terms) >= minimum or w.section
+        len(w.terms) >= minimum or (reference and w.section)
         for _, _, windows in documents
         for w in windows
     ):
         # A comparison may need two entries in separate glossaries. Neither
         # entry alone is enough to answer a question about both subjects.
-        if len(roots) != 2 or not re.search(
-            r"\b(?:compare|distinguish|differentiate|difference)\b",
-            query,
-            re.IGNORECASE,
-        ):
+        if len(roots) != 2 or not comparison:
             return []
         defined = {
             root
@@ -302,14 +320,20 @@ def rank_evidence(
         defining = sum(1 for _, term in w.pairs if term in w.definitions)
         definition = 5 * defining
         if w.definitions:
-            if definition_intent and (defining or w.lead or len(w.terms) >= minimum):
+            if definition_intent and (
+                defining
+                or (w.lead and (comparison or reference))
+                or len(w.terms) >= minimum
+            ):
                 definition += 21 if w.lead else 12
             else:
                 definition += 1
 
         # A heading matched by number identifies the main clause, whereas
         # ordinary title words are weaker evidence, especially in glossaries.
-        title = 0.6 * len(w.headings) + 32 * w.section
+        title = 0.6 * len(w.headings) + (
+            32 if w.section and (reference or len(w.terms) >= minimum) else 0
+        )
         if w.headings and len(roots) >= 3 and not definition_intent:
             title += max(weights[t] for t in w.headings)
             if len(w.headings) >= 2 and len(w.terms) >= 3:

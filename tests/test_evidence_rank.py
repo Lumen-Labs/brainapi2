@@ -162,3 +162,44 @@ def test_inflections_keep_the_subject_with_its_requirement():
     ]
     hits = rank_evidence("When do we register and give notice?", rows, 1)
     assert hits and hits[0][0] == "chapter"
+
+
+def test_common_inflections_retain_literal_prefixes():
+    for word in ("reliability", "availability", "portability", "portable"):
+        assert rank_evidence(word, [("entry", word)], 1)
+    assert rank_evidence("reliability", [("entry", "reliable")], 1)
+
+
+def test_single_word_glossary_entry_cannot_outrank_the_compound_subject():
+    rows = [
+        ("other", "Lunar means belonging to the Moon."),
+        ("actual", "A lunar eclipse occurs when Earth blocks sunlight."),
+    ]
+    assert rank_evidence("What is a lunar eclipse?", rows, 1)[0][0] == "actual"
+
+
+def test_unrelated_decimal_heading_does_not_override_abstention():
+    rows = [("book", "### 12.5 Model history\nOverview of the product.")]
+    assert not rank_evidence("What does 12.5 percent of an estate mean?", rows, 1)
+    assert rank_evidence("What is in section 12.5?", rows, 1)
+
+
+def test_long_snippet_keeps_the_subject_before_a_later_definition():
+    header = "### Pump inspection\n"
+    text = (
+        header
+        + "Record results. " * 26
+        + "Pressure means load per area. "
+        + "Details. " * 420
+    )
+    [(key, _, snippet)] = rank_evidence(
+        "What is pump inspection pressure?", [("rule", text)], 1
+    )
+    assert key == "rule" and header in snippet and "Pressure means" in snippet
+
+
+def test_utf16_budget_preserves_the_match_on_either_edge():
+    for text in ("### Topic\n" + "🦋" * 2900, "🦋" * 2900 + "\n### Topic"):
+        [(_, _, snippet)] = rank_evidence("Topic", [("entry", text)], 1)
+        assert snippet in text and "Topic" in snippet
+        assert len(snippet.encode("utf-16-le")) <= 6000
