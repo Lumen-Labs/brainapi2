@@ -80,6 +80,16 @@ def predicate(query):
             parts.append('(document #> %s::text[]) = %s::jsonb')
             values.extend([key.split('.'), json.dumps(value)])
         else:
+            # Task polling performs one lookup per run. Match the primary
+            # key or the existing expression index before inspecting JSONB.
+            # Keep the containment check so text and numeric IDs stay distinct.
+            if isinstance(value, str):
+                if key == '_id':
+                    parts.append('id = %s')
+                    values.append(value)
+                elif key in ('task_id', 'source_id', 'operation_id', 'import_id'):
+                    parts.append('(document->>%s) = %s')
+                    values.extend([key, value])
             parts.append('document @> %s::jsonb')
             values.append(json.dumps({key: value}))
     return ' AND '.join(parts) or 'TRUE', values

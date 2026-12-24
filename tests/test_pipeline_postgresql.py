@@ -13,7 +13,7 @@ from src.core.saving.pipeline_store import DDL, PostgreSQLCollection, predicate
 def test_pipeline_query_operators_are_parameterized():
     clause, args = predicate({'task_id': "quote'", '$or': [{'status': {'$nin': ['failed']}}, {'lease': {'$exists': False}}]})
     assert "quote'" not in clause
-    assert "quote'" in args[0]
+    assert "quote'" in args
     with pytest.raises(ValueError):
         predicate({'status': {'$unsupported': 1}})
 
@@ -111,8 +111,8 @@ def test_usage_export_ack_and_dispatch_lease(store):
 
 def test_nested_state_predicate_uses_bound_json_path():
     clause, args = predicate({"_id": "root", "sync.state": "planned"})
-    assert clause == "document @> %s::jsonb AND (document #> %s::text[]) = %s::jsonb"
-    assert args == ['{"_id": "root"}', ["sync", "state"], '"planned"']
+    assert clause == "id = %s AND document @> %s::jsonb AND (document #> %s::text[]) = %s::jsonb"
+    assert args == ["root", '{"_id": "root"}', ["sync", "state"], '"planned"']
 
 
 def test_nested_terminal_state_compare_and_swap(store):
@@ -123,3 +123,30 @@ def test_nested_terminal_state_compare_and_swap(store):
     assert roots.update_one(query, {"$set": {"sync": winner}}).matched_count == 1
     assert roots.update_one(query, {"$set": {"sync": {"state": "failed"}}}).matched_count == 0
     assert roots.find_one({"_id": "root"})["sync"] == winner
+
+@pytest.mark.parametrize(
+    ("namespace", "field", "index"),
+    [
+        ("ingest_runs", "_id", "pipeline_documents_pkey"),
+        ("ingest_sections", "task_id", "pipeline_documents_task"),
+        ("ingest_sections", "import_id", "pipeline_documents_import"),
+    ],
+)
+def test_polling_lookup_uses_identity_index(store, namespace, field, index):
+    items = store(namespace)
+    for n in range(12):
+        items.insert_one({"_id": str(n), "task_id": str(n), "import_id": str(n)})
+    assert items.find_one({field: "3"})["_id"] == "3"
+    assert items.find_one({field: 3}) is None
+    assert items.find_one({field: "3' OR true"}) is None
+    clause, args = predicate({field: "3"})
+    with items.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SET LOCAL enable_seqscan = off")
+            cur.execute(
+                "EXPLAIN SELECT document FROM pipeline_documents "
+                "WHERE namespace = %s AND (" + clause + ") LIMIT 1",
+                [namespace, *args],
+            )
+            plan = "\n".join(row[0] for row in cur.fetchall())
+    assert index in plan, plan
