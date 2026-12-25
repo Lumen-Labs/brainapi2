@@ -60,6 +60,7 @@ from src.core.agents.scout_agent import ScoutAgent, ScoutEntity
 from src.core.plugins.prompts import prompt_registry
 from celery.exceptions import Ignore
 from src.core.saving.ingest_access_gate import guard_worker
+from src.core.saving.ingest_staging import crawl_attempt_idempotency_key
 from src.core.saving.ingest_cancellation import (
     chain_headers,
     checkpoint,
@@ -3436,14 +3437,25 @@ def ingest_url(self, args: dict):
             if args.get("sync"):
                 from src.core.saving.url_sync import plan_sync
 
-                plan_sync(brain_id, staged_root, {**args, "group_tracking": group_tracking}, crawler_adapter, staged=True)
+                plan_sync(
+                    brain_id, staged_root, {
+                        **args,
+                        "group_tracking": group_tracking,
+                        "crawl_idempotency_key": crawl_attempt_idempotency_key(
+                            staged_root, brain_id, staged_root, self.request.id,
+                        ),
+                    },
+                    crawler_adapter, staged=True,
+                )
                 return []
             pages = crawler_adapter.crawl_pages(CrawlRequest(
                 url=args["url"],
                 max_pages=int(args.get("max_pages") or 10),
                 allowed_domains=args.get("allowed_domains") or [],
                 allowed_path_prefixes=args.get("allowed_path_prefixes") or [],
-                idempotency_key=self.request.id,
+                idempotency_key=crawl_attempt_idempotency_key(
+                    self.request.id, brain_id, staged_root, self.request.id,
+                ),
             ))
             if args.get("progressive"):
                 from src.core.saving.ingest_manifest import create_manifest

@@ -8,7 +8,10 @@ import pytest
 from src.adapters.crawler import CrawlerAdapter
 from src.adapters.interfaces.crawler import CrawlRequest, CrawledPage
 from src.lib.crawler.cleaned import format_cleaned_page
-from src.lib.crawler.client_lumen import LumenCrawlerClient
+from src.lib.crawler.client_lumen import (
+    LumenCrawlerClient,
+    effective_poll_timeout_seconds,
+)
 from src.lib.crawler.errors import (
     CrawlerConfigError,
     CrawlerFailedError,
@@ -271,6 +274,47 @@ def test_timeout_cancels_running_crawl():
     with pytest.raises(CrawlerTimeoutError):
         client.crawl_pages(_request())
     assert cancelled["n"] == 1
+
+
+def test_poll_timeout_scales_with_max_pages_and_honors_override_and_cap():
+    """Scale the crawl poll deadline with page count, env base, and the cap."""
+    assert effective_poll_timeout_seconds(10) == 900
+    assert effective_poll_timeout_seconds(250) == 1300
+    assert effective_poll_timeout_seconds(250, base_timeout_seconds=1800) == 1800
+    assert effective_poll_timeout_seconds(10, base_timeout_seconds=1800) == 1800
+    assert effective_poll_timeout_seconds(999) == 3600
+    assert effective_poll_timeout_seconds(999, base_timeout_seconds=7200) == 7200
+    assert effective_poll_timeout_seconds(250, base_timeout_seconds=0) == 0
+
+
+def test_large_crawl_waits_past_default_timeout_before_cancelling():
+    """Keep polling a 250-page crawl past the historical 900s default."""
+    cancelled_at = {"t": None}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/cancel"):
+            cancelled_at["t"] = clock.now
+            return _json(request, 200, {"id": CRAWL_ID, "status": "cancelled"})
+        if request.method == "POST":
+            return _json(request, 202, {"id": CRAWL_ID, "status": "queued"})
+        return _json(
+            request,
+            200,
+            {"id": CRAWL_ID, "status": "running", "cleanup": {"status": "pending"}},
+        )
+
+    clock = FakeClock()
+    client = LumenCrawlerClient(
+        api_key="lc_live_test",
+        transport=httpx.MockTransport(handler),
+        poll_timeout_seconds=900,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+    )
+    with pytest.raises(CrawlerTimeoutError):
+        client.crawl_pages(_request().model_copy(update={"max_pages": 250}))
+    assert cancelled_at["t"] >= 1300
+    assert cancelled_at["t"] < 1300 + 5
 
 
 def test_adapter_delegates_crawl_pages():
