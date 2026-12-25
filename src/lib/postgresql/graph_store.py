@@ -982,28 +982,174 @@ class PostgreSQLGraphStore:
         appended = serialize_history_entry(history_entry)
         with self._brain_lock(brain_id):
             brain = self._ensure_brain_in_memory_locked(brain_id)
+            spec = {
+                "is_relationship": is_relationship,
+                "new_properties": new_properties,
+                "properties_to_remove": properties_to_remove,
+                "history_entry": appended,
+                "expected_open": expected_open,
+            }
+            try:
+                updated = self._update_locked_entity_row(
+                    brain_id, entity_uuid, spec, brain
+                )
+            except Exception:
+                self.invalidate_brain(brain_id)
+                raise
+            if updated is None:
+                return None
+            self._invalidate_graph_counts(brain_id)
+            data = updated["data"]
             if is_relationship:
-                for source, target, key, data in brain.graph.edges(keys=True, data=True):
-                    if data.get("uuid") != entity_uuid and key != entity_uuid:
-                        continue
-                    if expected_open and (data.get("invalid_at") or data.get("valid_to")):
-                        return None
-                    self._apply_property_update(data, new_properties, properties_to_remove, appended)
-                    self._persist_relationship(
-                        brain_id, key, data.get("rel_type"), source, target, data
-                    )
-                    return {
-                        "rel_type": data.get("rel_type"),
-                        "rel_description": data.get("description"),
-                        "properties": dict(data),
-                    }
-                return None
-            if entity_uuid not in brain.graph:
-                return None
-            data = brain.graph.nodes[entity_uuid]
-            self._apply_property_update(data, new_properties, properties_to_remove, appended)
-            self._persist_node(brain_id, entity_uuid, dict(data))
+                return {
+                    "rel_type": data.get("rel_type"),
+                    "rel_description": data.get("description"),
+                    "properties": dict(data),
+                }
             return self.node_to_record(brain, entity_uuid)
+
+    def _update_locked_entity_row(
+        self,
+        brain_id: str,
+        entity_uuid: str,
+        spec: dict[str, Any],
+        brain: _BrainGraph,
+    ) -> Optional[dict]:
+        is_relationship = bool(spec.get("is_relationship"))
+        with self._connection(brain_id) as conn:
+            try:
+                with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                    row = self._select_entity_for_update(
+                        cur, entity_uuid, is_relationship
+                    )
+                    if row is None:
+                        conn.rollback()
+                        return None
+                    data = self._entity_payload_from_row(row, entity_uuid, is_relationship)
+                    if (
+                        is_relationship
+                        and spec.get("expected_open")
+                        and (data.get("invalid_at") or data.get("valid_to"))
+                    ):
+                        self._store_entity_in_memory(brain, row, data)
+                        conn.rollback()
+                        return None
+                    self._apply_property_update(
+                        data,
+                        spec.get("new_properties") or {},
+                        spec.get("properties_to_remove") or [],
+                        spec.get("history_entry"),
+                    )
+                    updated = self._write_locked_entity_row(
+                        cur, entity_uuid, is_relationship, data
+                    )
+                conn.commit()
+            except Exception:
+                rollback_quietly(conn)
+                raise
+        if updated is None:
+            return None
+        stored = self._entity_payload_from_row(updated, entity_uuid, is_relationship)
+        self._store_entity_in_memory(brain, updated, stored)
+        return {"data": stored, "version": updated.get("version")}
+
+    def _select_entity_for_update(self, cur, entity_uuid: str, is_relationship: bool):
+        if is_relationship:
+            cur.execute(
+                """
+                SELECT uuid, rel_type, source_uuid, target_uuid, data,
+                       xmin::text::bigint AS version
+                FROM kg_relationships
+                WHERE uuid = %s
+                FOR UPDATE
+                """,
+                (entity_uuid,),
+            )
+        else:
+            cur.execute(
+                """
+                SELECT uuid, data, xmin::text::bigint AS version
+                FROM kg_nodes
+                WHERE uuid = %s
+                FOR UPDATE
+                """,
+                (entity_uuid,),
+            )
+        return cur.fetchone()
+
+    def _write_locked_entity_row(
+        self, cur, entity_uuid: str, is_relationship: bool, data: dict
+    ):
+        payload = dict(data)
+        payload.pop("uuid", None)
+        if is_relationship:
+            payload.pop("rel_type", None)
+            cur.execute(
+                """
+                UPDATE kg_relationships
+                SET data = %s::jsonb
+                WHERE uuid = %s
+                RETURNING uuid, rel_type, source_uuid, target_uuid, data,
+                          xmin::text::bigint AS version
+                """,
+                (json.dumps(payload, default=str), entity_uuid),
+            )
+        else:
+            cur.execute(
+                """
+                UPDATE kg_nodes
+                SET data = %s::jsonb
+                WHERE uuid = %s
+                RETURNING uuid, data, xmin::text::bigint AS version
+                """,
+                (json.dumps(payload, default=str), entity_uuid),
+            )
+        return cur.fetchone()
+
+    def _entity_payload_from_row(
+        self, row: dict, entity_uuid: str, is_relationship: bool
+    ) -> dict:
+        raw = row.get("data") or {}
+        data = dict(raw) if isinstance(raw, dict) else {}
+        data["uuid"] = entity_uuid
+        if is_relationship:
+            data["rel_type"] = row.get("rel_type") or data.get("rel_type")
+        return data
+
+    def _store_entity_in_memory(
+        self,
+        brain: _BrainGraph,
+        row: dict,
+        data: dict,
+    ) -> None:
+        entity_uuid = str(data.get("uuid") or row.get("uuid") or "")
+        is_relationship = "source_uuid" in row
+        version = int(row.get("version") or 0)
+        if is_relationship:
+            source = str(row.get("source_uuid") or "")
+            target = str(row.get("target_uuid") or "")
+            for existing_source, existing_target, key in list(brain.graph.edges(keys=True)):
+                if key != entity_uuid:
+                    continue
+                if existing_source != source or existing_target != target:
+                    brain.graph.remove_edge(existing_source, existing_target, key)
+                break
+            if source and target:
+                if brain.graph.has_edge(source, target, key=entity_uuid):
+                    edge = brain.graph.edges[source, target, entity_uuid]
+                    edge.clear()
+                    edge.update(data)
+                else:
+                    brain.graph.add_edge(source, target, key=entity_uuid, **data)
+            brain.edge_versions[entity_uuid] = version
+            return
+        if entity_uuid in brain.graph:
+            node = brain.graph.nodes[entity_uuid]
+            node.clear()
+            node.update(data)
+        else:
+            brain.graph.add_node(entity_uuid, **data)
+        brain.node_versions[entity_uuid] = version
 
     def _apply_property_update(
         self,
@@ -1079,6 +1225,8 @@ class PostgreSQLGraphStore:
                 data = {}
             if node_uuid and node_uuid in brain.graph:
                 brain.graph.remove_node(node_uuid)
+            if node_uuid:
+                brain.node_versions.pop(node_uuid, None)
             records.append(
                 {
                     "node": {
