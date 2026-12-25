@@ -226,7 +226,7 @@ _EXPLICIT_DEFINITION = re.compile(
     re.IGNORECASE,
 )
 _CLAUSE = re.compile(
-    r"(?:\b(?:section|chapter|part|criterion|rule|standard)\s+|§\s*)(\d+(?:\.\d+)*)\b",
+    r"(?:\b(?:section|chapter|part|criterion|rule|standard|cfr)\s+|§\s*)(\d+(?:\.\d+)*)\b",
     re.IGNORECASE,
 )
 _MEASUREMENT_QUERY = re.compile(
@@ -369,8 +369,12 @@ def rank_evidence(
         pairs.add((ordered[0], ordered[2]))
     # Restrict the regex to literal query prefixes and a small set of endings.
     prefixes = {t[:-1] if t.endswith("y") and len(t) >= 4 else t for t in roots}
+    # A title number such as 2 can also start a dotted clause such as
+    # 241.3. Match the complete identifier before a shorter prefix can
+    # consume the integer part and discard the match at the root check.
+    alternatives = sorted(prefixes, key=lambda term: (-len(term), term))
     pattern = re.compile(
-        r"\b(?:" + "|".join(map(re.escape, sorted(prefixes))) + r")\w{0,9}\b",
+        r"\b(?:" + "|".join(map(re.escape, alternatives)) + r")\w{0,9}\b",
         re.IGNORECASE,
     )
     documents = []

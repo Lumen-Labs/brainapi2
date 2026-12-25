@@ -276,3 +276,13 @@ def test_title_terms_cannot_outweigh_a_named_function():
         "In the solar controller handbook, what is the purpose of bypass?", rows, 1
     )
     assert key == "detail"
+
+
+def test_title_number_prefix_does_not_consume_a_dotted_clause():
+    rows = [
+        ("other", "### § 241.30 Alternate requirements\nSee 2 CFR 241.3 for details."),
+        ("ref", "Limits under 2 CFR 241.3 are discussed in 2 CFR chapter II."),
+        ("rule", "### § 241.3 Scope\nProjects must receive written approval."),
+    ]
+    for query in ("2 CFR 241.3", "What are the requirements under 2 CFR 241.3?"):
+        assert rank_evidence(query, rows, 1)[0][0] == "rule"
