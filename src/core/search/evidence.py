@@ -45,6 +45,8 @@ _HEADER = re.compile(r"^\s*\[Source:[^\]\n]{1,900}\]\s*", re.IGNORECASE)
 _MAX_TERMS = 32
 _WIDTH = 560
 _SNIPPET = 2150
+# Evaluate the same Hub shortlist even for clients requesting only its first hit.
+_SHORTLIST = 8
 
 
 def search_terms(query: str) -> list[str]:
@@ -216,6 +218,139 @@ def _excerpt(text: str, w: _Window) -> str:
     return snippet.strip()
 
 
+# Keep the stronger "means" cue separate from broad glossary patterns like
+# punctuation and "a". The latter often occur in references and lists.
+_EXPLICIT_DEFINITION = re.compile(
+    r"""[”"'*\s.:,]{0,8}(?:\([^()\n]{1,34}\)\s*)?"""
+    r"""(?:means?\b|refers? to\b|is defined as\b)""",
+    re.IGNORECASE,
+)
+_CLAUSE = re.compile(
+    r"(?:\b(?:section|chapter|part|criterion|rule|standard)\s+|§\s*)(\d+(?:\.\d+)*)\b",
+    re.IGNORECASE,
+)
+_MEASUREMENT_QUERY = re.compile(
+    r"\b(?:how (?:many|much|long|often|far|high)|limit|threshold|temperature|"
+    r"maximum|minimum|amount|distance|percentage)\b",
+    re.IGNORECASE,
+)
+_MEASURED_VALUE = re.compile(
+    r"\d\s*(?:°|%|(?:or )?(?:more|less|below|above)\b)|[$€£]\d", re.IGNORECASE
+)
+_REQUIREMENT = re.compile(
+    r"\b(?:shall|must|required|may not|no later than)\b", re.IGNORECASE
+)
+_INDEX_ENTRY = re.compile(r"\b[A-Za-z]{3,}, \d{1,3}\b")
+_APPLICATION_FORM = re.compile(
+    r"\b(?:apply (?:now|here)|submit (?:your )?resume|job description|cover letter|candidate requirements)\b",
+    re.IGNORECASE,
+)
+_HOW_TO = re.compile(r"\bhow (?:do|can|should)\b", re.IGNORECASE)
+
+
+def _rerank_excerpts(
+    answers: list[tuple[str, float, str]],
+    query: str,
+    pattern: re.Pattern,
+    ordered: list[str],
+    weights: dict[str, float],
+    definitions: bool,
+    comparison: bool,
+) -> list[tuple[str, float, str]]:
+    """Evaluate the actual excerpts after local matching and deduplication.
+
+    Qualifications and examples may fall outside the best window. Keep this
+    pass bounded to the shortlist and use the incoming order to break ties.
+    """
+    clause = _CLAUSE.search(query)
+    requested = clause[1] if clause else None
+    heading = (
+        re.compile(r"(?m)^[#§* \t]*" + re.escape(requested) + r"(?!\.\d)\b")
+        if requested
+        else None
+    )
+    job_query = re.search(
+        r"\b(?:job|apply|hiring|application|resume)\b", query, re.IGNORECASE
+    )
+    numeric = _MEASUREMENT_QUERY.search(query)
+    procedural = _HOW_TO.search(query)
+    focus = re.search(
+        r"\b(?:purpose|function|role|meaning|definition) of (?:the )?([\w-]+)",
+        query,
+        re.IGNORECASE,
+    )
+    focus_term = _root(focus[1].casefold()) if focus else None
+    acronyms = {
+        _root(w.casefold()) for w in _WORD.findall(query) if w.isupper() and len(w) >= 2
+    }
+
+    def rescore(item: tuple[str, float, str]) -> tuple[str, float, str]:
+        chunk_id, local, snippet = item
+        hits = [
+            (term, h)
+            for h in pattern.finditer(snippet)
+            if (term := _root(h.group().casefold())) in weights
+        ]
+        # As in the window scorer, consecutive copies are one mention.
+        counts: Counter[str] = Counter()
+        previous = None
+        for term, hit in hits:
+            if (
+                previous is None
+                or previous[0] != term
+                or hit.start() - previous[1] >= 4
+            ):
+                counts[term] += 1
+            previous = term, hit.end()
+        # Cover the subject as well as the final qualifier. Saturate repeated
+        # mentions, favoring discussion of multiple terms over keyword lists.
+        score = 0.75 * local + math.fsum(
+            min(n, 5) * 0.5 + 0.8 * weights[t] for t, n in counts.items()
+        )
+        if len(ordered) > 2:
+            if sum(n >= 5 for n in counts.values()) >= 2:
+                score += 3
+            # Instructions may use a shorter verb-object phrase or a path.
+            if procedural and any(
+                a == ordered[0] and b in ordered[1:3] and hb.start() - ha.end() <= 3
+                for (a, ha), (b, hb) in pairwise(hits)
+            ):
+                score += 6
+            score += min(counts[ordered[-1]], 3)
+
+        if focus_term and focus_term in counts:
+            score += 4 * min(counts[focus_term], 3)
+        if requested and requested in counts:
+            score += 12
+            if heading and heading.search(snippet):
+                score += 10
+        if comparison or (definitions and (len(weights) == 1 or len(counts) >= 2)):
+            defined = {
+                t for t, h in hits if _EXPLICIT_DEFINITION.match(snippet, h.end())
+            }
+            if defined:
+                score += 14 + 4 * len(defined)
+        if numeric and _MEASURED_VALUE.search(snippet):
+            score += 6
+        if _REQUIREMENT.search(snippet):
+            score += 2
+        # When several acronyms compete, distinguish a sustained discussion
+        # of the specific identifier from a single citation to the series.
+        if len(acronyms) > 1:
+            score += sum(min(counts[t], 4) for t in acronyms)
+        # Back matter and unrelated hiring forms often repeat an exact title.
+        if (
+            snippet.count("doi.org/") >= 3
+            or snippet.count("http") >= 12
+            or len(_INDEX_ENTRY.findall(snippet)) >= 8
+            or (not job_query and _APPLICATION_FORM.search(snippet))
+        ):
+            score *= 0.65
+        return chunk_id, score, snippet
+
+    return sorted(map(rescore, answers), key=lambda x: -x[1])
+
+
 def rank_evidence(
     query: str, rows: list[tuple[str, str]], k: int
 ) -> list[tuple[str, float, str]]:
@@ -383,6 +518,8 @@ def rank_evidence(
             answers.append((chunk_id, value, snippet))
             selected.setdefault(chunk_id, []).append(best.start)
             seen.append(key)
-            if len(answers) == k:
+            if len(answers) == max(k, _SHORTLIST):
                 break
-    return answers
+    return _rerank_excerpts(
+        answers, query, pattern, ordered, weights, definition_intent, bool(comparison)
+    )[:k]

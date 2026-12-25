@@ -203,3 +203,76 @@ def test_utf16_budget_preserves_the_match_on_either_edge():
         [(_, _, snippet)] = rank_evidence("Topic", [("entry", text)], 1)
         assert snippet in text and "Topic" in snippet
         assert len(snippet.encode("utf-16-le")) <= 6000
+
+
+def test_section_number_beats_same_words_in_an_unrelated_introduction():
+    query = "What is the subject of section 215 on coastal navigation?"
+    rows = [
+        (
+            "other",
+            "Navigation software is a subject of section 2150 on coastal charts.",
+        ),
+        ("chapter", "### 215 Navigation\nCoastal shipping must keep clear of buoys."),
+        ("preface", "The subject of section 22 is a new coastal navigation system."),
+    ]
+    first = rank_evidence(query, rows, 1)
+    assert first[0][0] == "chapter"
+    assert first == rank_evidence(query, list(reversed(rows)), 3)[:1]
+
+
+def test_top_three_include_both_sides_of_a_glossary_comparison():
+    rows = [
+        ("index", "Brine and vapor. See tables of brine and vapor."),
+        ("ref", "Brine and vapor: A review of industrial practice."),
+        ("intro", "Brine and vapor: Further reading."),
+        ("entry1", "Brine means a solution of salt in water."),
+        ("entry2", "Vapor means a substance in the gas phase."),
+    ]
+    hits = rank_evidence("Distinguish brine from vapor", rows, 3)
+    assert {"entry1", "entry2"} <= {key for key, _, _ in hits}
+
+
+def test_measurement_in_full_excerpt_beats_title_only_mentions():
+    query = "What is the temperature limit for wax storage?"
+    rule = (
+        "Temperature limit for wax storage. "
+        + "See detailed instructions. " * 28
+        + "Keep the container at 25 °C or below."
+    )
+    rows = [
+        ("a", "Temperature limit for wax storage. See section 15."),
+        ("b", "Temperature limit for wax storage. See section 26."),
+        ("c", "Temperature limit for wax storage. See section 34."),
+        ("d", rule),
+    ]
+    hits = rank_evidence(query, rows, 8)
+    assert hits[0][0] == "d" and hits[0][2] == rule
+    assert [score for _, score, _ in hits] == sorted(
+        (score for _, score, _ in hits), reverse=True
+    )
+    assert hits[:3] == rank_evidence(query, rows, 3)
+
+
+def test_reference_list_cannot_displace_the_instruction_it_cites():
+    rows = [
+        ("a", "Hydraulic seal inspection. " + "https://doi.org/10.9999/example " * 4),
+        ("b", "Hydraulic seal inspection. Check the gasket for cracks."),
+    ]
+    assert rank_evidence("Hydraulic seal inspection", rows, 1)[0][0] == "b"
+
+
+def test_title_terms_cannot_outweigh_a_named_function():
+    rows = [
+        (
+            "summary",
+            "Solar controller handbook. Basic wiring. Solar controller handbook.",
+        ),
+        (
+            "detail",
+            "Solar controller bypass. The bypass routes power around the switch.",
+        ),
+    ]
+    [(key, _, _)] = rank_evidence(
+        "In the solar controller handbook, what is the purpose of bypass?", rows, 1
+    )
+    assert key == "detail"
