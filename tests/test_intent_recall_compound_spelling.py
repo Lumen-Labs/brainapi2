@@ -18,16 +18,16 @@ SPELLING_FACTS = [
     ("relicense-plan", "Northwind plans to relicense under a copyleft license after review.", 0.20),
     ("noise", "The picnic starts at noon at Elm Park.", 0.72),
 ]
-LAUNCH_FACTS = [
-    ("launch", "Northwind paid launch is Wednesday 20 January.", 0.19),
-    ("sprint", "Northwind builders sprint runs from 11 January to 14 February.", 0.20),
-    ("pricing", "Northwind registry pricing uses a 60 percent creator split.", 0.18),
+GARDEN_FACTS = [
+    ("hours", "Willowmere Garden evening hours begin Thursday 9 April.", 0.19),
+    ("workshop", "Willowmere Garden seed workshop runs from 2 May to 16 June.", 0.20),
+    ("pricing", "Willowmere Garden ticket pricing uses a 35 percent member discount.", 0.18),
     ("noise", "The picnic starts at noon at Elm Park.", 0.72),
 ]
-ROUND_FACTS = [
-    ("terms", "Northwind pre-seed round terms include a priced equity note.", 0.19),
-    ("commit", "A Northwind verbal commitment of 300k was recorded in January.", 0.20),
-    ("revenue", "Northwind February 2027 revenue target is 60k contracted plus 10k cloud.", 0.21),
+BAKERY_FACTS = [
+    ("terms", "Hearth and Rye wholesale crate terms include a prepaid deposit.", 0.19),
+    ("order", "A Hearth and Rye standing order of 180 loaves was recorded in May.", 0.20),
+    ("target", "Hearth and Rye October 2028 pastry target is 72 trays plus 14 tarts.", 0.21),
     ("noise", "The picnic starts at noon at Elm Park.", 0.72),
 ]
 
@@ -113,22 +113,22 @@ def test_single_topic_queries_still_return_their_facts(
 @pytest.mark.parametrize("kind", ["passage", "graph"])
 def test_compound_pricing_query_keeps_non_price_facets(monkeypatch, kind):
     question = (
-        "When is the paid launch, when does the builders sprint run, "
-        "and what is the registry pricing and creator split?"
+        "When are the evening hours, when does the seed workshop run, "
+        "and what is the ticket pricing and member discount?"
     )
-    facts, _ = collect_fixture(monkeypatch, kind, question, LAUNCH_FACTS)
-    assert set(_ids(facts)) >= {"launch", "sprint", "pricing"}
+    facts, _ = collect_fixture(monkeypatch, kind, question, GARDEN_FACTS)
+    assert set(_ids(facts)) >= {"hours", "workshop", "pricing"}
     assert "noise" not in _ids(facts)
 
 
 @pytest.mark.parametrize("kind", ["passage", "graph"])
-def test_compound_round_query_keeps_commitments_and_targets(monkeypatch, kind):
+def test_compound_order_query_keeps_standing_orders_and_targets(monkeypatch, kind):
     question = (
-        "What are the pre-seed round terms, verbal commitments, "
-        "and February 2027 revenue targets?"
+        "What are the wholesale crate terms, standing loaf orders, "
+        "and October 2028 pastry targets?"
     )
-    facts, _ = collect_fixture(monkeypatch, kind, question, ROUND_FACTS)
-    assert set(_ids(facts)) >= {"terms", "commit", "revenue"}
+    facts, _ = collect_fixture(monkeypatch, kind, question, BAKERY_FACTS)
+    assert set(_ids(facts)) >= {"terms", "order", "target"}
     assert "noise" not in _ids(facts)
 
 
