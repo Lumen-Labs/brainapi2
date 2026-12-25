@@ -49,11 +49,10 @@ def attach_count_cursor(monkeypatch, store, calls, *, on_count=None):
 
         def fetchone(self):
             brain = store._brains[self.brain_id]
-            return (
-                brain.graph.number_of_nodes()
-                if "kg_nodes" in self.sql
-                else brain.graph.number_of_edges(),
-            )
+            if "COUNT(*)" in self.sql:
+                state = brain.state()
+                return state[:2] if "kg_nodes" in self.sql else state[2:]
+            return (False, 1) if "kg_nodes" in self.sql else (1,)
 
         def __enter__(self):
             return self

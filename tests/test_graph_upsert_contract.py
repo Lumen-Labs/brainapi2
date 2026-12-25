@@ -165,7 +165,7 @@ class NetworkXUpsertContractTests(unittest.TestCase):
         store._brains = {"brain-a": stale}
         store._brain_locks = {}
         store._brain_locks_guard = __import__("threading").Lock()
-        store._db_graph_counts = MagicMock(return_value=(2, 1))
+        store._db_graph_state = MagicMock(return_value=(2, 11, 1, 7))
 
         fresh = _BrainGraph("brain-a")
         fresh.graph.add_node("a", name="Alice", labels=["PERSON"])

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.core.saving import source_ledger, sync_undo
+from src.core.saving import source_ledger, sync_undo, url_sync
 from test_url_sync_e2e import big, brain
 
 __all__ = ["brain"]
@@ -29,6 +29,35 @@ def test_undo_restores_edits_removals_and_new_pages(brain):
     assert state(brain) != before
     undo = brain.undo(update)
     assert undo == {"state": "done", "result": {"pages_restored": 4, "pages_skipped": 0}}
+    assert state(brain) == before
+
+
+def another_process(brain):
+    from src.adapters.graph import GraphAdapter
+    from src.lib.postgresql.networkx_client import NetworkXGraphClient
+
+    graph = GraphAdapter()
+    graph.add_client(NetworkXGraphClient())
+    return graph
+
+
+def test_undo_from_a_process_with_an_older_graph_copy(brain, monkeypatch):
+    brain.sync()
+    before = state(brain)
+    price(brain, 2, 99)
+    brain.site.status("/p1", 404)
+    other = another_process(brain)
+    settle = url_sync._settle_removed
+
+    def settle_after_other_process_reads(*args):
+        other.graph._store.get_brain(brain.id)
+        return settle(*args)
+
+    monkeypatch.setattr(url_sync, "_settle_removed", settle_after_other_process_reads)
+    update = brain.sync()
+    assert state(brain) != before
+    brain.graph = other
+    brain.undo(update)
     assert state(brain) == before
 
 
