@@ -286,3 +286,235 @@ def test_title_number_prefix_does_not_consume_a_dotted_clause():
     ]
     for query in ("2 CFR 241.3", "What are the requirements under 2 CFR 241.3?"):
         assert rank_evidence(query, rows, 1)[0][0] == "rule"
+
+
+def test_clarifying_route_and_underscored_setting_are_searchable():
+    rows = [
+        ("route", "GET /v2/read-status\nReturns job progress."),
+        ("generic", "This route returns a response."),
+        ("flags", 'EXPORT_USE_PARQUET="true"\nEXPORT_USE_JSON="false"'),
+    ]
+    assert (
+        rank_evidence("What does the read-status route show for my account?", rows, 1)[
+            0
+        ][0]
+        == "route"
+    )
+    assert (
+        rank_evidence(
+            "Which configuration switches control parquet and JSON export?", rows, 1
+        )[0][0]
+        == "flags"
+    )
+    assert not rank_evidence("read status", [("longer", "readable statuses")], 1)
+
+
+def test_alternate_terms_retrieve_candidates_without_double_counting():
+    assert "promise" in search_terms("Are delivery guarantees enforceable?")
+    assert "datetime" in search_terms("Set a cutoff date")
+    assert not rank_evidence("Guarantee period", [("one", "Promise and guarantee")], 1)
+    rows = [("one", "A promised delivery date must be honored.")]
+    assert rank_evidence("Is a delivery guarantee enforceable?", rows, 1)[0][0] == "one"
+
+
+def test_abbreviation_requires_repeated_expansion_and_preserves_original_text():
+    text = (
+        "### Backup circuit relay\nA backup circuit relay requires inspection within 15 months. "
+        + "Other text. " * 270
+        + "The BCR has an inspection label."
+    )
+    rows = [("other", "The monthly inspection is due within 30 days."), ("guide", text)]
+    hits = rank_evidence("When is the BCR inspection due?", rows, 3)
+    assert hits[0][0] == "guide" and "15 months" in hits[0][2]
+    assert hits == rank_evidence("When is the BCR inspection due?", rows[::-1], 3)
+    assert not rank_evidence(
+        "BCR inspection",
+        [("wrong", "Blue carpet room inspection day. Blue carpet room.")],
+        1,
+    )
+
+
+def test_complete_enumeration_outranks_index_and_stays_contiguous():
+    items = "\n\n".join(
+        f"{letter}. A written statement of the applicable policy."
+        for letter in "ABCDEFGHI"
+    )
+    rule = (
+        "R703.4 Emergency procedures. Staff shall distribute the following:\n\n"
+        + items
+        + "\n\nEXCEPTION: Staff working off site."
+    )
+    source = (
+        "Other information. " * 300
+        + "\n\n"
+        + rule
+        + "\n\n"
+        + "Additional details. " * 180
+    )
+    rows = [
+        (
+            "index",
+            "## R703.4 Emergency procedures\nSee also staff procedures and emergency equipment.",
+        ),
+        ("chapter", source),
+    ]
+    hit = rank_evidence(
+        "Which staff procedures are required by R703.4 in an emergency?", rows, 1
+    )[0]
+    assert hit[0] == "chapter" and rule in hit[2] and hit[2] in source
+    assert len(hit[2].encode("utf-16-le")) <= 6000
+
+
+def test_record_fields_are_not_displaced_by_generic_glossaries():
+    rule = (
+        "(a) Service history. (1) Maintenance records must include the serial number, "
+        + "service details, " * 75
+        + "and the inspection date."
+    )
+    rows = [
+        (
+            "glossary",
+            "Maintenance means the work necessary to operate an installation. Records means all documents.",
+        ),
+        (
+            "chapter",
+            "Prior chapter. " * 205 + "\n\n" + rule + "\n\n" + "Appendix. " * 310,
+        ),
+    ]
+    hit = rank_evidence(
+        "What are the required elements of maintenance records?", rows, 1
+    )[0]
+    assert rule in hit[2]
+
+
+def test_generic_matches_do_not_silently_drop_a_named_place():
+    rows = [
+        ("notice", "State offices require a special vehicle permit for registration."),
+        ("index", "List of state offices and vehicle permit forms."),
+    ]
+    assert not rank_evidence(
+        "Which state offices issue vehicle permits in Ontario?", rows, 8
+    )
+    rows.append(("ontario", "Ontario state offices issue vehicle permits."))
+    assert (
+        rank_evidence("Which state offices issue vehicle permits in Ontario?", rows, 1)[
+            0
+        ][0]
+        == "ontario"
+    )
+
+
+def test_long_questions_require_more_than_unrelated_terms():
+    rows = [
+        (
+            "other",
+            "Phones may be used for company business. A federal rule authorizes this.",
+        )
+    ]
+    assert not rank_evidence(
+        "Which federal lodging reimbursement rate covers company business overseas?",
+        rows,
+        8,
+    )
+    assert rank_evidence("Which rule allows phones for company business?", rows, 1)
+
+
+def test_joint_explanation_outranks_discussion_of_single_factor():
+    rows = [
+        ("guide", "A forecast combines humidity with pressure to estimate storm risk."),
+        (
+            "glossary",
+            "Forecast means a prediction. A forecast may vary with humidity. " * 4,
+        ),
+    ]
+    result = rank_evidence(
+        "How does the forecast combine humidity and pressure?", rows, 1
+    )
+    assert result[0][0] == "guide"
+
+
+def test_hyphenation_alone_does_not_identify_a_technical_reference():
+    rows = [("yard", "Four-wheel baggage carts may be stored in this yard.")]
+    assert not rank_evidence(
+        "Why do four-wheel drive engines stall during tornadoes?", rows, 1
+    )
+    assert not rank_evidence(
+        "How do I preserve gluten-free truffles on Mars?",
+        [("cafe", "A gluten-free menu is available.")],
+        1,
+    )
+
+
+def test_short_subjects_cannot_rely_on_broad_synonyms():
+    assert not rank_evidence(
+        "What is a hospital manager?",
+        [("car-park", "A facility manager runs the parking garage.")],
+        1,
+    )
+    assert not rank_evidence(
+        "What is wine?", [("clinic", "Alcohol is a disinfectant.")], 1
+    )
+    assert not rank_evidence(
+        "BCR inspection",
+        [
+            (
+                "unrelated",
+                "[Source: BCR]\nBlue carpet room inspection day. Blue carpet room.",
+            )
+        ],
+        1,
+    )
+
+
+def test_unrelated_source_cannot_validate_a_missing_local_qualifier():
+    rows = [
+        ("one", "Texas state offices issue vehicle permits."),
+        ("two", "Ontario offers tourism information."),
+    ]
+    assert not rank_evidence(
+        "Which state offices issue vehicle permits in Ontario?", rows, 8
+    )
+    rows.append(("three", "Ontario state offices issue permits for vehicles."))
+    assert [
+        key
+        for key, _, _ in rank_evidence(
+            "Which state offices issue vehicle permits in Ontario?", rows, 8
+        )
+    ] == ["three"]
+
+
+def test_a_mandatory_action_is_not_a_list_of_fields():
+    assert not rank_evidence(
+        "What are the fields of a customer account export CSV for tax returns?",
+        [("one", "Customer account names must be verified before closing a card.")],
+        8,
+    )
+
+
+def test_unrequested_codes_do_not_outrank_direct_requirements():
+    rows = [
+        ("reference", "Annual payment (AA.BB): see pricing chapter two."),
+        ("requirement", "The annual payment is due within 4 weeks."),
+    ]
+    assert (
+        rank_evidence("When is the annual payment due?", rows, 1)[0][0] == "requirement"
+    )
+
+
+def test_dense_repetition_marks_incomplete_without_inventing_support(monkeypatch):
+    from src.core.search import evidence
+    from src.core.search.health import partial_search
+
+    monkeypatch.setattr(evidence, "_MAX_MATCHES", 50)
+    marker = []
+    token = partial_search.set(marker)
+    try:
+        assert not rank_evidence("2 missing", [("table", "2 " * 200)], 1)
+        assert marker == [True]
+        marker.clear()
+        hits = rank_evidence(
+            "2 control", [("first", "2 control"), ("table", "2 " * 200)], 1
+        )
+        assert hits[0][0] == "first" and marker == [True]
+    finally:
+        partial_search.reset(token)
