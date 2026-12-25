@@ -26,6 +26,7 @@ from starlette.responses import JSONResponse
 from typing_extensions import Annotated
 
 from src.config import config
+from src.services.api.concurrency import run_sync
 from src.services.api.routes.ingest_batch import batch_router
 from src.services.api.dependencies import get_brain_id
 from src.services.api.constants.requests import (
@@ -194,8 +195,10 @@ async def _queue_docling_file(
     brain_id, task, filename, content, context, group_key, source_id=None
 ):
     content_b64 = base64.b64encode(content).decode("ascii")
-    set_ingestion_task_status(
-        task, brain_id, "queued", stage="queued", group_tracking=group_key,
+    await run_sync(
+        lambda: set_ingestion_task_status(
+            task, brain_id, "queued", stage="queued", group_tracking=group_key,
+        )
     )
     discovery = {"filename": filename, "group_tracking": group_key}
     if source_id:
@@ -204,11 +207,13 @@ async def _queue_docling_file(
         os.getenv("STAGED_INGESTION_ENABLED") == "1"
         and os.getenv("STAGED_ENRICHMENT_ENABLED") == "1"
     ):
-        _submit_staged(
-            brain_id, task,
-            discovery,
-            context, kind="file_discovery", discovery=True,
-            file_content=content_b64,
+        await run_sync(
+            lambda: _submit_staged(
+                brain_id, task,
+                discovery,
+                context, kind="file_discovery", discovery=True,
+                file_content=content_b64,
+            )
         )
         return
     for attempt in range(MAX_TASK_RETRIES):
@@ -216,10 +221,12 @@ async def _queue_docling_file(
             kwargs = {"headers": {"pipeline_operation": context}} if context else {}
             if source_id:
                 kwargs["kwargs"] = {"source_id": source_id}
-            ingest_file_task.apply_async(
-                args=[content_b64, filename, brain_id, group_key],
-                task_id=task,
-                **kwargs,
+            await run_sync(
+                lambda: ingest_file_task.apply_async(
+                    args=[content_b64, filename, brain_id, group_key],
+                    task_id=task,
+                    **kwargs,
+                )
             )
             return
         except OperationalError:
@@ -266,13 +273,15 @@ async def _forward_remote_ocr(
         extra["source_id"] = source_id
     if filename:
         extra["source_filename"] = filename
-    set_ingestion_task_status(
-        task,
-        brain_id,
-        "queued",
-        stage="queued",
-        group_tracking=group_key,
-        extra=extra,
+    await run_sync(
+        lambda: set_ingestion_task_status(
+            task,
+            brain_id,
+            "queued",
+            stage="queued",
+            group_tracking=group_key,
+            extra=extra,
+        )
     )
     if (
         os.getenv("STAGED_INGESTION_ENABLED") == "1"
@@ -280,8 +289,10 @@ async def _forward_remote_ocr(
     ):
         from src.core.saving import ingest_staging
 
-        ingest_staging.create_run(
-            brain_id, task, callback_deadline=deadline, small_remote_ocr=small,
+        await run_sync(
+            lambda: ingest_staging.create_run(
+                brain_id, task, callback_deadline=deadline, small_remote_ocr=small,
+            )
         )
     parser_data = {
         "brain_id": brain_id,
@@ -301,17 +312,23 @@ async def _forward_remote_ocr(
             timeout,
         )
     except requests.Timeout as exc:
-        _fail_remote_ocr_submit(brain_id, task, REMOTE_OCR_SUBMIT_TIMEOUT_ERROR)
+        await run_sync(
+            _fail_remote_ocr_submit, brain_id, task, REMOTE_OCR_SUBMIT_TIMEOUT_ERROR
+        )
         raise HTTPException(
             status_code=503, detail=REMOTE_OCR_SUBMIT_TIMEOUT_ERROR,
         ) from exc
     except requests.RequestException as exc:
-        _fail_remote_ocr_submit(brain_id, task, REMOTE_OCR_REJECTED_ERROR)
+        await run_sync(
+            _fail_remote_ocr_submit, brain_id, task, REMOTE_OCR_REJECTED_ERROR
+        )
         raise HTTPException(
             status_code=503, detail=REMOTE_OCR_REJECTED_ERROR,
         ) from exc
     if response.status_code != 200:
-        _fail_remote_ocr_submit(brain_id, task, REMOTE_OCR_REJECTED_ERROR)
+        await run_sync(
+            _fail_remote_ocr_submit, brain_id, task, REMOTE_OCR_REJECTED_ERROR
+        )
         raise HTTPException(status_code=503, detail=REMOTE_OCR_REJECTED_ERROR)
 
 
@@ -322,38 +339,44 @@ async def _queue_text_ingest(
     from src.core.saving.effective_dates import with_ingest_reference
 
     payload = with_ingest_reference(payload)
-    set_ingestion_task_status(
-        task_id,
-        brain_id,
-        status,
-        stage=stage,
-        group_tracking=group_tracking,
-        extra=extra,
+    await run_sync(
+        lambda: set_ingestion_task_status(
+            task_id,
+            brain_id,
+            status,
+            stage=stage,
+            group_tracking=group_tracking,
+            extra=extra,
+        )
     )
     if os.getenv("STAGED_INGESTION_ENABLED") == "1" and (
         payload.get("skip_enrichment") or os.getenv("STAGED_ENRICHMENT_ENABLED") == "1"
     ):
-        _submit_staged(brain_id, task_id, payload, context)
+        await run_sync(lambda: _submit_staged(brain_id, task_id, payload, context))
         return
-    headers = register(brain_id, task_id)
+    headers = await run_sync(register, brain_id, task_id)
     if context:
         headers["pipeline_operation"] = context
     for attempt in range(MAX_TASK_RETRIES):
         try:
-            ingest_data_task.apply_async(
-                args=[payload],
-                task_id=task_id,
-                **({"headers": headers} if headers else {}),
+            await run_sync(
+                lambda: ingest_data_task.apply_async(
+                    args=[payload],
+                    task_id=task_id,
+                    **({"headers": headers} if headers else {}),
+                )
             )
             return
         except OperationalError:
             if attempt == MAX_TASK_RETRIES - 1:
-                set_ingestion_task_status(
-                    task_id,
-                    brain_id,
-                    "failed",
-                    stage="queue",
-                    error="Task queue unavailable",
+                await run_sync(
+                    lambda: set_ingestion_task_status(
+                        task_id,
+                        brain_id,
+                        "failed",
+                        stage="queue",
+                        error="Task queue unavailable",
+                    )
                 )
                 raise HTTPException(status_code=503, detail="Task queue unavailable")
             await asyncio.sleep(RETRY_DELAY_BASE * (attempt + 1))
@@ -487,7 +510,8 @@ def _fail_known_task(brain_id, task_id, error, extra=None):
 
 async def _dispatch_grouped_ocr(brain_id, task_id, cached, snapshot, extra, context):
     try:
-        unstaged_ocr.dispatch_snapshot(
+        await run_sync(
+            unstaged_ocr.dispatch_snapshot,
             brain_id, task_id, cached, snapshot, context, extra,
         )
     except OperationalError:
@@ -509,32 +533,40 @@ async def _accept_unstaged_ocr_callback(brain_id, task_id, data, context):
 
 
 async def _run_unstaged_ocr_callback(brain_id, task_id, data, context):
-    cached = _read_task_cache(brain_id, task_id)
+    cached = await run_sync(_read_task_cache, brain_id, task_id)
     if not cached:
         raise HTTPException(status_code=422, detail="data is required")
-    if _unstaged_ocr_finished(brain_id, task_id, cached):
+    if await run_sync(_unstaged_ocr_finished, brain_id, task_id, cached):
         return _ocr_callback_accepted(task_id)
     page_index, total_pages = _ocr_page_meta(data)
     failed = _ocr_callback_failed(data)
-    snapshot, first, _key = unstaged_ocr.record_callback(
-        brain_id, task_id, cached,
-        page_index=page_index, total_pages=total_pages,
-        text=_ocr_callback_text(data), failed=failed,
+    snapshot, first, _key = await run_sync(
+        lambda: unstaged_ocr.record_callback(
+            brain_id, task_id, cached,
+            page_index=page_index, total_pages=total_pages,
+            text=_ocr_callback_text(data), failed=failed,
+        )
     )
     extra = unstaged_ocr.task_extra(cached, snapshot, first=first)
     if extra.get("remote_ocr_deadline"):
         cached = {**cached, "remote_ocr_deadline": extra["remote_ocr_deadline"]}
-    fail_expired_remote_ocr(brain_id, task_id, cached)
-    cached = _read_task_cache(brain_id, task_id) or cached
-    snapshot = unstaged_ocr.load_pages(brain_id, task_id, cached)
-    if _unstaged_ocr_finished(brain_id, task_id, cached):
+    await run_sync(fail_expired_remote_ocr, brain_id, task_id, cached)
+    cached = await run_sync(_read_task_cache, brain_id, task_id) or cached
+    snapshot = await run_sync(unstaged_ocr.load_pages, brain_id, task_id, cached)
+    if await run_sync(_unstaged_ocr_finished, brain_id, task_id, cached):
         return _ocr_callback_accepted(task_id)
     if snapshot.complete and snapshot.pages:
         return await _dispatch_grouped_ocr(brain_id, task_id, cached, snapshot, extra, context)
     if failed and not snapshot.pages and (page_index is None or snapshot.complete):
-        return _fail_known_task(brain_id, task_id, _ocr_callback_error(data), extra)
-    set_ingestion_task_status(
-        task_id, brain_id, "started", stage="processing", extra=extra,
+        return await run_sync(
+            lambda: _fail_known_task(
+                brain_id, task_id, _ocr_callback_error(data), extra
+            )
+        )
+    await run_sync(
+        lambda: set_ingestion_task_status(
+            task_id, brain_id, "started", stage="processing", extra=extra,
+        )
     )
     return _ocr_callback_accepted(task_id)
 
@@ -557,12 +589,14 @@ async def _maybe_parser_callback(data, brain_id, task_id, context, flow_task_ide
         from src.core.saving import ingest_staging
 
         if ingest_staging.is_remote_ocr_run(brain_id, task_id):
-            return _accept_remote_ocr_callback(brain_id, task_id, data, context)
+            return await run_sync(
+                _accept_remote_ocr_callback, brain_id, task_id, data, context
+            )
     failed = str(getattr(data, "status", "") or "").lower() == "failed" or data.data is None
     page_index, total_pages = _ocr_page_meta(data)
     grouped = page_index is not None or total_pages is not None
     if failed and not grouped:
-        return _accept_known_failed_callback(brain_id, task_id, data)
+        return await run_sync(_accept_known_failed_callback, brain_id, task_id, data)
     if grouped:
         return await _accept_unstaged_ocr_callback(brain_id, task_id, data, context)
     return None
@@ -584,9 +618,11 @@ async def _try_spreadsheet_import(file, brain_id, task, group_key):
         }
         if workbook.get("deduplicated"):
             counts["deduplicated"] = True
-        set_ingestion_task_status(
-            task, brain_id, "completed", stage="completed",
-            counts=counts, group_tracking=group_key, cost=workbook.get("cost"),
+        await run_sync(
+            lambda: set_ingestion_task_status(
+                task, brain_id, "completed", stage="completed",
+                counts=counts, group_tracking=group_key, cost=workbook.get("cost"),
+            )
         )
     except Exception:
         logger.exception("Workbook import status write failed for task %s", task)
@@ -696,13 +732,15 @@ async def ingest_data(
 
 async def _queue_ingest_payload(data, brain_id, task_id, context, flow_task_identifier):
     extra = {"ocr_pages_accepted": True} if flow_task_identifier else None
-    set_ingestion_task_status(
-        task_id,
-        data.brain_id,
-        "queued",
-        stage="queued",
-        group_tracking=data.group_tracking,
-        extra=extra,
+    await run_sync(
+        lambda: set_ingestion_task_status(
+            task_id,
+            data.brain_id,
+            "queued",
+            stage="queued",
+            group_tracking=data.group_tracking,
+            extra=extra,
+        )
     )
     from src.core.saving.effective_dates import with_ingest_reference
 
@@ -715,32 +753,36 @@ async def _queue_ingest_payload(data, brain_id, task_id, context, flow_task_iden
     if os.getenv("STAGED_INGESTION_ENABLED") == "1" and (
         data.skip_enrichment or os.getenv("STAGED_ENRICHMENT_ENABLED") == "1"
     ):
-        _submit_staged(brain_id, task_id, payload, context)
+        await run_sync(lambda: _submit_staged(brain_id, task_id, payload, context))
         return JSONResponse(
             status_code=202,
             content={"message": "Ingestion accepted", "task_id": task_id},
         )
 
-    headers = register(brain_id, task_id)
+    headers = await run_sync(register, brain_id, task_id)
     if context:
         headers["pipeline_operation"] = context
 
     for attempt in range(MAX_TASK_RETRIES):
         try:
-            ingest_data_task.apply_async(
-                args=[payload],
-                task_id=task_id,
-                **({"headers": headers} if headers else {}),
+            await run_sync(
+                lambda: ingest_data_task.apply_async(
+                    args=[payload],
+                    task_id=task_id,
+                    **({"headers": headers} if headers else {}),
+                )
             )
             break
         except OperationalError:
             if attempt == MAX_TASK_RETRIES - 1:
-                set_ingestion_task_status(
-                    task_id,
-                    data.brain_id,
-                    "failed",
-                    stage="queue",
-                    error="Task queue unavailable",
+                await run_sync(
+                    lambda: set_ingestion_task_status(
+                        task_id,
+                        data.brain_id,
+                        "failed",
+                        stage="queue",
+                        error="Task queue unavailable",
+                    )
                 )
                 raise HTTPException(status_code=503, detail="Task queue unavailable")
             await asyncio.sleep(RETRY_DELAY_BASE * (attempt + 1))
@@ -767,22 +809,28 @@ async def ingest_structured_data(
     task_id = str(uuid4())
     from src.core.saving.ingest_manifest import pipeline_context
     context = pipeline_context(request, brain_id, task_id)
-    set_ingestion_task_status(
-        task_id,
-        data.brain_id,
-        "queued",
-        stage="queued",
-        group_tracking=data.group_tracking,
+    await run_sync(
+        lambda: set_ingestion_task_status(
+            task_id,
+            data.brain_id,
+            "queued",
+            stage="queued",
+            group_tracking=data.group_tracking,
+        )
     )
 
     if os.getenv("STAGED_INGESTION_ENABLED") == "1" and os.getenv("STAGED_ENRICHMENT_ENABLED") == "1":
-        _submit_staged(brain_id, task_id, data.model_dump(mode="json"), context, kind="structured")
+        await run_sync(
+            lambda: _submit_staged(
+                brain_id, task_id, data.model_dump(mode="json"), context, kind="structured"
+            )
+        )
         return JSONResponse(
             status_code=202,
             content={"message": "Structured ingestion accepted", "task_id": task_id},
         )
 
-    headers = register(brain_id, task_id)
+    headers = await run_sync(register, brain_id, task_id)
     if context:
         headers["pipeline_operation"] = context
 
@@ -791,20 +839,24 @@ async def ingest_structured_data(
     payload = with_ingest_reference(data.model_dump())
     for attempt in range(MAX_TASK_RETRIES):
         try:
-            ingest_structured_data_task.apply_async(
-                args=[payload],
-                task_id=task_id,
-                **({"headers": headers} if headers else {}),
+            await run_sync(
+                lambda: ingest_structured_data_task.apply_async(
+                    args=[payload],
+                    task_id=task_id,
+                    **({"headers": headers} if headers else {}),
+                )
             )
             break
         except OperationalError:
             if attempt == MAX_TASK_RETRIES - 1:
-                set_ingestion_task_status(
-                    task_id,
-                    data.brain_id,
-                    "failed",
-                    stage="queue",
-                    error="Task queue unavailable",
+                await run_sync(
+                    lambda: set_ingestion_task_status(
+                        task_id,
+                        data.brain_id,
+                        "failed",
+                        stage="queue",
+                        error="Task queue unavailable",
+                    )
                 )
                 raise HTTPException(status_code=503, detail="Task queue unavailable")
             await asyncio.sleep(RETRY_DELAY_BASE * (attempt + 1))
@@ -839,8 +891,10 @@ async def ingest_structured_batch(
         if context:
             message["headers"] = {"pipeline_operation": context}
         messages.append(message)
-    set_ingestion_task_status(task_id, brain_id, "queued", stage="queued")
-    create_batch_run(brain_id, task_id, messages)
+    await run_sync(
+        lambda: set_ingestion_task_status(task_id, brain_id, "queued", stage="queued")
+    )
+    await run_sync(create_batch_run, brain_id, task_id, messages)
     return {"message": "Structured ingestion accepted", "task_id": task_id}
 
 
@@ -871,18 +925,24 @@ async def ingest_url(
     context = pipeline_context(request, brain_id, task_id)
     if context:
         payload["pipeline_configuration"] = context["configuration"]
-    set_ingestion_task_status(
-        task_id,
-        brain_id,
-        "queued",
-        stage="queued",
-        group_tracking=data.group_tracking,
+    await run_sync(
+        lambda: set_ingestion_task_status(
+            task_id,
+            brain_id,
+            "queued",
+            stage="queued",
+            group_tracking=data.group_tracking,
+        )
     )
 
     if os.getenv("STAGED_INGESTION_ENABLED") == "1" and (
         payload.get("skip_enrichment") or os.getenv("STAGED_ENRICHMENT_ENABLED") == "1"
     ):
-        _submit_staged(brain_id, task_id, payload, context, kind="url_discovery", discovery=True)
+        await run_sync(
+            lambda: _submit_staged(
+                brain_id, task_id, payload, context, kind="url_discovery", discovery=True
+            )
+        )
         return JSONResponse(
             status_code=202,
             content={"message": "URL ingestion accepted", "task_id": task_id},
@@ -890,20 +950,24 @@ async def ingest_url(
 
     for attempt in range(MAX_TASK_RETRIES):
         try:
-            ingest_url_task.apply_async(
-                args=[payload],
-                task_id=task_id,
-                **({"headers":{"pipeline_operation":context}} if context else {}),
+            await run_sync(
+                lambda: ingest_url_task.apply_async(
+                    args=[payload],
+                    task_id=task_id,
+                    **({"headers":{"pipeline_operation":context}} if context else {}),
+                )
             )
             break
         except OperationalError:
             if attempt == MAX_TASK_RETRIES - 1:
-                set_ingestion_task_status(
-                    task_id,
-                    brain_id,
-                    "failed",
-                    stage="queue",
-                    error="Task queue unavailable",
+                await run_sync(
+                    lambda: set_ingestion_task_status(
+                        task_id,
+                        brain_id,
+                        "failed",
+                        stage="queue",
+                        error="Task queue unavailable",
+                    )
                 )
                 raise HTTPException(status_code=503, detail="Task queue unavailable")
             await asyncio.sleep(RETRY_DELAY_BASE * (attempt + 1))

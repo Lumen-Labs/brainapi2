@@ -853,10 +853,10 @@ class PostgreSQLDataClient(DataClient):
             return None
         return Brain.model_validate(row["document"])
 
-    def ping(self) -> None:
+    def ping(self, timeout: float | None = None) -> None:
         from src.lib.postgresql._provisioning import ping_system_database
 
-        ping_system_database()
+        ping_system_database(timeout=timeout)
 
     def get_brains_list(self) -> List[Brain]:
         with self._system_connection() as conn:

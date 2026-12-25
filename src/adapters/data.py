@@ -200,11 +200,14 @@ class DataAdapter:
             raise NotImplementedError("set_conflict_keys_backfill method not implemented")
         return setter(name_key, status=status)
 
-    def ping(self) -> None:
+    def ping(self, timeout: float | None = None) -> None:
         ping = getattr(self.data, "ping", None)
         if not callable(ping):
             raise RuntimeError("Data store health check is unavailable")
-        ping()
+        try:
+            ping(timeout=timeout)
+        except TypeError:
+            ping()
 
     def save_kg_changes(
         self, kg_changes: KGChanges, brain_id: str = "default"

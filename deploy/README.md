@@ -50,6 +50,7 @@ docker compose --env-file /etc/brainapi/light.env \
 docker compose --env-file /etc/brainapi/light.env \
   -f deploy/docker-compose.light.yaml up -d --wait
 curl -sS http://localhost/health
+curl -sS http://localhost/ready
 # {"status":"ok","service":"brainapi","version":"2.23.2","build":"..."}
 # `version` comes from the image tag, not pyproject (2.23.0).
 # or

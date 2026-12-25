@@ -383,3 +383,32 @@ def test_create_pool_semaphore_matches_maxconn(monkeypatch):
     assert named.maxconn == 4
     assert named._wait_limiter._initial_value == 4
     assert captured["maxconn"] == 4
+    assert pool._retrieval_reserved == 4
+    assert pool._ingest_limiter._initial_value == 3
+
+
+def test_ingest_cannot_exhaust_reserved_retrieval_connections(monkeypatch):
+    from src.lib.postgresql._workload import db_workload
+
+    monkeypatch.setenv("POSTGRES_POOL_TIMEOUT", "0.2")
+    pool = FakePool(maxconn=3, dbname="brain_reserved")
+    pool._retrieval_reserved = 2
+    pool._ingest_limiter = threading.BoundedSemaphore(1)
+    pool._wait_limiter = threading.BoundedSemaphore(3)
+
+    held = []
+    with db_workload("ingest"):
+        first = provisioning.getconn_wait(pool, timeout=0.2)
+        held.append(first)
+        with pytest.raises(PoolTimeout):
+            provisioning.getconn_wait(pool, timeout=0.2)
+
+    with db_workload("retrieval"):
+        retrieved = provisioning.getconn_wait(pool, timeout=0.2)
+        held.append(retrieved)
+
+    for conn in held:
+        pool.putconn(conn)
+        limiter = pool._wait_limiter
+        limiter.release()
+        provisioning._release_ingest_slot(pool, conn)
