@@ -78,9 +78,121 @@ _RECALL_ALIASES = {
     "cost": "price", "costs": "price", "priced": "price", "pricing": "price",
     "salary": "payroll", "salaries": "payroll", "payroll": "payroll",
 }
+_SPELLING = {
+    "licence": "license", "licences": "licenses",
+    "colour": "color", "colours": "colors",
+    "organisation": "organization", "organisations": "organizations",
+    "organise": "organize", "organised": "organized", "organising": "organizing",
+    "authorise": "authorize", "authorised": "authorized", "authorising": "authorizing",
+    "recognise": "recognize", "recognised": "recognized", "recognising": "recognizing",
+    "favour": "favor", "favours": "favors", "favourite": "favorite",
+    "centre": "center", "centres": "centers",
+    "defence": "defense", "catalogue": "catalog", "catalogues": "catalogs",
+    "honour": "honor", "labour": "labor", "behaviour": "behavior",
+    "neighbour": "neighbor", "neighbours": "neighbors",
+}
+_LICENSE_FAMILY = frozenset({
+    "licence", "license", "licensed", "licensing",
+    "relicence", "relicense", "relicensed", "relicensing",
+})
+_FACET_COMMA = re.compile(r",\s+(?:and\s+)?(?!\d)")
+_FACET_AND = re.compile(r"\s+and\s+", re.I)
+_FACET_QUESTION = re.compile(
+    r"(?<=\S)\s+(?=(?:what|when|where|who|whom|which|how|why)\b)",
+    re.I,
+)
+_HYPHEN = re.compile(r"[-–—]")
+_MAX_RECALL_FACETS = 4
+_RECALL_LOOKUP_ANCHORS = 8
+
+
+def _stem_recall(token: str) -> str:
+    if len(token) > 5 and token.endswith("ly"):
+        stem = token[:-2]
+        if len(stem) >= 4:
+            token = stem
+    suffix = ""
+    if len(token) > 5 and token.endswith("ing"):
+        suffix = "ing"
+    elif len(token) > 4 and token.endswith("ed"):
+        suffix = "ed"
+    if not suffix:
+        return token
+    stem = token[: -len(suffix)]
+    if len(stem) < 4:
+        return token
+    if stem.endswith(("c", "s", "z", "v")):
+        stem += "e"
+    elif stem[-1] == stem[-2] and stem[-1] not in "aeiou":
+        stem = stem[:-1]
+    return stem
+
 
 def _recall_token(token: str) -> str:
-    return _RECALL_ALIASES.get(token, token[:-1] if len(token) > 3 and token.endswith("s") else token)
+    token = _SPELLING.get(token, token)
+    if token in _RECALL_ALIASES:
+        return _RECALL_ALIASES[token]
+    if token in _LICENSE_FAMILY:
+        return "license"
+    if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
+        token = token[:-1]
+        token = _SPELLING.get(token, token)
+        if token in _RECALL_ALIASES:
+            return _RECALL_ALIASES[token]
+        if token in _LICENSE_FAMILY:
+            return "license"
+    stemmed = _stem_recall(token)
+    stemmed = _SPELLING.get(stemmed, stemmed)
+    if stemmed in _LICENSE_FAMILY:
+        return "license"
+    return _RECALL_ALIASES.get(stemmed, stemmed)
+
+
+def split_recall_facets(query: str) -> list[str]:
+    text = " ".join((query or "").split())
+    if not text:
+        return []
+    parts = [text]
+    for pattern in (_FACET_COMMA, _FACET_AND, _FACET_QUESTION):
+        nxt: list[str] = []
+        for part in parts:
+            nxt.extend(
+                piece.strip(" ?!.")
+                for piece in pattern.split(part)
+                if piece.strip(" ?!.")
+            )
+        parts = nxt or parts
+    facets: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        key = part.casefold()
+        if key in seen or not _anchors(lexical_query(part)):
+            continue
+        seen.add(key)
+        facets.append(part)
+        if len(facets) >= _MAX_RECALL_FACETS:
+            break
+    return facets if len(facets) > 1 else [text]
+
+
+def _recall_lookup_anchors(query: str) -> list[str]:
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for facet in split_recall_facets(query):
+        ranked = sorted(
+            query_terms(facet, recall=True), key=lambda term: (-len(term), term)
+        )
+        for term in ranked[:3]:
+            if term in seen:
+                continue
+            seen.add(term)
+            ordered.append(term)
+            if len(ordered) >= _RECALL_LOOKUP_ANCHORS:
+                return ordered
+    return ordered or sorted(
+        query_terms(query, recall=True), key=lambda term: (-len(term), term)
+    )[:3]
+
 
 def _record_recall_partial(stage: str, brain_id: str, exc: Exception) -> None:
     from src.services.api.controllers import retrieve as retrieve_mod
@@ -89,13 +201,24 @@ def _record_recall_partial(stage: str, brain_id: str, exc: Exception) -> None:
         retrieve_mod._note_degraded(stage, brain_id, exc)
 
 
+def _lexical_tokens(text: str) -> list[str]:
+    split_tokens = re.findall(r"[^\W_]+", text)
+    joined = re.findall(r"[^\W_]+", _HYPHEN.sub("", text))
+    return list(dict.fromkeys([*split_tokens, *joined]))
+
+
 def query_terms(text: str, *, recall: bool = False) -> list[str]:
     stopwords = _RECALL_STOPWORDS if recall else _QUERY_STOPWORDS
     if recall:
         text = lexical_query(text)
     terms: list[str] = []
     seen: set[str] = set()
-    for token in dict.fromkeys(re.findall(r"[^\W_]+", text.casefold())):
+    tokens = (
+        _lexical_tokens(text.casefold())
+        if recall
+        else list(dict.fromkeys(re.findall(r"[^\W_]+", text.casefold())))
+    )
+    for token in tokens:
         if len(token) < 2 and not token.isdecimal():
             continue
         variants = [token, _recall_token(token)] if recall else [token]
@@ -226,7 +349,7 @@ def _anchors(text: str) -> set[str]:
     text = re.sub(r"(\w)[’']s\b", r"\1", text)
     return {
         _recall_token(t)
-        for t in re.findall(r"[^\W_]+", text)
+        for t in _lexical_tokens(text)
         if t not in _RECALL_STOPWORDS and len(t) > 1
     }
 
@@ -234,10 +357,14 @@ def _anchors(text: str) -> set[str]:
 def _keyword_queries(query: str, *, recall: bool = False) -> list[str]:
     terms = query_terms(query, recall=recall)
     ordered = [query.strip()] if query.strip() else []
+    if recall:
+        for facet in split_recall_facets(query):
+            if facet.casefold() not in {item.casefold() for item in ordered}:
+                ordered.append(facet)
     for term in terms:
         if term not in {item.lower() for item in ordered}:
             ordered.append(term)
-    return ordered[:8]
+    return ordered[:16] if recall else ordered[:8]
 
 
 def _keyword_graph_hits(
@@ -485,9 +612,12 @@ def _passage_facts(
         # Both ILIKE and regex-backed adapters accept these literals. Search
         # individual anchors: a full question almost never occurs verbatim.
         # Cap lookups and candidates even on an installation without embeddings.
-        anchors = sorted(
-            query_terms(query, recall=dense_fact_distances is not None), key=lambda t: (-len(t), t)
-        )[:3]
+        recall_lookup = dense_fact_distances is not None
+        anchors = (
+            _recall_lookup_anchors(query)
+            if recall_lookup
+            else sorted(query_terms(query), key=lambda t: (-len(t), t))[:3]
+        )
         for anchor in anchors:
             chunks, _ = getter(brain_id=brain_id, limit=25, skip=0, query_text=anchor)
             chunks_by_id.update({str(c.id): c for c in chunks})
@@ -542,6 +672,134 @@ def _merge_facts(*groups: Iterable[IntentFact]) -> list[IntentFact]:
             if previous is None or (previous.kind == "passage" and fact.kind != "passage"):
                 merged[key] = fact
     return list(merged.values())
+
+
+def _score_recall_candidate(
+    query: str,
+    fact: IntentFact,
+    *,
+    distances: dict[str, float],
+    passage_distances: dict[str, float] | None,
+    graph_dense: dict[str, float],
+) -> tuple[tuple[int, float, float, str], float] | None:
+    query_content = strip_template(query)
+    terms = _anchors(lexical_query(query))
+    hard_numbers, soft_numbers = number_anchors(query_content)
+    min_overlap = min(len(terms), 2) if query_content != query.casefold() else 1
+    blob = f"{fact.text} {fact.subject} {fact.predicate} {fact.object}"
+    fact_hard, fact_soft = number_anchors(blob)
+    numeric_state = constraint_state(hard_numbers, fact_hard)
+    if numeric_state == "conflict":
+        return None
+    evidence_numbers = fact_soft.union(*fact_hard.values())
+    fact_terms = _anchors(blob)
+    if "price" in terms and "price" not in fact_terms and not any(
+        slot.startswith("currency:") or slot == "attribute:price" for slot in fact_hard
+    ):
+        return None
+    aligned = terms & fact_terms
+    overlap = len(aligned)
+    coverage = overlap / max(len(terms), 1)
+    lexical_match = coverage >= 0.45 and overlap >= min_overlap
+    distance = distances.get(fact.fact_id, math.inf)
+    if fact.kind == "passage":
+        distance = (passage_distances or {}).get(fact.fact_id, math.inf)
+        if math.isfinite(distance):
+            distances[fact.fact_id] = distance
+        dense_distance = distance
+    else:
+        dense_distance = graph_dense.get(fact.fact_id, math.inf)
+    supported = overlap >= 2 or bool(aligned & {"price", "payroll"})
+    close = dense_distance <= _CLOSE_RECALL_DISTANCE or (
+        dense_distance <= _SUPPORTED_RECALL_DISTANCE and supported
+    )
+    if not lexical_match and not close:
+        return None
+    tier = 0 if lexical_match else 1
+    verification = verified_rank_boost() if fact.status == "verified" else 0.0
+    numeric_boost = 0.05 * len(soft_numbers & evidence_numbers) / max(len(soft_numbers), 1)
+    if numeric_state == "match":
+        numeric_boost += 0.05
+    rank = (tier, -(coverage + verification + numeric_boost), distance, fact.fact_id)
+    return rank, coverage
+
+
+def _rank_recall_facts(
+    query: str,
+    filtered: list[IntentFact],
+    *,
+    distances: dict[str, float],
+    passage_distances: dict[str, float] | None,
+    rows: list[dict[str, Any]],
+    vector_distances: dict[str, float],
+) -> list[IntentFact]:
+    graph_dense = {
+        str(row.get("uuid")): min(
+            vector_distances.get(str(row.get(key)), math.inf)
+            for key in ("uuid", "subject_uuid", "object_uuid")
+        )
+        for row in rows
+    }
+    facets = split_recall_facets(query)
+    scored: dict[str, tuple[tuple[int, float, float, str], IntentFact]] = {}
+    facet_hits: list[list[IntentFact]] = [[] for _ in facets]
+    for fact in filtered:
+        best: tuple[tuple[int, float, float, str], IntentFact] | None = None
+        for index, facet in enumerate(facets):
+            hit = _score_recall_candidate(
+                facet,
+                fact,
+                distances=distances,
+                passage_distances=passage_distances,
+                graph_dense=graph_dense,
+            )
+            if hit is None:
+                continue
+            rank, _coverage = hit
+            facet_hits[index].append(fact)
+            if best is None:
+                best = (rank, fact)
+            elif rank < best[0]:
+                best = (rank, fact)
+        if best is not None:
+            previous = scored.get(fact.fact_id)
+            if previous is None or best[0] < previous[0]:
+                scored[fact.fact_id] = best
+    fallback_rank = (9, 0.0, math.inf, "")
+    for hits in facet_hits:
+        hits.sort(
+            key=lambda item: scored.get(
+                item.fact_id, (fallback_rank, item)
+            )[0]
+        )
+    ranked = [fact for _, fact in sorted(scored.values(), key=lambda item: item[0])]
+    if len(facets) <= 1:
+        return ranked
+    return _round_robin_facets(facet_hits, ranked)
+
+
+def _round_robin_facets(
+    facet_hits: list[list[IntentFact]], ranked: list[IntentFact]
+) -> list[IntentFact]:
+    fused: list[IntentFact] = []
+    seen: set[str] = set()
+    depth = 0
+    while True:
+        progressed = False
+        for hits in facet_hits:
+            if depth >= len(hits):
+                continue
+            progressed = True
+            fact = hits[depth]
+            if fact.fact_id in seen:
+                continue
+            seen.add(fact.fact_id)
+            fused.append(fact)
+        if not progressed:
+            break
+        depth += 1
+    fused.extend(fact for fact in ranked if fact.fact_id not in seen)
+    return fused
 
 
 def collect_intent_facts(
@@ -604,66 +862,14 @@ def collect_intent_facts(
     distances = dict(keyword_distances)
     distances.update({f.fact_id: vector_distances[f.fact_id] for f in filtered if f.fact_id in vector_distances})
     if recall:
-        # Lexical Tier 1 outranks close-vector Tier 2. A conflicting value
-        # in the requested numeric slot excludes a candidate before either.
-        query_content = strip_template(query)
-        terms = _anchors(lexical_query(query))
-        hard_numbers, soft_numbers = number_anchors(query_content)
-        min_overlap = min(len(terms), 2) if query_content != query.casefold() else 1
-        # A graph seed is weaker evidence than an embedded passage. Use the
-        # direct fact/endpoint distance, never a keyword or fusion placeholder.
-        graph_dense = {
-            str(row.get("uuid")): min(
-                vector_distances.get(str(row.get(key)), math.inf)
-                for key in ("uuid", "subject_uuid", "object_uuid")
-            )
-            for row in rows
-        }
-        kept: list[tuple[tuple[int, float, float, str], IntentFact]] = []
-        for fact in filtered:
-            blob = f"{fact.text} {fact.subject} {fact.predicate} {fact.object}"
-            fact_hard, fact_soft = number_anchors(blob)
-            numeric_state = constraint_state(hard_numbers, fact_hard)
-            if numeric_state == "conflict":
-                continue
-            evidence_numbers = fact_soft.union(*fact_hard.values())
-            fact_terms = _anchors(blob)
-            # A requested price is not answered by ownership/date evidence on
-            # the same entity, even when the dense seed is exceptionally close.
-            if "price" in terms and "price" not in fact_terms and not any(
-                slot.startswith("currency:") or slot == "attribute:price" for slot in fact_hard
-            ):
-                continue
-            aligned = terms & fact_terms
-            overlap = len(aligned)
-            coverage = overlap / max(len(terms), 1)
-            # Removing a conversational prefix must not make "Acme" alone
-            # substantiate "what do we know about Acme renewal?" Keep the
-            # previous sparse lexical path for direct and as-of lookups.
-            lexical_match = coverage >= 0.45 and overlap >= min_overlap
-            distance = distances.get(fact.fact_id, math.inf)
-            if fact.kind == "passage":
-                distance = (passage_distances or {}).get(fact.fact_id, math.inf)
-                if math.isfinite(distance):
-                    distances[fact.fact_id] = distance
-                dense_distance = distance
-            else:
-                dense_distance = graph_dense.get(fact.fact_id, math.inf)
-            supported = overlap >= 2 or bool(aligned & {"price", "payroll"})
-            close = dense_distance <= _CLOSE_RECALL_DISTANCE or (
-                dense_distance <= _SUPPORTED_RECALL_DISTANCE and supported
-            )
-            # TODO: evaluate a calibrated reranker against held-out real retrieval.
-            if not lexical_match and not close:
-                continue
-            tier = 0 if lexical_match else 1
-            verification = verified_rank_boost() if fact.status == "verified" else 0.0
-            numeric_boost = 0.05 * len(soft_numbers & evidence_numbers) / max(len(soft_numbers), 1)
-            if numeric_state == "match":
-                numeric_boost += 0.05
-            kept.append(((tier, -(coverage + verification + numeric_boost), distance, fact.fact_id), fact))
-        kept.sort(key=lambda item: item[0])
-        return [fact for _, fact in kept], distances
+        return _rank_recall_facts(
+            query,
+            filtered,
+            distances=distances,
+            passage_distances=passage_distances,
+            rows=rows,
+            vector_distances=vector_distances,
+        ), distances
     relevant = [
         fact
         for fact in filtered
