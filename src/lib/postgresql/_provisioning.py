@@ -60,6 +60,10 @@ SCHEMA_RACE_SQLSTATES = frozenset(
 SCHEMA_ENSURE_ATTEMPTS = 3
 
 
+_INGEST_SLOT_LOCK = threading.Lock()
+_INGEST_SLOT_CONNS: dict[int, object] = {}
+
+
 _SCHEMA_RACE_ERRORS = tuple(
     error
     for name in (
@@ -607,17 +611,20 @@ def getconn_wait(
             raise PoolTimeout("connection pool timeout") from exc
         raise
     if ingest_limiter is not None:
-        setattr(conn, "_brainapi_ingest_slot", True)
+        _mark_ingest_slot(conn)
     return conn
 
 
+def _mark_ingest_slot(conn: object) -> None:
+    with _INGEST_SLOT_LOCK:
+        _INGEST_SLOT_CONNS[id(conn)] = conn
+
+
 def _release_ingest_slot(pool: object, conn: object) -> None:
-    if not getattr(conn, "_brainapi_ingest_slot", False):
+    with _INGEST_SLOT_LOCK:
+        held = _INGEST_SLOT_CONNS.pop(id(conn), None)
+    if held is None:
         return
-    try:
-        delattr(conn, "_brainapi_ingest_slot")
-    except Exception:
-        pass
     limiter = getattr(pool, "_ingest_limiter", None)
     if limiter is not None:
         limiter.release()

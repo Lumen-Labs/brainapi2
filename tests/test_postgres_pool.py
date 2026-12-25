@@ -387,6 +387,42 @@ def test_create_pool_semaphore_matches_maxconn(monkeypatch):
     assert pool._ingest_limiter._initial_value == 3
 
 
+class SlottedConnection:
+    __slots__ = ("closed", "status", "rollback_calls")
+
+    def __init__(self):
+        self.closed = 0
+        self.status = TRANSACTION_STATUS_IDLE
+        self.rollback_calls = 0
+
+    def rollback(self):
+        self.rollback_calls += 1
+
+    def close(self):
+        self.closed = 1
+
+
+def test_ingest_slot_tracking_works_on_connections_without_dynamic_attributes(
+    monkeypatch,
+):
+    from src.lib.postgresql._workload import db_workload
+
+    monkeypatch.setenv("POSTGRES_POOL_TIMEOUT", "0.2")
+    pool = FakePool(maxconn=2, dbname="brain_slotted")
+    pool._retrieval_reserved = 1
+    pool._ingest_limiter = threading.BoundedSemaphore(1)
+    pool._wait_limiter = threading.BoundedSemaphore(2)
+    pool.getconn = lambda: SlottedConnection()
+
+    with db_workload("ingest"):
+        conn = provisioning.getconn_wait(pool, timeout=0.2)
+        with pytest.raises(AttributeError):
+            setattr(conn, "_brainapi_ingest_slot", True)
+        provisioning._release_ingest_slot(pool, conn)
+        again = provisioning.getconn_wait(pool, timeout=0.2)
+        provisioning._release_ingest_slot(pool, again)
+
+
 def test_ingest_cannot_exhaust_reserved_retrieval_connections(monkeypatch):
     from src.lib.postgresql._workload import db_workload
 
