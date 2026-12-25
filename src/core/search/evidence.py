@@ -11,7 +11,10 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import pairwise
+
+from src.core.search.health import mark_partial
 
 _WORD = re.compile(r"[^\W_]+(?:\.\d+)*", re.UNICODE)
 _STOP_WORDS = """
@@ -21,7 +24,7 @@ the their there these this those to was were what when where which who why will
 with would you your about according also any example describe explain different
 difference differ distinguish compare mean means definition define term
 recommend doing say itself themselves myself ourselves yourself himself herself them
-using someone somebody our we us get tell refers whether never after
+using someone somebody our we us get tell refers whether never after my they re had want wants already own applies
 """
 _STOP = frozenset(_STOP_WORDS.split())
 # Glossaries often put a parenthesized abbreviation between the name and
@@ -32,13 +35,13 @@ _DEFINITION = re.compile(
 )
 _DEFINE_QUERY = re.compile(
     r"\b(?:define|defined|distinguish|types?|meaning|means?|definition|purpose|"
-    r"counts? as|what (?:is|are)|who is|become)\b",
+    r"counts? as|what (?:is|are)|who (?:is|are)|become)\b",
     re.IGNORECASE,
 )
 # Paragraph captions such as "(a) Treatment. (1) ..." are also section headings.
 _HEADING = re.compile(
     r"(?m)^[ \t]*(?:(?:#{1,6}[ \t]+|§[ \t]*)[^\n]{1,150}"
-    r"|\([a-z]\) [^\n.]{1,90}\.(?= \(1\)))"
+    r"|\([a-z]\) [^\n.]{1,90}\.(?= [—–]?\(1\)))"
 )
 _REFERENCE = re.compile(r"(?:\d{2,}\.\d+|\d+(?:\.\d+){2,})")
 _HEADER = re.compile(r"^\s*\[Source:[^\]\n]{1,900}\]\s*", re.IGNORECASE)
@@ -46,10 +49,12 @@ _MAX_TERMS = 32
 _WIDTH = 560
 _SNIPPET = 2150
 # Evaluate the same Hub shortlist even for clients requesting only its first hit.
-_SHORTLIST = 8
+_SHORTLIST = 16
+# Byte bounds alone do not bound matching work on dense numeric tables.
+_MAX_MATCHES = 75_000
 
 
-def search_terms(query: str) -> list[str]:
+def _subject_words(query: str) -> list[str]:
     """Distinct terms for a bounded, parameterized full-text search."""
     # In "how does X distinguish A from B?", X attributes the comparison.
     # Ranking the attribution first tends to return the author or title page.
@@ -60,17 +65,74 @@ def search_terms(query: str) -> list[str]:
     )
     subject = focus[-1] if len(focus) > 1 and len(focus[-1].split()) >= 3 else query
     subject = re.sub(r"\bcounts? as\b", "", subject, flags=re.IGNORECASE)
+    if re.search(r"\btab(?:bing)? through\b", subject, re.IGNORECASE):
+        subject += " keyboard focus"
+    subject = re.sub(r"\bmoney back\b", "refund", subject, flags=re.IGNORECASE)
+    subject = re.sub(
+        r"\bdifferent (address|location|means)\b",
+        r"alternative \1",
+        subject,
+        flags=re.IGNORECASE,
+    )
     words = [
         w
         for w in _WORD.findall(subject.casefold())
         if len(w) <= 64 and (len(w) > 1 or w.isdigit())
     ]
     useful = [w for w in words if w not in _STOP]
-    return list(dict.fromkeys(useful))[:_MAX_TERMS]
+    return useful
+
+
+def _subject_terms(query: str) -> list[str]:
+    return list(dict.fromkeys(_subject_words(query)))[:_MAX_TERMS]
+
+
+# Query expansion is one-way. An alternative may stand in for its literal
+# term, but matching both never counts twice toward the relevance gate.
+_EXPANSIONS = {
+    "guarantee": ("promise",),
+    "expense": ("cost",),
+    "salary": ("wage",),
+    "hospital": ("facility",),
+    "wine": ("alcohol", "alcoholic"),
+    "beer": ("alcohol", "alcoholic"),
+    "historical": ("temporal",),
+    "date": ("datetime",),
+    "customer": ("client",),
+    "refund": ("reimburse",),
+}
+
+
+def _alternatives(terms: list[str]) -> dict[str, str]:
+    roots = {_root(w) for w in terms}
+    # A short subject needs its literal wording. Related vocabulary can
+    # broaden a longer description but should not redefine a single noun.
+    if len(roots) < 3:
+        return {}
+    return {
+        alias: _root(word)
+        for word, aliases in _EXPANSIONS.items()
+        if _root(word) in roots
+        for alias in aliases
+        if _root(alias) not in roots
+    }
+
+
+def search_terms(query: str) -> list[str]:
+    """Keep the original lexemes first within the candidate query budget."""
+    terms = _subject_terms(query)
+    return (terms + list(_alternatives(terms)))[:_MAX_TERMS]
 
 
 def _root(word: str) -> str:
     # Match common inflections without a model, keeping short names intact.
+    # Preserve the plural noun instead of matching the preposition "like".
+    if word == "likes":
+        return word
+    if word in ("salary", "salaries"):
+        return "salar"
+    if word in ("inspected", "inspect", "inspects", "inspections", "inspection"):
+        return "inspect"
     if word in (
         "notify",
         "notification",
@@ -88,6 +150,14 @@ def _root(word: str) -> str:
         "registrations",
     ):
         return "regist"
+    if word in (
+        "authorize",
+        "authorizes",
+        "authorization",
+        "authorizations",
+        "authorized",
+    ):
+        return "authoriz"
     if word.endswith("osures") and len(word) >= 8:
         return word[:-4]
     if word.endswith("osure") and len(word) >= 7:
@@ -123,10 +193,18 @@ class _Window:
     anchor: int | None = None
     lead: bool = False
     introduction: bool = False
+    title_start: int | None = None
+    adjacent: bool = False
 
 
 def _windows(
-    text: str, pattern: re.Pattern, roots: set[str], pairs: set[tuple[str, str]]
+    text: str,
+    pattern: re.Pattern,
+    roots: set[str],
+    pairs: set[tuple[str, str]],
+    aliases: dict[str, str],
+    remaining: int,
+    normalize,
 ):
     # Overlap windows by half. Only allocate a window when a term matches.
     windows: dict[int, _Window] = {}
@@ -136,7 +214,11 @@ def _windows(
     last = None
     run_start = 0
     for hit in pattern.finditer(text):
-        term = _root(hit.group().casefold())
+        if not remaining:
+            return windows.values(), -1
+        remaining -= 1
+        term = normalize(hit.group().casefold())
+        term = aliases.get(term, term)
         if term not in roots:
             continue
         pos, end = hit.span()
@@ -158,6 +240,10 @@ def _windows(
                 )
             if previous_heading and pos - previous_heading.start() <= _WIDTH:
                 window.introduction = True
+                if window.title_start is None:
+                    window.title_start = previous_heading.start()
+            if in_title and window.title_start is None:
+                window.title_start = heading.start()
             window.end = end
             if not repetition or term not in window.terms:
                 window.terms[term] += 1
@@ -178,18 +264,46 @@ def _windows(
                 prev, offset = last
                 if pos - offset <= 16 and (prev, term) in pairs:
                     window.pairs.add((prev, term))
+                    if pos - offset <= 3:
+                        window.adjacent = True
         last = term, end
-    return windows.values()
+    return windows.values(), remaining
 
 
 def _excerpt(text: str, w: _Window) -> str:
     # Preserve contiguous source text. Leave room for complete requirements
     # and enumerated lists in sections while respecting the Hub excerpt cap.
-    size = 2950 if w.headings else _SNIPPET
+    # A match in a subparagraph may be several sentences past its caption.
+    # Work backwards to the start of the list, retaining the matched clause.
+    left = max(0, w.start - 1650)
+    opening = w.title_start
+    structured = re.search(
+        r"(?:\([a-z0-9]{1,3}\)|\b[A-Z]\.)\s+\S",
+        text[left : w.end + 600],
+    )
+    if structured:
+        for caption in re.finditer(
+            r"(?m)^(?:#{1,6}\s+|§\s*)|\([a-z]\) [A-Z][^.\n]{1,105}\. [—–]?\(1\)|"
+            r"(?i:\b(?:following|must include|shall include|must contain)\b)[^:.\n]{0,80}:",
+            text[left : w.start],
+        ):
+            opening = left + caption.start()
+    size = 2980 if opening is not None or structured or w.headings else _SNIPPET
     # Leave more room for the rest of the definition, list, or procedure.
     margin = 320 if w.definitions or w.headings else 805
     focus = w.anchor if w.anchor is not None else w.start
     start = max(0, min(w.start, focus - margin, len(text) - size))
+    if opening is not None:
+        start = min(opening, w.start, max(0, len(text) - size))
+        if not w.headings and opening < w.start - 1050:
+            start = min(w.start - 950, max(0, len(text) - size))
+    # When a long preamble leaves only the first few entries at the
+    # right edge, reclaim space from the preamble up to the first match.
+    if structured and opening is None and start + size < len(text):
+        tail = start + size
+        listing = re.search(r":\s+(?:A\.|\((?:1|i|a|A)\))\s+", text[tail - 720 : tail])
+        if listing:
+            start = max(start, min(w.start, start + 800, len(text) - size))
     # Do not cut through a short heading immediately before the first hit.
     if start and w.headings and w.start - start < 150:
         line = text.rfind("\n", 0, w.start) + 1
@@ -201,9 +315,14 @@ def _excerpt(text: str, w: _Window) -> str:
             start = space + 1
     end = start + size
     if end < len(text):
-        cut = text.rfind(" ", max(w.end, end - 80), end)
+        boundary = max(w.end, end - 140)
+        cut = max(text.rfind(". ", boundary, end), text.rfind("\n", boundary, end))
         if cut > 0:
-            end = cut
+            end = cut + 1
+        else:
+            cut = text.rfind(" ", boundary, end)
+            if cut > 0:
+                end = cut
     snippet = text[start:end]
     # The Hub counts UTF-16 code units. For supplementary characters, trim
     # either side of the match without splitting a pair or losing the anchor.
@@ -231,11 +350,12 @@ _CLAUSE = re.compile(
 )
 _MEASUREMENT_QUERY = re.compile(
     r"\b(?:how (?:many|much|long|often|far|high)|limit|threshold|temperature|"
-    r"maximum|minimum|amount|distance|percentage)\b",
+    r"maximum|minimum|amount|distance|percentage|height|how hot)\b",
     re.IGNORECASE,
 )
 _MEASURED_VALUE = re.compile(
-    r"\d\s*(?:°|%|(?:or )?(?:more|less|below|above)\b)|[$€£]\d", re.IGNORECASE
+    r"\d\s*(?:°|[oº][CF]\b|%|feet\b|(?:or )?(?:more|less|below|above)\b)|[$€£]\d",
+    re.IGNORECASE,
 )
 _REQUIREMENT = re.compile(
     r"\b(?:shall|must|required|may not|no later than)\b", re.IGNORECASE
@@ -256,6 +376,7 @@ def _rerank_excerpts(
     weights: dict[str, float],
     definitions: bool,
     comparison: bool,
+    aliases: dict[str, str],
 ) -> list[tuple[str, float, str]]:
     """Evaluate the actual excerpts after local matching and deduplication.
 
@@ -284,12 +405,16 @@ def _rerank_excerpts(
         _root(w.casefold()) for w in _WORD.findall(query) if w.isupper() and len(w) >= 2
     }
 
+    rights = re.search(
+        r"\b(?:entitled|rights?|requests?|wants?)\b", query, re.IGNORECASE
+    )
+
     def rescore(item: tuple[str, float, str]) -> tuple[str, float, str]:
         chunk_id, local, snippet = item
         hits = [
-            (term, h)
+            (aliases.get(term, term), h)
             for h in pattern.finditer(snippet)
-            if (term := _root(h.group().casefold())) in weights
+            if (term := _root(h.group().casefold())) in weights or term in aliases
         ]
         # As in the window scorer, consecutive copies are one mention.
         counts: Counter[str] = Counter()
@@ -318,6 +443,10 @@ def _rerank_excerpts(
                 score += 6
             score += min(counts[ordered[-1]], 3)
 
+        if procedural and re.search(
+            r"(?im)^#+\s*(?:quick\s?start|tutorial|getting started|step \d+)\b", snippet
+        ):
+            score += 5
         if focus_term and focus_term in counts:
             score += 4 * min(counts[focus_term], 3)
         if requested and requested in counts:
@@ -332,87 +461,211 @@ def _rerank_excerpts(
                 score += 14 + 4 * len(defined)
         if numeric and _MEASURED_VALUE.search(snippet):
             score += 6
+        # Support literal identifiers, clauses and rare vocabulary even
+        # when surrounding words are paraphrased.
+        if len(weights) > 3:
+            score += sum(2 * weights[t] for t in counts if weights[t] >= 4)
+        if procedural and re.search(r"/\w+[/_-]\w+", snippet) and counts[ordered[0]]:
+            score += 6
         if _REQUIREMENT.search(snippet):
             score += 2
+        if (
+            rights
+            and len(counts) >= 2
+            and re.search(
+                r"\b(?:has|have) (?:a |the )?right (?:of|to)\b", snippet, re.IGNORECASE
+            )
+        ):
+            score += 10
+        if len(weights) == 2 and counts[ordered[-1]] and len(counts) == 1:
+            score += min(counts[ordered[-1]], 4)
+        if (
+            re.search(
+                r"\b(?:we call (?:them|it)|known as|referred to as)\b",
+                snippet,
+                re.IGNORECASE,
+            )
+            and definitions
+        ):
+            score += 8
         # When several acronyms compete, distinguish a sustained discussion
         # of the specific identifier from a single citation to the series.
         if len(acronyms) > 1:
             score += sum(min(counts[t], 4) for t in acronyms)
+            # Indexed controls, forms and rule families use short codes.
+            # Prefer several distinct numbered members to a lone citation.
+            codes = {
+                (t, m[0])
+                for t, h in hits
+                if t in acronyms
+                if (m := re.match(r"[-–]\d+\b", snippet[h.end() : h.end() + 12]))
+            }
+            score += min(5, len(codes))
         # Back matter and unrelated hiring forms often repeat an exact title.
         if (
             snippet.count("doi.org/") >= 3
             or snippet.count("http") >= 12
-            or len(_INDEX_ENTRY.findall(snippet)) >= 8
+            or len(_INDEX_ENTRY.findall(snippet)) >= 6
             or (not job_query and _APPLICATION_FORM.search(snippet))
         ):
-            score *= 0.65
+            score *= 0.35
         return chunk_id, score, snippet
 
     return sorted(map(rescore, answers), key=lambda x: -x[1])
 
 
-def rank_evidence(
-    query: str, rows: list[tuple[str, str]], k: int
-) -> list[tuple[str, float, str]]:
-    """Combine local term coverage, ordered phrases, definitions and diversity."""
-    terms = search_terms(query)
-    if not terms or not rows or k <= 0:
-        return []
-    ordered = [_root(w) for w in _WORD.findall(query.casefold()) if w in terms]
-    roots = set(ordered)
-    pairs = set(pairwise(ordered))
-    # Instructions often omit qualifiers between a verb and its object.
-    if (
-        re.match(r"how (?:do|can|should) (?:I|we)\b", query, re.IGNORECASE)
-        and len(ordered) >= 3
-    ):
-        pairs.add((ordered[0], ordered[2]))
+def _matchers(
+    query: str, rows: list[tuple[str, str]], terms: list[str], roots: set[str]
+) -> tuple[re.Pattern, dict[str, str], re.Pattern | None]:
+    """Build bounded lexical and literal matchers once per request."""
+    aliases = {_root(a): root for a, root in _alternatives(terms).items()}
     # Restrict the regex to literal query prefixes and a small set of endings.
-    prefixes = {t[:-1] if t.endswith("y") and len(t) >= 4 else t for t in roots}
+    prefixes = {
+        t[:-1] if t.endswith("y") and len(t) >= 4 else t for t in roots | aliases.keys()
+    }
     # A title number such as 2 can also start a dotted clause such as
     # 241.3. Match the complete identifier before a shorter prefix can
     # consume the integer part and discard the match at the root check.
     alternatives = sorted(prefixes, key=lambda term: (-len(term), term))
+    # Resolve initialisms only when both the abbreviation and repeated
+    # expansion occur in a source. Avoid guessing from arbitrary initials.
+    for token in list(dict.fromkeys(re.findall(r"\b[A-Z]{3,5}\b", query)))[:4]:
+        if _root(token.casefold()) not in roots:
+            continue
+        expansion = re.compile(
+            r"\b" + r" ".join(ch + r"[a-z]{1,23}" for ch in token) + r"\b",
+            re.IGNORECASE,
+        )
+        names: Counter[str] = Counter()
+        abbreviation = re.compile(r"\b" + token + r"\b")
+        for _, raw in rows:
+            if token not in raw:
+                continue
+            body = _HEADER.sub("", raw, count=1)
+            if not abbreviation.search(body):
+                continue
+            occurrences = Counter(m[0].casefold() for m in expansion.finditer(body))
+            names.update({k: v for k, v in occurrences.items() if v >= 2})
+        if names:
+            name = min(names, key=lambda t: (-names[t], t))
+            aliases[_root(name)] = _root(token.casefold())
+            alternatives.insert(0, name)
     pattern = re.compile(
-        r"\b(?:" + "|".join(map(re.escape, alternatives)) + r")\w{0,9}\b",
+        r"(?<![^\W_])(?:"
+        + "|".join(map(re.escape, alternatives))
+        + r")[^\W_]{0,9}(?![^\W_])",
         re.IGNORECASE,
     )
-    documents = []
-    frequency: Counter[str] = Counter()
-    for chunk_id, raw in rows:
-        text = _HEADER.sub("", raw, count=1)
-        windows = _windows(text, pattern, roots, pairs)
-        if windows:
-            for window in windows:
-                frequency.update(window.terms.keys())
-            documents.append((chunk_id, text, windows))
-
-    count = sum(len(windows) for _, _, windows in documents)
-    weights = {
-        t: 0.6 if t.isdigit() else 1 + 0.6 * math.log((count + 1) / (frequency[t] + 1))
-        for t in roots
-    }
-
-    # A lone incidental term should not establish relevance for a compound
-    # subject. Require a local conjunction before scoring secondary evidence.
-    comparison = re.search(
-        r"\b(?:compare|distinguish|differentiate|difference)\b", query, re.IGNORECASE
+    # Prefer identifiers as written, including hyphenated endpoints and
+    # dotted section codes that the tokenizer splits at punctuation.
+    identifiers = [
+        token
+        for token in re.findall(
+            r"\b(?:[a-zA-Z]+\d+(?:\.\d+)+|[a-zA-Z]+(?:[-_][a-zA-Z0-9]+)+)\b", query
+        )
+        if len(token) <= 64
+        and (
+            "_" in token
+            or any(ch.isdigit() for ch in token)
+            or re.search(r"\b(?:route|endpoint|path|api)\b", query, re.IGNORECASE)
+        )
+    ][:8]
+    identifier = (
+        re.compile(
+            r"(?<!\w)(?:"
+            + "|".join(re.escape(t) for t in identifiers)
+            + r")(?!\w|\.\d)",
+            re.IGNORECASE,
+        )
+        if identifiers
+        else None
     )
-    reference = re.search(
-        r"§|\b(?:section|clause|rule|standard|regulation|criterion|cfr|part)\b",
-        query,
-        re.IGNORECASE,
-    )
+    return pattern, aliases, identifier
+
+
+def _has_support(
+    query: str,
+    terms: list[str],
+    documents,
+    weights: dict[str, float],
+    frequency: Counter[str],
+    identifier: re.Pattern | None,
+    reference: bool,
+    comparison: bool,
+) -> bool:
+    """Require one coherent local match or both sides of a definition comparison."""
+    roots = set(weights)
     minimum = min(3, 1 + len(roots) // 2)
-    if not any(
-        len(w.terms) >= minimum or (reference and w.section)
-        for _, _, windows in documents
-        for w in windows
-    ):
+    # Do not silently drop a named qualifier that is absent even from
+    # the candidate set. Ignore sentence-initial capitalization.
+    named = {
+        _root(m[0].casefold())
+        for m in _WORD.finditer(query)
+        if m.start()
+        and m[0].istitle()
+        and len(m[0]) > 3
+        and m[0].casefold() in terms
+        and not query[: m.start()].rstrip().endswith((".", "!", "?"))
+    }
+    missing = roots - frequency.keys()
+    asks_for_fields = re.search(
+        r"\b(?:fields|elements|contents) of\b", query, re.IGNORECASE
+    )
+    asks_for_config = re.search(
+        r"\b(?:configur\w*|settings?|switches)\b", query, re.IGNORECASE
+    )
+
+    def relevant(w: _Window, text: str) -> bool:
+        if named & missing:
+            return False
+        if reference and w.section:
+            return True
+        if identifier and len(w.terms) >= 2 and identifier.search(text, w.start, w.end):
+            return True
+        if len(roots) < 4 or len(w.terms) >= 4:
+            return len(w.terms) >= minimum
+        if len(w.terms) >= 2:
+            if (
+                asks_for_fields
+                and w.adjacent
+                and re.search(
+                    r"\b(?:must|shall) (?:include|contain)\b",
+                    text[w.start : w.end + 90],
+                    re.IGNORECASE,
+                )
+            ):
+                return True
+            if asks_for_config and re.search(
+                r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\s*=", text[w.start : w.end + 90]
+            ):
+                return True
+        # A weak local match in a long question needs an ordered phrase
+        # or distinctive supporting vocabulary. Discount missing concepts.
+        span = w.end - w.start
+        rarity = [weights[t] for t in w.terms]
+        if len(w.terms) == 3:
+            if len(roots) == 4:
+                return True
+            if len(missing) > 1:
+                return (bool(w.pairs) and min(rarity) > 1.5) or (
+                    max(rarity) >= 3
+                    and (span < 160 or sum(n >= 2 for n in w.terms.values()) >= 2)
+                )
+            return (
+                bool(w.pairs)
+                or (not missing and span < 160)
+                or (max(rarity) > 3 and sum(rarity) > 6.5)
+                or sum(rarity) > 8
+            )
+        if len(w.terms) == 2 and len(missing) <= 1:
+            return (span < 45 and min(rarity) > 3) or (span < 200 and max(rarity) > 4)
+        return False
+
+    if not any(relevant(w, text) for _, text, windows in documents for w in windows):
         # A comparison may need two entries in separate glossaries. Neither
         # entry alone is enough to answer a question about both subjects.
         if len(roots) != 2 or not comparison:
-            return []
+            return False
         defined = {
             root
             for _, _, windows in documents
@@ -421,18 +674,32 @@ def rank_evidence(
             for root in w.definitions
         }
         if defined != roots:
-            return []
+            return False
 
-    definition_intent = bool(_DEFINE_QUERY.search(query)) and not re.search(
-        r"\bwhat is the (?:name|title|number) of\b", query, re.IGNORECASE
-    )
+    return True
+
+
+def _window_scorer(
+    query: str,
+    ordered: list[str],
+    weights: dict[str, float],
+    identifier: re.Pattern | None,
+    reference: bool,
+    comparison: bool,
+    definition_intent: bool,
+):
+    """Compile request features before visiting the windows in each source."""
+    roots = set(ordered)
+    minimum = min(3, 1 + len(roots) // 2)
     subject_pair = tuple(ordered[:2])
     timing = re.search(
-        r"\b(?:when|deadline|due|how long|time limit|how often)\b", query, re.IGNORECASE
+        r"\b(?:when|deadline|due|how long|time limit|how often|how quickly)\b",
+        query,
+        re.IGNORECASE,
     )
     duration = re.compile(
         r"\b(?:within|every|preceding|later than|at least|after|before|maximum of|minimum of)\s+(?:the\s+)?"
-        r"(?:\d+|one|two|three|six|twelve)\s+(?:(?:calendar|business)\s+)?"
+        r"(?:\d+|one|two|three|six|eight|twelve|twenty-four)(?: \(\d+\))?\s+(?:(?:calendar|business)\s+)?"
         r"(?:hours?|days?|weeks?|months?|years?)\b",
         re.IGNORECASE,
     )
@@ -445,6 +712,37 @@ def rank_evidence(
         re.IGNORECASE,
     )
     focus = _root(constraint[1].casefold()) if constraint else None
+
+    measurement = _MEASUREMENT_QUERY.search(query)
+    config_query = re.search(
+        r"\b(?:switch(es)?|configur\w*|settings?|options?)\b", query, re.IGNORECASE
+    )
+    fields_query = re.search(
+        r"\b(?:contain|include|elements?|fields?|what records|expenses?|qualify)\b",
+        query,
+        re.IGNORECASE,
+    )
+    initialisms = {
+        _root(w.casefold()) for w in _WORD.findall(query) if w.isupper() and len(w) >= 3
+    }
+    category = re.search(
+        r"\b(?:category|identifier|subcategory|code)\b", query, re.IGNORECASE
+    )
+    qualifier = ordered[-1]
+    combine = re.search(
+        r"\b(?:combin\w*|relationship between|interact\w*)\s+(\w+)\s+(?:with|and)\s+(\w+)",
+        query,
+        re.IGNORECASE,
+    )
+    related = {_root(w.casefold()) for w in combine.groups()} if combine else set()
+    define_object = re.search(
+        r"\b(?:defines?|definition of)\s+(?:(?:a|an|the) )?(.+)", query, re.IGNORECASE
+    )
+    target = (
+        next((_root(t) for t in _subject_terms(define_object[1])), None)
+        if define_object
+        else None
+    )
 
     def score(w: _Window, text: str) -> float:
         # Saturate repeated terms. Two nearby uses are useful, but a long
@@ -490,15 +788,102 @@ def rank_evidence(
             nearby = text[max(0, w.start - 250) : w.end + 1250]
             if duration.search(nearby):
                 intent += 14
-        return unique + 0.55 * phrase + definition + title + intent
+        if w.adjacent:
+            phrase += 6
+        if len(w.terms) >= 2 and len(roots) >= 4:
+            intent += 2 * max(0, max(weights[t] for t in w.terms) - 2)
+        if (
+            len(w.terms) >= 2
+            and timing
+            and duration.search(text[max(0, w.start - 60) : w.end + 100])
+        ):
+            intent += 6
+        local = text[max(0, w.start - 140) : w.end + 230]
+        if initialisms and len(roots) <= 4 and w.terms.keys() & initialisms:
+            intent += 14
+        if related and related <= w.terms.keys():
+            intent += 22
+        if target and target in w.definitions:
+            definition += 35
+        if identifier and identifier.search(text, w.start, w.end):
+            intent += 22
+            # A table of contents can have more matching terms than the
+            # operative clause. Prefer the actual requirement and list.
+            if _REQUIREMENT.search(local) and re.search(
+                r"\bfollowing:\s+", local, re.IGNORECASE
+            ):
+                intent += 40
+        if measurement and _MEASURED_VALUE.search(local):
+            intent += 6
+        if len(w.terms) >= 2 or w.adjacent:
+            if re.search(
+                r"\b(?:must|shall) (?:include|contain|be based on)",
+                local,
+                re.IGNORECASE,
+            ):
+                intent += 20 if fields_query and len(w.terms) >= 3 else 2
+            if (
+                w.adjacent
+                and defining
+                and fields_query
+                and re.search(r"\bmeans\b", local, re.IGNORECASE)
+            ):
+                intent += 21
+            if (
+                w.headings
+                and re.search(r"§\s*\d+\.\d+\s", local)
+                and w.adjacent
+                and fields_query
+            ):
+                intent += 9
+            if qualifier in w.terms and len(roots) >= 4 and not qualifier.isdigit():
+                intent += (
+                    1.6 * weights[qualifier] if measurement or len(roots) > 5 else 0
+                )
+            if (
+                measurement
+                and qualifier in w.terms
+                and re.search(
+                    r"\d\s*[oº°][CF]\b.{0,80}\b" + re.escape(qualifier),
+                    local,
+                    re.IGNORECASE,
+                )
+            ):
+                intent += 15
 
+            if (
+                category
+                and w.adjacent
+                and re.search(r"\([A-Z]{2,}\.[A-Z]{2,}\):", local)
+            ):
+                intent += 32
+            if re.search(r"\b[A-Z]{2,}(?:_[A-Z0-9]+)+\s*=", local) and any(
+                t.upper() in local for t in w.terms
+            ):
+                intent += 22 if config_query else 4
+        return unique + 0.65 * phrase + definition + title + intent
+
+    return score
+
+
+def _shortlist(documents, score, k: int) -> list[tuple[str, float, str]]:
+    """Deduplicate overlapping passages before rescoring the actual excerpts."""
     candidates = []
     for chunk_id, text, windows in documents:
         # Long chapters frequently appear in overlapping uploads. Keep
         # alternative windows so a duplicate need not waste a result slot.
         scored = [(score(w, text), w) for w in windows]
-        for value, window in sorted(scored, key=lambda x: -x[0])[:12]:
+        # Half-overlapping windows from the same clause should not crowd
+        # out later section openings before deduplication can consider them.
+        blocks = set()
+        for index, (value, window) in enumerate(sorted(scored, key=lambda x: -x[0])):
+            block = window.start // _WIDTH
+            if index >= 12 and block in blocks:
+                continue
+            blocks.add(block)
             candidates.append((value, chunk_id, text, window))
+            if len(blocks) == 12:
+                break
     candidates.sort(key=lambda c: (-c[0], c[1]))
     answers = []
     seen = []
@@ -506,11 +891,11 @@ def rank_evidence(
     for value, chunk_id, text, best in candidates:
         previous = selected.get(chunk_id, [])
         # Distinct clauses can be thousands of words apart in the same chapter.
-        # Allow one additional, non-adjacent match for a phrase or section opening.
+        # Reserve extra slots in long chapters for non-adjacent section openings.
         if previous and (
-            len(previous) >= 2
+            len(previous) >= (3 if len(text) > 20000 else 2)
             or not (best.pairs or (best.introduction and len(best.terms) >= 2))
-            or abs(previous[0] - best.start) < 3000
+            or any(abs(pos - best.start) < 3000 for pos in previous)
         ):
             continue
         snippet = _excerpt(text, best)
@@ -524,6 +909,110 @@ def rank_evidence(
             seen.append(key)
             if len(answers) == max(k, _SHORTLIST):
                 break
+    return answers
+
+
+def rank_evidence(
+    query: str, rows: list[tuple[str, str]], k: int
+) -> list[tuple[str, float, str]]:
+    """Combine local term coverage, ordered phrases, definitions and diversity."""
+    terms = _subject_terms(query)
+    if not terms or not rows or k <= 0:
+        return []
+    ordered = [_root(w) for w in _subject_words(query) if w in terms]
+    roots = set(ordered)
+    pairs = set(pairwise(ordered))
+    # Instructions often omit qualifiers between a verb and its object.
+    if (
+        re.match(r"how (?:do|can|should) (?:I|we)\b", query, re.IGNORECASE)
+        and len(ordered) >= 3
+    ):
+        pairs.add((ordered[0], ordered[2]))
+    pattern, aliases, identifier = _matchers(query, rows, terms, roots)
+    # A trailing place/tool qualifier must accompany the subject, not
+    # merely occur somewhere in another document in the same brain.
+    scoped = re.search(r"\b(?:in|from|using|with) ([A-Z][a-z]{3,})[.?!]*\s*$", query)
+    required = (
+        _root(scoped[1].casefold())
+        if scoped and scoped[1].casefold() in terms
+        else None
+    )
+    documents = []
+    frequency: Counter[str] = Counter()
+    remaining = _MAX_MATCHES
+    normalize = lru_cache(maxsize=256)(_root)
+    for chunk_id, raw in rows:
+        text = _HEADER.sub("", raw, count=1)
+        windows, remaining = _windows(
+            text, pattern, roots, pairs, aliases, remaining, normalize
+        )
+        if required:
+            windows = [
+                w
+                for w in windows
+                if required in w.terms and (len(roots) == 1 or len(w.terms) > 1)
+            ]
+        if windows:
+            for window in windows:
+                frequency.update(window.terms.keys())
+            documents.append((chunk_id, text, windows))
+        if remaining < 0:
+            # Preserve supported hits, but never report a truncated search
+            # as a confirmed no-match.
+            mark_partial()
+            break
+
+    count = sum(len(windows) for _, _, windows in documents)
+    weights = {
+        t: 0.6 if t.isdigit() else 1 + 0.6 * math.log((count + 1) / (frequency[t] + 1))
+        for t in roots
+    }
+
+    # A lone incidental term should not establish relevance for a compound
+    # subject. Require a local conjunction before scoring secondary evidence.
+    comparison = re.search(
+        r"\b(?:compare|distinguish|differentiate|difference)\b", query, re.IGNORECASE
+    )
+    reference = re.search(
+        r"§|\b(?:section|clause|rule|standard|regulation|criterion|cfr|part)\b",
+        query,
+        re.IGNORECASE,
+    )
+
+    if not _has_support(
+        query,
+        terms,
+        documents,
+        weights,
+        frequency,
+        identifier,
+        bool(reference),
+        bool(comparison),
+    ):
+        return []
+
+    definition_intent = bool(_DEFINE_QUERY.search(query)) and not re.search(
+        r"\bwhat is the (?:name|title|number) of\b|\bwhat are the (?:required|requirements)\b",
+        query,
+        re.IGNORECASE,
+    )
+    score = _window_scorer(
+        query,
+        ordered,
+        weights,
+        identifier,
+        bool(reference),
+        bool(comparison),
+        bool(definition_intent),
+    )
+    answers = _shortlist(documents, score, k)
     return _rerank_excerpts(
-        answers, query, pattern, ordered, weights, definition_intent, bool(comparison)
+        answers,
+        query,
+        pattern,
+        ordered,
+        weights,
+        definition_intent,
+        bool(comparison),
+        aliases,
     )[:k]
