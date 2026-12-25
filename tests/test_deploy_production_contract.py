@@ -516,8 +516,35 @@ def test_mcp_has_only_one_lifespan_definition():
     assert source.count("async def _lifespan") == 1
 
 
+@pytest.mark.skipif(shutil.which("docker") is None, reason="Docker unavailable")
+@pytest.mark.parametrize("profile", ["light", "heavy"])
+def test_ci_smoke_only_exposes_local_http(profile):
+    env = _compose_env(profile)
+    env["BRAINPAT_TOKEN"] = "ci-system-token"
+    config = subprocess.check_output(
+        [
+            "docker",
+            "compose",
+            "-f",
+            str(DEPLOY / f"docker-compose.{profile}.yaml"),
+            "-f",
+            str(DEPLOY / "docker-compose.ci.yaml"),
+            "config",
+            "--format",
+            "json",
+        ],
+        env=env,
+    )
+    (port,) = json.loads(config)["services"]["nginx"]["ports"]
+    assert port["host_ip"] == "127.0.0.1"
+    assert port["target"] == 80 and str(port["published"]) == "80"
+
+
 def test_ci_profiles_enable_dense_search_without_online_llm():
-    override = yaml.safe_load((DEPLOY / "docker-compose.ci.yaml").read_text())
+    # BaseLoader reads the literal strings without interpreting Compose tags.
+    override = yaml.load(
+        (DEPLOY / "docker-compose.ci.yaml").read_text(), Loader=yaml.BaseLoader
+    )
     environment = override["x-ci-model-environment"]
     assert environment["SEARCH_ENABLED"] == "true"
     assert environment["SEARCH_USE_DENSE"] == "true"
