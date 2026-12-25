@@ -342,7 +342,11 @@ def test_staged_unit_stops_retrying_after_failure_budget(run, monkeypatch):
         now += staging.DISPATCH_RETRY_SECONDS
 
     assert staging.claim_unit("brain", "staged", unit) is None
-    assert staging.finish_discard("brain", "staged")["status"] == "failed"
+    discarded = staging.finish_discard("brain", "staged")
+    assert discarded["status"] == "failed"
+    assert discarded["units"][unit]["state"] == "failed"
+    stored = cancellation.load_run("brain", "staged")
+    assert stored["units"][unit]["state"] == "failed"
     assert cancellation.public_state("brain", "staged", {})["status"] == "failed"
 
 

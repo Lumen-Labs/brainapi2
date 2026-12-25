@@ -354,6 +354,19 @@ def complete_unit(brain_id, root_id, unit_id, token, output_ref, *, revision_sta
     return True
 
 
+def crawl_attempt_idempotency_key(base, brain_id, root_id, unit_id):
+    """Return a crawl idempotency key that changes after a recorded unit failure."""
+    failures = 0
+    run = ingest_cancellation.load_run(brain_id, root_id)
+    if run:
+        unit = (run.get("units") or {}).get(unit_id) or {}
+        try:
+            failures = int(unit.get("failures") or 0)
+        except (TypeError, ValueError):
+            failures = 0
+    return f"{base}:{failures}"
+
+
 def record_unit_failure(brain_id, root_id, unit_id, token):
     """Retry failed work with backoff, then discard an exhausted run."""
     def transition(run):
@@ -370,7 +383,16 @@ def record_unit_failure(brain_id, root_id, unit_id, token):
             if run.get("text_batch"):
                 failed = {"state": "failed", "ordinal": unit["ordinal"], "error": "processing_failed"}
                 return {"units": {**run["units"], unit_id: failed}}
-            return {"status": "discarding", "discard_result": "failed"}
+            failed = {
+                "state": "failed",
+                "ordinal": unit["ordinal"],
+                "error": "processing_failed",
+            }
+            return {
+                "status": "discarding",
+                "discard_result": "failed",
+                "units": {**run["units"], unit_id: failed},
+            }
         retry = {
             **unit,
             "state": "pending",
@@ -558,14 +580,17 @@ def units_to_unpublish(brain_id, root_id):
 
 
 def _terminal_units(run):
-    return {
-        unit_id: {
+    terminal = {}
+    for unit_id, unit in run["units"].items():
+        kept = {
             k: unit[k]
             for k in ("state", "ordinal", "error", "error_code", "retryable", "revision_status")
             if k in unit
         }
-        for unit_id, unit in run["units"].items()
-    }
+        if kept.get("state") not in {"complete", "failed"}:
+            kept["state"] = "failed"
+        terminal[unit_id] = kept
+    return terminal
 
 
 def _published_status(run):

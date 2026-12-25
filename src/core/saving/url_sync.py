@@ -61,9 +61,10 @@ def _crawl(crawler: Any, args: dict, import_id: str, live: dict[str, LedgerPage]
         "allowed_domains": args.get("allowed_domains") or [],
         "allowed_path_prefixes": args.get("allowed_path_prefixes") or [],
     }
+    crawl_key = args.get("crawl_idempotency_key") or import_id
     pages = list(crawler.crawl_pages(CrawlRequest(
         url=args["url"], max_pages=int(args.get("max_pages") or 10),
-        idempotency_key=import_id, known_pages=known[:5000], on_progress=on_progress, **scope,
+        idempotency_key=crawl_key, known_pages=known[:5000], on_progress=on_progress, **scope,
     )))
     spec = SimpleNamespace(
         max_pages=int(args.get("max_pages") or 10),
@@ -76,7 +77,7 @@ def _crawl(crawler: Any, args: dict, import_id: str, live: dict[str, LedgerPage]
         suffix = hashlib.sha256(key.encode()).hexdigest()[:16]
         try:
             found = list(crawler.crawl_pages(CrawlRequest(
-                url=page.url, max_pages=1, idempotency_key=f"{import_id}:recheck:{suffix}",
+                url=page.url, max_pages=1, idempotency_key=f"{crawl_key}:recheck:{suffix}",
                 known_pages=[item for item in known if item.url == page.url], **scope,
             )))
         except CrawlerQuotaError as exc:
@@ -171,7 +172,12 @@ def plan_sync(brain_id: str, import_id: str, args: dict, crawler: Any, *, staged
         "changes": _describe(changes.values(), removed, ledger),
         "undoable": bool(live and (removed or any(change.is_change for change in changes.values()))),
     }
-    create_manifest(brain_id, import_id, rows, {**args, "staged": staged, "sync_plan": sync})
+    manifest_args = {
+        key: value for key, value in args.items() if key != "crawl_idempotency_key"
+    }
+    create_manifest(
+        brain_id, import_id, rows, {**manifest_args, "staged": staged, "sync_plan": sync},
+    )
     return sync
 
 
