@@ -1372,6 +1372,7 @@ class NetworkXGraphClient(GraphClient):
 
 
     def nodes_and_edges_citing(self, brain_id: str, chunk_ids: list[str], edge_uuids: list[str]):
+        self._store._invalidate_graph_counts(brain_id)
         brain = self._store.get_brain(brain_id)
         wanted = {str(item) for item in chunk_ids if item}
         known_edges = {str(item) for item in edge_uuids if item}

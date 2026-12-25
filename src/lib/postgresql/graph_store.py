@@ -88,6 +88,7 @@ class _RelationshipProxy(dict):
 # A warm graph is checked at most once per TTL, per process/brain. A read
 # operation may pin it for its own lifetime, not across unrelated requests.
 _GRAPH_COUNTS_TTL_SECONDS = 5.0
+_GRAPH_STATE_SQL = "SELECT COUNT(*), COALESCE(SUM(xmin::text::bigint), 0) FROM {table}"
 _read_graph_scope: ContextVar[tuple[object, str, dict] | None] = ContextVar(
     "postgres_graph_read_scope", default=None
 )
@@ -98,6 +99,16 @@ class _BrainGraph:
         self.brain_id = brain_id
         self.graph = nx.MultiDiGraph()
         self.counts_checked_at = float("-inf")
+        self.node_versions: dict[str, int] = {}
+        self.edge_versions: dict[str, int] = {}
+
+    def state(self) -> tuple[int, int, int, int]:
+        return (
+            self.graph.number_of_nodes(),
+            sum(self.node_versions.values()),
+            self.graph.number_of_edges(),
+            sum(self.edge_versions.values()),
+        )
 
     def node_data(self, uuid: str) -> dict:
         return dict(self.graph.nodes[uuid])
@@ -468,7 +479,7 @@ class PostgreSQLGraphStore:
             if scope is not None and scope[0] is self and scope[1] == brain_id:
                 scope[2].clear()
 
-    def _db_graph_counts(self, brain_id: str) -> tuple[int, int]:
+    def _db_graph_state(self, brain_id: str) -> tuple[int, int, int, int]:
         last_exc: Exception | None = None
         for attempt in range(SCHEMA_ENSURE_ATTEMPTS):
             try:
@@ -476,14 +487,14 @@ class PostgreSQLGraphStore:
                 with borrow(get_brain_pool(brain_id)) as conn:
                     try:
                         with conn.cursor() as cur:
-                            cur.execute("SELECT COUNT(*) FROM kg_nodes")
-                            nodes = int(cur.fetchone()[0])
-                            cur.execute("SELECT COUNT(*) FROM kg_relationships")
-                            rels = int(cur.fetchone()[0])
+                            cur.execute(_GRAPH_STATE_SQL.format(table="kg_nodes"))
+                            nodes = [int(value) for value in cur.fetchone()]
+                            cur.execute(_GRAPH_STATE_SQL.format(table="kg_relationships"))
+                            rels = [int(value) for value in cur.fetchone()]
                     except Exception:
                         rollback_quietly(conn)
                         raise
-                return nodes, rels
+                return (*nodes, *rels)
             except Exception as exc:
                 last_exc = exc
                 if not is_schema_creation_race(exc) or attempt == SCHEMA_ENSURE_ATTEMPTS - 1:
@@ -492,10 +503,10 @@ class PostgreSQLGraphStore:
                 time.sleep(0.05 * (attempt + 1))
         if last_exc is not None:
             raise last_exc
-        raise RuntimeError("graph counts retry exhausted")
+        raise RuntimeError("graph state retry exhausted")
 
     def _load_brain(self, brain_id: str) -> _BrainGraph:
-        """Refresh a graph on count changes, with a bounded validation TTL."""
+        """Refresh a graph when any stored row changed, with a bounded validation TTL."""
         scope = _read_graph_scope.get()
         scoped = scope is not None and scope[0] is self and scope[1] == brain_id
         if scoped and "graph" in scope[2]:
@@ -509,11 +520,7 @@ class PostgreSQLGraphStore:
                     result = cached
                 else:
                     try:
-                        counts = self._db_graph_counts(brain_id)
-                        matches = counts == (
-                            cached.graph.number_of_nodes(),
-                            cached.graph.number_of_edges(),
-                        )
+                        matches = self._db_graph_state(brain_id) == cached.state()
                     except Exception:
                         matches = False
                     if matches:
@@ -558,14 +565,16 @@ class PostgreSQLGraphStore:
         with self._connection(brain_id) as conn:
             try:
                 with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                    cur.execute("SELECT uuid, data FROM kg_nodes")
+                    cur.execute("SELECT uuid, data, xmin::text::bigint AS version FROM kg_nodes")
                     for row in cur.fetchall():
                         data = dict(row["data"])
                         data["uuid"] = row["uuid"]
                         brain.graph.add_node(row["uuid"], **data)
+                        brain.node_versions[row["uuid"]] = int(row["version"])
                     cur.execute(
                         """
-                        SELECT uuid, rel_type, source_uuid, target_uuid, data
+                        SELECT uuid, rel_type, source_uuid, target_uuid, data,
+                               xmin::text::bigint AS version
                         FROM kg_relationships
                         """
                     )
@@ -579,6 +588,7 @@ class PostgreSQLGraphStore:
                             key=row["uuid"],
                             **payload,
                         )
+                        brain.edge_versions[row["uuid"]] = int(row["version"])
             except Exception:
                 rollback_quietly(conn)
                 raise
@@ -651,7 +661,7 @@ class PostgreSQLGraphStore:
                         INSERT INTO kg_nodes (uuid, data)
                         VALUES (%s, %s::jsonb)
                         ON CONFLICT (uuid) DO UPDATE SET data = EXCLUDED.data
-                        RETURNING (xmax = 0) AS created
+                        RETURNING (xmax = 0) AS created, xmin::text::bigint AS version
                         """,
                         (uuid, json.dumps(payload, default=str)),
                     )
@@ -663,9 +673,17 @@ class PostgreSQLGraphStore:
         self._invalidate_graph_counts(brain_id)
         if row is None:
             return False
-        if isinstance(row, dict):
-            return bool(row.get("created"))
-        return bool(row[0])
+        created, version = (
+            (row.get("created"), row.get("version")) if isinstance(row, dict) else row
+        )
+        self._record_version(brain_id, "node_versions", uuid, version)
+        return bool(created)
+
+    def _record_version(self, brain_id: str, kind: str, uuid: str, version: int) -> None:
+        with self._brain_lock(brain_id):
+            cached = self._brains.get(brain_id)
+            if cached is not None:
+                getattr(cached, kind)[uuid] = int(version)
 
     def _persist_relationship(
         self,
@@ -692,6 +710,7 @@ class PostgreSQLGraphStore:
                             source_uuid = EXCLUDED.source_uuid,
                             target_uuid = EXCLUDED.target_uuid,
                             data = EXCLUDED.data
+                        RETURNING xmin::text::bigint AS version
                         """,
                         (
                             uuid,
@@ -701,11 +720,15 @@ class PostgreSQLGraphStore:
                             json.dumps(payload, default=str),
                         ),
                     )
+                    row = cur.fetchone()
                 conn.commit()
         except Exception:
             self.invalidate_brain(brain_id)
             raise
         self._invalidate_graph_counts(brain_id)
+        self._record_version(
+            brain_id, "edge_versions", uuid, row["version"] if isinstance(row, dict) else row[0]
+        )
 
     def _delete_node(self, brain_id: str, uuid: str) -> None:
         with self._brain_lock(brain_id):
@@ -714,7 +737,11 @@ class PostgreSQLGraphStore:
     def _delete_node_locked(self, brain_id: str, uuid: str) -> None:
         brain = self._ensure_brain_in_memory_locked(brain_id)
         if uuid in brain.graph:
+            for edges in (brain.graph.in_edges(uuid, keys=True), brain.graph.out_edges(uuid, keys=True)):
+                for _, _, key in edges:
+                    brain.edge_versions.pop(key, None)
             brain.graph.remove_node(uuid)
+        brain.node_versions.pop(uuid, None)
         try:
             with self._connection(brain_id) as conn:
                 with conn.cursor() as cur:
@@ -741,6 +768,7 @@ class PostgreSQLGraphStore:
         for source, target, key in list(brain.graph.edges(keys=True)):
             if key == rel_uuid:
                 brain.graph.remove_edge(source, target, key)
+        brain.edge_versions.pop(rel_uuid, None)
         try:
             with self._connection(brain_id) as conn:
                 with conn.cursor() as cur:
