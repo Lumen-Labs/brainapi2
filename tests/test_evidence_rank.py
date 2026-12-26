@@ -518,3 +518,75 @@ def test_dense_repetition_marks_incomplete_without_inventing_support(monkeypatch
         assert hits[0][0] == "first" and marker == [True]
     finally:
         partial_search.reset(token)
+
+
+def test_requested_list_beats_a_questionnaire_or_unrelated_list():
+    rows = [
+        ("quiz", "Which tools must a visitor declare at the station? Tools? Visitor?"),
+        (
+            "other",
+            "A visitor must declare tools at the station. The following sites: A, B.",
+        ),
+        (
+            "rule",
+            "A visitor must declare the following tools: saws, pliers and cutters at the station.",
+        ),
+    ]
+    assert (
+        rank_evidence("Which tools must a visitor declare at the station?", rows, 1)[0][
+            0
+        ]
+        == "rule"
+    )
+
+
+def test_current_deadline_prefers_codified_text_but_history_keeps_its_own_scope():
+    rows = [
+        (
+            "guide",
+            "[Source: Archive | guidance]\nPermits must be filed within 20 days.",
+        ),
+        (
+            "rule",
+            "[Source: Code of Federal Regulations | annual edition]\nPermits must be filed within 30 days.",
+        ),
+    ]
+    for query, first in [
+        ("When are permits filed?", "rule"),
+        ("When were permits filed?", "guide"),
+    ]:
+        assert rank_evidence(query, rows, 1)[0][0] == first
+    assert (
+        rank_evidence(
+            "When are permits filed?",
+            [
+                (
+                    "unrelated",
+                    "[Source: CFR annual edition | permits filed]\nYou must call within 30 days.",
+                )
+            ],
+            1,
+        )
+        == []
+    )
+
+
+def test_metric_and_outcome_preferred_over_isolated_popularity():
+    rows = [
+        ("counts", "Track weekly views for performance. View counts change daily."),
+        (
+            "paired",
+            "Track weekly views for performance. Compare views against revenue.",
+        ),
+    ]
+    query = "Do weekly views measure performance?"
+    assert rank_evidence(query, rows, 1)[0][0] == "paired"
+
+
+def test_personal_question_prefers_named_service_and_self_check():
+    rows = [
+        ("generic", "People see the results, people see the listings."),
+        ("notice", "People see their listings on Atlas every week."),
+        ("guide", "People see their listings on Atlas. Check for yourself."),
+    ]
+    assert rank_evidence("Can people see me on Atlas?", rows, 1)[0][0] == "guide"
