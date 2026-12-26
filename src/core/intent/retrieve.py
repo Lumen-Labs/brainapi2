@@ -69,7 +69,9 @@ _QUERY_STOPWORDS = frozenset(
 )
 
 
-_RECALL_STOPWORDS = _QUERY_STOPWORDS | {"we", "our", "my", "me", "it", "about", "know", "have"}
+_RECALL_STOPWORDS = _QUERY_STOPWORDS | {
+    "we", "our", "my", "me", "it", "about", "know", "have", "versus", "vs",
+}
 _CLOSE_RECALL_DISTANCE = 0.12
 # Validated on a controlled distance proxy, not a cross-provider score guarantee.
 # The expanded tier requires independent evidence from the text.
@@ -97,10 +99,27 @@ _LICENSE_FAMILY = frozenset({
 })
 _FACET_COMMA = re.compile(r",\s+(?:and\s+)?(?!\d)")
 _FACET_AND = re.compile(r"\s+and\s+", re.I)
+_FACET_VERSUS = re.compile(r"\s+(?:versus|vs\.?)\s+", re.I)
 _FACET_QUESTION = re.compile(
     r"(?<=\S)\s+(?=(?:what|when|where|who|whom|which|how|why)\b)",
     re.I,
 )
+_QUALIFIER_NOUN = (
+    r"series|type|phase|plan|tier|version|part|stage|round|class|"
+    r"grade|level|option|group|section|appendix|volume|chapter|model"
+)
+_QUALIFIER_PAIR = re.compile(
+    rf"\b({_QUALIFIER_NOUN})\s+([a-z]|\d{{1,3}})\b",
+    re.I,
+)
+_PRESEED_STAGE = re.compile(r"\bpre[-\s]?seed(?:ed)?\b", re.I)
+_SERIES_LETTER = re.compile(r"\bseries\s+([a-z])\b", re.I)
+_SEED_STAGE = re.compile(
+    r"(?<![\w-])seed\s+(?:round|funding|valuation|investment|raise)s?\b|"
+    r"\b(?:round|funding|valuation|investment|raise)s?\b(?:\W+\w+){0,3}\W+(?<![\w-])seed\b",
+    re.I,
+)
+_CANONICAL_QUALIFIER = {"serie": "series"}
 _HYPHEN = re.compile(r"[-–—]")
 _MAX_RECALL_FACETS = 4
 _RECALL_LOOKUP_ANCHORS = 8
@@ -153,7 +172,7 @@ def split_recall_facets(query: str) -> list[str]:
     if not text:
         return []
     parts = [text]
-    for pattern in (_FACET_COMMA, _FACET_AND, _FACET_QUESTION):
+    for pattern in (_FACET_COMMA, _FACET_AND, _FACET_VERSUS, _FACET_QUESTION):
         nxt: list[str] = []
         for part in parts:
             nxt.extend(
@@ -175,23 +194,27 @@ def split_recall_facets(query: str) -> list[str]:
     return facets if len(facets) > 1 else [text]
 
 
+def _lookup_terms(text: str) -> list[str]:
+    terms = [
+        term
+        for term in _anchors(lexical_query(text))
+        if "-" not in term and len(term) > 1
+    ]
+    return sorted(terms, key=lambda term: (-len(term), term))
+
+
 def _recall_lookup_anchors(query: str) -> list[str]:
     ordered: list[str] = []
     seen: set[str] = set()
     for facet in split_recall_facets(query):
-        ranked = sorted(
-            query_terms(facet, recall=True), key=lambda term: (-len(term), term)
-        )
-        for term in ranked[:3]:
+        for term in _lookup_terms(facet):
             if term in seen:
                 continue
             seen.add(term)
             ordered.append(term)
             if len(ordered) >= _RECALL_LOOKUP_ANCHORS:
                 return ordered
-    return ordered or sorted(
-        query_terms(query, recall=True), key=lambda term: (-len(term), term)
-    )[:3]
+    return ordered or _lookup_terms(query)[:3]
 
 
 def _record_recall_partial(stage: str, brain_id: str, exc: Exception) -> None:
@@ -344,14 +367,67 @@ def rank_key(fact: IntentFact, query: str, distances: dict[str, float] | None = 
     return (distance, -(score + boost), current, fact.fact_id)
 
 
-def _anchors(text: str) -> set[str]:
-    text = NUMBER.sub(" ", without_as_of(text))
-    text = re.sub(r"(\w)[’']s\b", r"\1", text)
+def _prepared_recall_text(text: str) -> str:
+    text = without_as_of(text)
+    return re.sub(r"(\w)[’']s\b", r"\1", text)
+
+
+def _qualifier_values(text: str) -> set[str]:
     return {
-        _recall_token(t)
-        for t in _lexical_tokens(text)
-        if t not in _RECALL_STOPWORDS and len(t) > 1
+        match.group(2).casefold()
+        for match in _QUALIFIER_PAIR.finditer(text)
+        if match.group(2).isalpha()
     }
+
+
+def _qualifier_compounds(text: str) -> set[str]:
+    compounds: set[str] = set()
+    for match in _QUALIFIER_PAIR.finditer(text):
+        value = match.group(2).casefold()
+        if not value.isalpha():
+            continue
+        noun = _CANONICAL_QUALIFIER.get(
+            _recall_token(match.group(1).casefold()),
+            match.group(1).casefold(),
+        )
+        compounds.add(f"{noun}-{value}")
+    return compounds
+
+
+def qualifier_slots(text: str) -> dict[str, set[str]]:
+    prepared = _prepared_recall_text(text)
+    slots: dict[str, set[str]] = {}
+    for match in _QUALIFIER_PAIR.finditer(prepared):
+        noun = _CANONICAL_QUALIFIER.get(
+            _recall_token(match.group(1).casefold()),
+            match.group(1).casefold(),
+        )
+        slots.setdefault(f"qualifier:{noun}", set()).add(match.group(2).casefold())
+    stages: set[str] = set()
+    if _PRESEED_STAGE.search(prepared):
+        stages.add("pre-seed")
+    for match in _SERIES_LETTER.finditer(prepared):
+        stages.add(f"series-{match.group(1).casefold()}")
+    if "pre-seed" not in stages and _SEED_STAGE.search(prepared):
+        stages.add("seed")
+    if stages:
+        slots["stage:round"] = stages
+    return slots
+
+
+def _anchors(text: str) -> set[str]:
+    prepared = _prepared_recall_text(text)
+    letters = _qualifier_values(prepared)
+    stripped = NUMBER.sub(" ", prepared)
+    terms = {
+        _recall_token(token)
+        for token in _lexical_tokens(stripped)
+        if (len(token) > 1 or token in letters)
+        and (token not in _RECALL_STOPWORDS or token in letters)
+    }
+    terms.update(letters)
+    terms.update(_qualifier_compounds(prepared))
+    return terms
 
 
 def _keyword_queries(query: str, *, recall: bool = False) -> list[str]:
@@ -691,11 +767,15 @@ def _score_recall_candidate(
     numeric_state = constraint_state(hard_numbers, fact_hard)
     if numeric_state == "conflict":
         return None
+    if constraint_state(qualifier_slots(query), qualifier_slots(blob)) == "conflict":
+        return None
     evidence_numbers = fact_soft.union(*fact_hard.values())
     fact_terms = _anchors(blob)
     if "price" in terms and "price" not in fact_terms and not any(
         slot.startswith("currency:") or slot == "attribute:price" for slot in fact_hard
     ):
+        return None
+    if "license" in terms and "license" not in fact_terms:
         return None
     aligned = terms & fact_terms
     overlap = len(aligned)
