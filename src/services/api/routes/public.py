@@ -13,6 +13,7 @@ from src.config import config
 from src.constants.data import BRAIN_VERSION
 from src.services.api.constants.requests import SearchRequestBody, SearchResponse
 from src.services.api.controllers.search import search as search_controller
+from src.core.read_replica.mode import engine_role
 from src.services.api.errors import ErrorResponse
 
 
@@ -56,6 +57,10 @@ class HealthResponse(BaseModel):
         default="unknown",
         description="Commit SHA or build ID for this image.",
     )
+    role: str = Field(
+        default="read_write",
+        description="Engine role: read_write or read_only.",
+    )
 
 
 PUBLIC_ERROR_RESPONSES = {
@@ -83,6 +88,7 @@ async def health() -> HealthResponse | JSONResponse:
         "service": "brainapi",
         "version": running_version(),
         "build": running_build_id(),
+        "role": engine_role(),
     }
     try:
         probe_data_store()
@@ -92,6 +98,20 @@ async def health() -> HealthResponse | JSONResponse:
             content={**payload, "status": "degraded"},
         )
     return HealthResponse(status="ok", **payload)
+
+
+@public_router.get(
+    "/ready",
+    response_model=HealthResponse,
+    responses={
+        503: {"model": HealthResponse, "description": "A required database is down"},
+    },
+    openapi_extra={"security": []},
+)
+async def ready() -> HealthResponse | JSONResponse:
+    """Return readiness, including the engine read/write role."""
+
+    return await health()
 
 
 @public_router.get(

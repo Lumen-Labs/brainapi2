@@ -26,6 +26,7 @@ class BrainPATMiddleware(BaseHTTPMiddleware):
     excluded_prefixes: set[str] = {"/console", "/docs", "/redoc", "/demo"}
     auth_exempt_paths: set[str] = {
         "/health",
+        "/ready",
         "/openapi.json",
         "/meta/login-info",
     }

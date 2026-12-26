@@ -37,6 +37,12 @@ from psycopg2 import sql
 from psycopg2.extensions import TRANSACTION_STATUS_IDLE
 
 from src.config import config
+from src.core.read_replica.mode import (
+    is_read_only_replica,
+    parse_postgres_read_url,
+    postgres_read_url,
+    using_read_connection,
+)
 
 from ._naming import BRAIN_DB_PREFIX, brain_db_name
 
@@ -158,13 +164,23 @@ def statement_timeout_ms() -> int:
     )
 
 
-def connect_kwargs(dbname: str) -> dict[str, object]:
+def connect_kwargs(dbname: str, *, read: bool = False) -> dict[str, object]:
     config.postgresql.validate_credentials()
+    host = config.postgresql.host
+    port = config.postgresql.port
+    user = config.postgresql.username
+    password = config.postgresql.password
+    if read and postgres_read_url():
+        parsed = parse_postgres_read_url()
+        host = parsed["host"]
+        port = parsed["port"]
+        user = parsed["username"] or user
+        password = parsed["password"] if parsed["password"] is not None else password
     return {
-        "host": config.postgresql.host,
-        "port": config.postgresql.port,
-        "user": config.postgresql.username,
-        "password": config.postgresql.password,
+        "host": host,
+        "port": port,
+        "user": user,
+        "password": password,
         "dbname": dbname,
         "connect_timeout": connect_timeout_seconds(),
         "options": f"-c statement_timeout={statement_timeout_ms()}",
@@ -263,7 +279,8 @@ def _wait_limiter_of(
 
 
 class _PoolRegistry:
-    def __init__(self) -> None:
+    def __init__(self, *, read: bool = False) -> None:
+        self._read = read
         self._pools: "OrderedDict[str, psycopg2.pool.ThreadedConnectionPool]" = (
             OrderedDict()
         )
@@ -298,11 +315,12 @@ class _PoolRegistry:
         pool = psycopg2.pool.ThreadedConnectionPool(
             minconn=minconn,
             maxconn=maxconn,
-            **connect_kwargs(dbname),
+            **connect_kwargs(dbname, read=self._read),
         )
         pool.dbname = dbname
         pool.maxconn = maxconn
         pool._wait_limiter = threading.BoundedSemaphore(maxconn)
+        pool._brainapi_registry = self
         return pool
 
     def _discard_locked(
@@ -485,10 +503,12 @@ class _PoolRegistry:
 
 
 _registry = _PoolRegistry()
+_read_registry = _PoolRegistry(read=True)
 
 
 def reset_pools_after_fork() -> None:
     _registry.reset_after_fork()
+    _read_registry.reset_after_fork()
 
 
 if hasattr(os, "register_at_fork"):
@@ -499,12 +519,31 @@ def get_pool(dbname: str, **kwargs) -> psycopg2.pool.ThreadedConnectionPool:
     return _registry.get(dbname, **kwargs)
 
 
-def get_system_pool() -> psycopg2.pool.ThreadedConnectionPool:
-    return _registry.get(_system_dbname())
+def _use_read_registry(*, write: bool = False) -> bool:
+    return (not write) and using_read_connection()
+
+
+def _registry_for(*, write: bool = False) -> _PoolRegistry:
+    if _use_read_registry(write=write):
+        return _read_registry
+    return _registry
+
+
+def registry_for_pool(pool: object) -> _PoolRegistry:
+    attached = getattr(pool, "_brainapi_registry", None)
+    if isinstance(attached, _PoolRegistry):
+        return attached
+    return _registry
+
+
+def get_system_pool(*, write: bool = False) -> psycopg2.pool.ThreadedConnectionPool:
+    return _registry_for(write=write).get(_system_dbname())
 
 
 def ping_system_database() -> None:
-    conn = psycopg2.connect(**connect_kwargs(_system_dbname()))
+    conn = psycopg2.connect(
+        **connect_kwargs(_system_dbname(), read=using_read_connection() or is_read_only_replica())
+    )
     try:
         conn.autocommit = True
         with conn.cursor() as cur:
@@ -514,8 +553,10 @@ def ping_system_database() -> None:
         conn.close()
 
 
-def get_brain_pool(brain_id: str) -> psycopg2.pool.ThreadedConnectionPool:
-    return _registry.get(brain_db_name(brain_id))
+def get_brain_pool(
+    brain_id: str, *, write: bool = False
+) -> psycopg2.pool.ThreadedConnectionPool:
+    return _registry_for(write=write).get(brain_db_name(brain_id))
 
 
 def _maintenance_dbname() -> str:
@@ -552,6 +593,7 @@ def borrow(
 ) -> Iterator[psycopg2.extensions.connection]:
     dbname = _dbname_of(pool)
     close = False
+    registry = registry_for_pool(pool)
     if dbname is None:
         conn = getconn_wait(pool)
         try:
@@ -566,21 +608,21 @@ def borrow(
             if limiter is not None:
                 limiter.release()
         return
-    conn = _registry.acquire(dbname)
+    conn = registry.acquire(dbname)
     try:
         yield conn
     except (psycopg2.InterfaceError, psycopg2.OperationalError):
         close = True
         raise
     finally:
-        _registry.release(dbname, conn, close=close)
+        registry.release(dbname, conn, close=close)
 
 
 _created_dbs: set[str] = set()
 _create_lock = threading.Lock()
 
 
-def ensure_database_exists(dbname: str) -> None:
+def ensure_database_exists(dbname: str, *, admin: bool = False) -> None:
     """Create `dbname` if it does not yet exist on the cluster.
 
     Idempotent and safe under concurrent callers. Uses the maintenance database
@@ -600,7 +642,12 @@ def ensure_database_exists(dbname: str) -> None:
                     "SELECT 1 FROM pg_database WHERE datname = %s",
                     (dbname,),
                 )
-                if cur.fetchone() is None:
+                exists = cur.fetchone() is not None
+                if not exists and is_read_only_replica() and not admin:
+                    raise RuntimeError(
+                        f"Database {dbname} is missing on this read-only replica"
+                    )
+                if not exists:
                     try:
                         cur.execute(
                             sql.SQL("CREATE DATABASE {}").format(sql.Identifier(dbname))
@@ -675,8 +722,11 @@ def clear_brain_database(
             tables = [
                 row[0]
                 for row in cur.fetchall()
-                if table_prefixes is None
-                or row[0].startswith(table_prefixes)
+                if row[0] != "brain_read_state"
+                and (
+                    table_prefixes is None
+                    or row[0].startswith(table_prefixes)
+                )
             ]
             if tables:
                 identifiers = sql.SQL(", ").join(

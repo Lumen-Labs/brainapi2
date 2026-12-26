@@ -21,6 +21,7 @@ import psycopg2.extras
 
 from src.config import config
 
+from .write_track import WriteTrackingConnection
 from ._provisioning import (
     SCHEMA_ENSURE_ATTEMPTS,
     borrow,
@@ -308,8 +309,14 @@ class PostgreSQLGraphStore:
                     )
                     if not needs_base and not needs_search:
                         return
+                    from src.core.read_replica.mode import is_read_only_replica
+
+                    if is_read_only_replica():
+                        self._schema_ready.add(brain_id)
+                        self._search_ready_brains.add(brain_id)
+                        return
                     ensure_brain_database(brain_id)
-                    with borrow(get_brain_pool(brain_id)) as conn:
+                    with borrow(get_brain_pool(brain_id, write=True)) as conn:
                         try:
                             if needs_base:
                                 with conn.cursor() as cur:
@@ -339,7 +346,7 @@ class PostgreSQLGraphStore:
     def _connection(self, brain_id: str):
         self._ensure_brain_schema(brain_id)
         with borrow(get_brain_pool(brain_id)) as conn:
-            yield conn
+            yield WriteTrackingConnection(conn, brain_id)
 
     def _ensure_brain_row(self, brain_id: str) -> None:
         self._ensure_brain_schema(brain_id)

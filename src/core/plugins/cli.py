@@ -7,6 +7,9 @@ import typer
 plugins_app = typer.Typer(name="plugins", help="BrainAPI plugin management")
 app = typer.Typer(name="brainapi", help="BrainAPI CLI", no_args_is_help=True)
 app.add_typer(plugins_app, name="plugins")
+from src.core.read_replica.cli import replica_app
+
+app.add_typer(replica_app, name="replica")
 
 from src.core.plugins.paths import install_plugins_dir
 

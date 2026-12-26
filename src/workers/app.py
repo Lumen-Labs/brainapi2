@@ -146,6 +146,12 @@ start_runtime_monitoring(service_name=_WORKER_SERVICE_NAME)
 
 @celeryd_init.connect
 def _select_worker_queues(**kwargs):
+    from src.core.read_replica.mode import is_read_only_replica
+
+    if is_read_only_replica():
+        raise SystemExit(
+            "READ_ONLY_REPLICA=true cannot run Celery ingestion workers"
+        )
     apply_worker_queue_selection(
         kwargs.get("instance"),
         options=kwargs.get("options"),

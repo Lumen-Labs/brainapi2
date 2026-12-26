@@ -28,6 +28,8 @@ from src.services.api.openapi import install_openapi_contract
 from src.services.api.middlewares.auth import BrainPATMiddleware
 from src.services.api.middlewares.brains import BrainMiddleware
 from src.services.api.middlewares.ingest_publication import IngestPublicationMiddleware
+from src.services.api.middlewares.read_replica import ReadReplicaMiddleware
+from src.services.api.middlewares.revision_headers import RevisionHeaderMiddleware
 from src.services.api.routes.ingest import ingest_router
 from src.services.api.routes.memory import memory_router
 from src.services.api.routes.meta import meta_router
@@ -199,6 +201,8 @@ app = FastAPI(
 )
 install_error_handlers(app)
 
+app.add_middleware(RevisionHeaderMiddleware)
+app.add_middleware(ReadReplicaMiddleware)
 app.add_middleware(IngestPublicationMiddleware)
 app.add_middleware(BrainPATMiddleware)
 app.add_middleware(BrainMiddleware)

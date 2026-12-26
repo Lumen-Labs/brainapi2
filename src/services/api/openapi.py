@@ -20,7 +20,7 @@ _LIST_PATHS = {
     "/retrieve/hops",
     "/system/brains-list",
 }
-_NO_BRAIN_ID_PATHS = {"/health", "/demo/search", "/meta/login-info"}
+_NO_BRAIN_ID_PATHS = {"/health", "/ready", "/demo/search", "/meta/login-info"}
 _DEFAULT_SERVER_URL = "http://localhost:8000"
 _X_BRAIN_ID = {
     "name": "X-Brain-ID",
@@ -218,7 +218,7 @@ def install_openapi_contract(app: FastAPI) -> None:
                 _ensure_success_schema(path, method, operation, component_schemas)
                 _ensure_brain_id_parameter(path, operation)
 
-                is_public = path in {"/health", "/demo/search"}
+                is_public = path in {"/health", "/ready", "/demo/search"}
                 if is_public:
                     operation["security"] = []
                     public_errors = {
