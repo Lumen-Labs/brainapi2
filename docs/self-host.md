@@ -101,7 +101,7 @@ Required Compose interpolation names (no values here): `BRAINAPI_IMAGE`, `BRAINA
 
 Required application names from the env templates include: `BRAINPAT_TOKEN`, `BRAINPAT_SCOPES`, `USAGE_CONTEXT_SECRET`, `CELERY_WORKER_CONCURRENCY`, `CONFLICT_SCAN_DEDICATED_WORKER`, `CONFLICT_SCAN_WORKER_CONCURRENCY`, `CELERY_BACKEND`, `REDIS_HOST`, `REDIS_PORT`, `PLUGIN_FAILURE_POLICY`. Light also needs `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USERNAME`, `POSTGRES_SYSTEM_DATABASE`, `DATA_DB`, `VECTOR_DB`, `GRAPH_DB`. Heavy also needs `NEO4J_HOST`, `NEO4J_PORT`, `NEO4J_USERNAME`, `MONGO_HOST`, `MONGO_PORT`, `MONGO_USERNAME`, `MONGO_SYSTEM_DATABASE`, `MILVUS_HOST`, `MILVUS_PORT`.
 
-Model and embedding credentials stay in the operator env file. Do not commit them.
+Model and embedding credentials stay in the operator env file. Do not commit them. For the embeddings providers, their variables and the vector-dimension rules, see [Embeddings configuration](embeddings.md).
 
 ## Plugins
 
