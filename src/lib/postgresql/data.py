@@ -34,6 +34,7 @@ from ._naming import (
     brain_id_from_db_name,
     is_internal_brain_db_suffix,
 )
+from .write_track import WriteTrackingConnection
 from ._provisioning import (
     SCHEMA_ENSURE_ATTEMPTS,
     borrow,
@@ -126,6 +127,15 @@ CREATE TABLE IF NOT EXISTS data_kg_changes (
 );
 CREATE INDEX IF NOT EXISTS idx_data_kg_changes_timestamp
     ON data_kg_changes (timestamp DESC);
+
+CREATE TABLE IF NOT EXISTS brain_read_state (
+    id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    published_revision BIGINT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+INSERT INTO brain_read_state (id, published_revision)
+VALUES (1, 0)
+ON CONFLICT (id) DO NOTHING;
 """
 
 _SEARCH_DDL = """
@@ -372,7 +382,7 @@ class PostgreSQLDataClient(DataClient):
     ) -> Iterator[psycopg2.extensions.connection]:
         self._ensure_brain_schema(brain_id)
         with borrow(get_brain_pool(brain_id)) as conn:
-            yield conn
+            yield WriteTrackingConnection(conn, brain_id)
 
     def _ensure_system_schema(self) -> None:
         if self._system_initialized:
@@ -380,8 +390,13 @@ class PostgreSQLDataClient(DataClient):
         with self._lock:
             if self._system_initialized:
                 return
+            from src.core.read_replica.mode import is_read_only_replica
+
+            if is_read_only_replica():
+                self._system_initialized = True
+                return
             ensure_database_exists(config.postgresql.system_database)
-            with borrow(get_system_pool()) as conn:
+            with borrow(get_system_pool(write=True)) as conn:
                 with conn.cursor() as cur:
                     cur.execute(_SYSTEM_DDL)
                 conn.commit()
@@ -404,6 +419,8 @@ class PostgreSQLDataClient(DataClient):
                 return
             try:
                 with self._lock:
+                    from src.core.read_replica.mode import is_read_only_replica
+
                     alt_regconfig = config.search_fts_regconfig_for_brain(brain_id)
                     needs_base = brain_id not in self._initialized_brains
                     needs_search = (
@@ -417,8 +434,14 @@ class PostgreSQLDataClient(DataClient):
                     )
                     if not needs_base and not needs_search and not needs_alt:
                         return
+                    if is_read_only_replica():
+                        self._initialized_brains.add(brain_id)
+                        self._search_ready_brains.add(brain_id)
+                        if alt_regconfig is not None:
+                            self._search_alt_brains.add(brain_id)
+                        return
                     ensure_brain_database(brain_id)
-                    with borrow(get_brain_pool(brain_id)) as conn:
+                    with borrow(get_brain_pool(brain_id, write=True)) as conn:
                         try:
                             with conn.cursor() as cur:
                                 if needs_base:
@@ -938,6 +961,9 @@ class PostgreSQLDataClient(DataClient):
 
     def clear_brain_data(self, brain_id: str) -> None:
         clear_brain_database(brain_id)
+        from src.core.read_replica.revision import bump_published_revision
+
+        bump_published_revision(brain_id)
 
     def delete_brain_registry(self, brain_id: str) -> bool:
         with self._system_connection() as conn:

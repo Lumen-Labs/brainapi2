@@ -185,7 +185,16 @@ class AuthContextMiddleware:
 
 
 async def _health(_request):
-    return JSONResponse({"status": "ok"}, status_code=200)
+    from src.core.read_replica.mode import engine_role
+
+    return JSONResponse(
+        {"status": "ok", "role": engine_role(), "service": "brainapi-mcp"},
+        status_code=200,
+    )
+
+
+async def _ready(_request):
+    return await _health(_request)
 
 
 async def _mcp_info(_request):
@@ -205,6 +214,8 @@ _oauth_introspect = make_introspect_handler(lambda: oauth_provider)
 
 _custom_routes = [
     Route("/", _health, methods=["GET"]),
+    Route("/health", _health, methods=["GET"]),
+    Route("/ready", _ready, methods=["GET"]),
     Route("/mcp", _mcp_info, methods=["GET"]),
     Route("/mcp/info", _mcp_info, methods=["GET"]),
     Route("/internal/mcp-oauth/introspect", _oauth_introspect, methods=["POST"]),

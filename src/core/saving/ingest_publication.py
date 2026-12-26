@@ -675,6 +675,9 @@ def publish_next_unit(brain_id, root_id, replay_operation):
             replay_operation(brain_id, f'{unit["operation_id"]}:{index}', operation)
         identity_checkpoint()
         advance_publication(brain_id, root_id, unit["cursor"])
+        from src.core.read_replica.revision import bump_published_revision
+
+        bump_published_revision(brain_id)
         return True
 
     from src.core.saving.ingest_access_gate import BrainPublicationBusy
@@ -703,6 +706,9 @@ def publish_next_unit(brain_id, root_id, replay_operation):
             identity_checkpoint()
             source_revision_checkpoint()
             advance_publication(brain_id, root_id, unit["cursor"])
+            from src.core.read_replica.revision import bump_published_revision
+
+            bump_published_revision(brain_id)
     except SourceRevisionLockUnavailable as exc:
         if next_publication_unit(brain_id, root_id) != unit:
             return True
@@ -716,6 +722,9 @@ def publish_next_unit(brain_id, root_id, replay_operation):
             raise BrainPublicationBusy from exc
         logger.warning("Staged source lease not acquired task=%s code=%s", root_id, exc.code)
         advance_publication(brain_id, root_id, unit["cursor"])
+        from src.core.read_replica.revision import bump_published_revision
+
+        bump_published_revision(brain_id)
     return True
 
 

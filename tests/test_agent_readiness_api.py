@@ -210,8 +210,9 @@ class PublicApiTests(unittest.TestCase):
         self.assertEqual(response.json()["build"], "unknown")
         self.assertEqual(
             set(response.json()),
-            {"status", "service", "version", "build"},
+            {"status", "service", "version", "build", "role"},
         )
+        self.assertEqual(response.json()["role"], "read_write")
 
     def test_health_reports_build_sha_from_env(self):
         with patch.dict(os.environ, {"BUILD_SHA": "deadbeef123"}):
@@ -401,12 +402,12 @@ class OpenApiContractTests(unittest.TestCase):
             ]
             self.assertTrue(success_schemas, (method, path))
             self.assertTrue(all(item for item in success_schemas), (method, path))
-            expected_security = [] if path in {"/health", "/demo/search"} else [
+            expected_security = [] if path in {"/health", "/ready", "/demo/search"} else [
                 {"BrainPAT": []},
                 {"BearerAuth": []},
             ]
             self.assertEqual(operation.get("security"), expected_security)
-            if path not in {"/health", "/demo/search"}:
+            if path not in {"/health", "/ready", "/demo/search"}:
                 self.assertEqual(
                     operation["responses"]["422"]["content"]["application/json"][
                         "schema"
