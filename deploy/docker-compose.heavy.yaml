@@ -59,7 +59,7 @@ services:
     mem_limit: 128m
     cpus: 0.20
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost/health"]
+      test: ["CMD", "wget", "-q", "--spider", "--timeout=3", "http://localhost/ready"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -197,7 +197,7 @@ services:
 
   brainapi:
     <<: *brainapi-common
-    command: [-m, uvicorn, src.services.api.app:app, --host, 0.0.0.0, --port, "8000", --workers, "1", --timeout-keep-alive, "30", --limit-concurrency, "200"]
+    command: [-m, uvicorn, src.services.api.app:app, --host, 0.0.0.0, --port, "8000", --workers, "${API_WORKERS:-1}", --timeout-keep-alive, "30", --limit-concurrency, "200"]
     depends_on:
       redis: {condition: service_healthy}
       neo4j: {condition: service_healthy}
@@ -207,9 +207,9 @@ services:
     cpus: 2.0
     security_opt: [no-new-privileges:true]
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
-      interval: 20s
-      timeout: 5s
+      test: ["CMD", "curl", "-fsS", "--max-time", "3", "http://localhost:8000/ready"]
+      interval: 10s
+      timeout: 4s
       retries: 12
       start_period: 120s
 

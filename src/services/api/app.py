@@ -21,9 +21,11 @@ disable_langchain_tracing()
 
 from src.constants.data import BRAIN_VERSION
 from src.services.api.console_static import SPAStaticFiles
+from src.services.api.concurrency import ConcurrencyLimitMiddleware, configure_threadpool
 from src.services.api.errors import DependencyOutageMiddleware, install_error_handlers
 from src.services.api.logging_privacy import install_access_log_privacy
 from src.services.api.openapi import install_openapi_contract
+from src.services.api.readiness import start_loop_heartbeat, stop_loop_heartbeat
 
 from src.services.api.middlewares.auth import BrainPATMiddleware
 from src.services.api.middlewares.brains import BrainMiddleware
@@ -101,6 +103,8 @@ async def lifespan(app: FastAPI):
     from src.core.plugins.loader import PluginLoader
 
     start_runtime_monitoring("brainapi-api")
+    configure_threadpool()
+    start_loop_heartbeat()
     from src.utils.nlp.spacy import warmup_default_model
 
     warmup_default_model()
@@ -127,6 +131,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        stop_loop_heartbeat()
         stop_runtime_monitoring("brainapi-api")
 
     for event_name, handlers in ctx._event_handlers.items():
@@ -202,6 +207,7 @@ install_error_handlers(app)
 app.add_middleware(IngestPublicationMiddleware)
 app.add_middleware(BrainPATMiddleware)
 app.add_middleware(BrainMiddleware)
+app.add_middleware(ConcurrencyLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_allowed_origins(),
@@ -254,4 +260,15 @@ elif os.getenv("CONSOLE_ENABLED", "").strip().lower() == "true":
 
 
 if __name__ == "__main__":
-    run(app, host="0.0.0.0", port=8000)
+    from src.services.api.concurrency import api_workers
+
+    workers = api_workers()
+    if workers > 1:
+        run(
+            "src.services.api.app:app",
+            host="0.0.0.0",
+            port=8000,
+            workers=workers,
+        )
+    else:
+        run(app, host="0.0.0.0", port=8000)

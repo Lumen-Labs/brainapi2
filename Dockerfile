@@ -108,8 +108,8 @@ VOLUME ["/app/custom-plugins"]
 
 EXPOSE 8000
 
-HEALTHCHECK --interval=30s --timeout=30s --start-period=120s --retries=5 \
-    CMD curl -f http://localhost:8000/health || exit 1
+HEALTHCHECK --interval=15s --timeout=4s --start-period=120s --retries=5 \
+    CMD curl -f --max-time 3 http://localhost:8000/ready || exit 1
 
 USER root
 ENTRYPOINT ["/app/entrypoint.sh"]

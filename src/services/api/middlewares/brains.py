@@ -17,11 +17,56 @@ from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette import status
 
+from src.services.api.concurrency import run_sync
 from src.services.api.console_static import is_console_path
 from src.services.api.errors import error_response
 from src.services.api.middlewares.routing import request_matches_registered_route
 from src.services.data.main import data_adapter
 from src.services.kg_agent.main import cache_adapter
+
+
+def _ensure_brain(
+    brain_id: str | None,
+    brain_creation_allowed: bool,
+    default_brain_fallback: bool,
+) -> str | None:
+    cached_brain_id = cache_adapter.get(
+        key=f"brain:{brain_id}", brain_id="system"
+    )
+    resolved = brain_id
+    if brain_id and not cached_brain_id:
+        stored_brain = data_adapter.get_brain(name_key=brain_id)
+        if not stored_brain and brain_creation_allowed:
+            new_brain = data_adapter.create_brain(name_key=brain_id)
+            cache_adapter.set(
+                key=f"brain:{brain_id}",
+                value=new_brain.id,
+                brain_id="system",
+            )
+        elif stored_brain:
+            cache_adapter.set(
+                key=f"brain:{brain_id}",
+                value=stored_brain.id,
+                brain_id="system",
+            )
+    elif not brain_id and default_brain_fallback:
+        default_brain = data_adapter.get_brain(name_key="default")
+        if not default_brain:
+            default_brain = data_adapter.create_brain(name_key="default")
+            cache_adapter.set(
+                key="brain:default",
+                value=default_brain.id,
+                brain_id="system",
+            )
+            resolved = "default"
+        else:
+            cache_adapter.set(
+                key="brain:default",
+                value=default_brain.id,
+                brain_id="system",
+            )
+            resolved = "default"
+    return resolved
 
 
 def _brain_id_from_multipart(body: bytes, content_type: str) -> str | None:
@@ -47,6 +92,7 @@ class BrainMiddleware(BaseHTTPMiddleware):
     excluded_prefixes: set[str] = {"/console", "/docs", "/redoc", "/demo"}
     brain_exempt_paths: set[str] = {
         "/health",
+        "/ready",
         "/openapi.json",
         "/meta/login-info",
     }
@@ -144,44 +190,12 @@ class BrainMiddleware(BaseHTTPMiddleware):
             )
 
         try:
-            cached_brain_id = cache_adapter.get(
-                key=f"brain:{brain_id}", brain_id="system"
+            request.state.brain_id = await run_sync(
+                _ensure_brain,
+                brain_id,
+                brain_creation_allowed,
+                default_brain_fallback,
             )
-            if brain_id and not cached_brain_id:
-                stored_brain = data_adapter.get_brain(name_key=brain_id)
-
-                request.state.brain_id = brain_id
-
-                if not stored_brain and brain_creation_allowed:
-                    new_brain = data_adapter.create_brain(name_key=brain_id)
-                    cache_adapter.set(
-                        key=f"brain:{brain_id}",
-                        value=new_brain.id,
-                        brain_id="system",
-                    )
-                elif stored_brain:
-                    cache_adapter.set(
-                        key=f"brain:{brain_id}",
-                        value=stored_brain.id,
-                        brain_id="system",
-                    )
-            elif not brain_id and default_brain_fallback:
-                default_brain = data_adapter.get_brain(name_key="default")
-                if not default_brain:
-                    default_brain = data_adapter.create_brain(name_key="default")
-                    cache_adapter.set(
-                        key="brain:default",
-                        value=default_brain.id,
-                        brain_id="system",
-                    )
-                    request.state.brain_id = "default"
-                else:
-                    cache_adapter.set(
-                        key="brain:default",
-                        value=default_brain.id,
-                        brain_id="system",
-                    )
-                    request.state.brain_id = "default"
         except Exception:
             return error_response(
                 request,
