@@ -7,7 +7,7 @@ from contextlib import contextmanager
 import pytest
 import psycopg2
 from psycopg2 import sql
-from src.core.saving.pipeline_store import DDL, PostgreSQLCollection, predicate
+from src.core.saving.pipeline_store import DDL, PostgreSQLCollection, acknowledge_usage, predicate
 
 
 def test_pipeline_query_operators_are_parameterized():
@@ -107,6 +107,60 @@ def test_usage_export_ack_and_dispatch_lease(store):
     query = {'_id':'op','$or':[{'dispatch_until':{'$lt':100}}, {'dispatch_until':{'$exists':False}}]}
     assert roots.find_one_and_update(query, {'$set':{'dispatch_until':120}})['total'] == 3
     assert roots.find_one_and_update(query, {'$set':{'dispatch_until':120}}) is None
+
+
+def test_usage_poll_skips_exported_history_without_a_sort(store):
+    events = store("pipeline_usage_events")
+    pending = {"operation_id": "job", "exported": {"$ne": True}}
+    clause, args = predicate(pending)
+    with events.connection() as conn, conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO pipeline_documents (namespace, id, document)
+            SELECT 'pipeline_usage_events', n::text,
+                   jsonb_build_object('_id', n::text, 'operation_id', 'job', 'exported', true)
+            FROM generate_series(1, 2000) AS n
+        """)
+        cur.execute("ANALYZE pipeline_documents")
+        cur.execute(
+            "EXPLAIN SELECT document FROM pipeline_documents "
+            "WHERE namespace = %s AND (" + clause + ") ORDER BY document->>%s LIMIT 100",
+            [events.name, *args, "_id"],
+        )
+        plan = "\n".join(row[0] for row in cur.fetchall())
+        assert "pipeline_documents_unexported_usage" in plan and "Sort" not in plan, plan
+        conn.commit()
+    events.insert_one({"operation_id": "job", "_id": "b"})
+    events.insert_one({"operation_id": "job", "_id": "a", "exported": False})
+    events.insert_one({"operation_id": "another", "_id": "c"})
+    assert [r["_id"] for r in events.find(pending).sort("_id", 1).limit(100)] == ["a", "b"]
+    acknowledge_usage(events, "job", ["a", "b"])
+    assert list(events.find(pending)) == []
+
+
+def test_usage_ack_is_scoped_idempotent_and_preserves_event_data(store):
+    events = store("pipeline_usage_events")
+    for identity, operation in [("first", "op"), ("second", "op"), ("third", "other"), ("fourth", "op"), (5, "op")]:
+        events.insert_one({"_id": identity, "operation_id": operation, "input_tokens": 9})
+    sections = store()
+    sections.insert_one({"_id": "first", "operation_id": "op"})
+    for _ in range(2):
+        acknowledge_usage(events, "op", ["first", "first", "second", "third", "5", "missing"])
+    assert {row["_id"] for row in events.find({"exported": True})} == {"first", "second"}
+    assert events.find_one({"_id": "first"})["input_tokens"] == 9
+    assert "exported" not in sections.find_one({"_id": "first"})
+
+
+def test_section_projection_retains_ordinal_order_and_source_documents(store):
+    sections = store()
+    for ordinal in (10, 2):
+        sections.insert_one({
+            "_id": str(ordinal), "import_id": "job", "ordinal": ordinal,
+            "text": "source", "meta_keys": {"key": "value"}, "status": "pending",
+        })
+    rows = list(sections.find({"import_id": "job"}, {"text": 0, "meta_keys": 0}).sort("ordinal", 1))
+    assert [row["ordinal"] for row in rows] == [2, 10]
+    assert all("text" not in row and "meta_keys" not in row and row["status"] == "pending" for row in rows)
+    assert sections.find_one({"_id": "2"})["text"] == "source"
 
 
 def test_nested_state_predicate_uses_bound_json_path():
