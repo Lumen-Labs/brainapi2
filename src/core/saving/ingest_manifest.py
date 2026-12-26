@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import time
+from collections import defaultdict
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -103,7 +104,13 @@ def manifest_snapshot(brain_id, import_id, offset=0, limit=50, internal=False):
     manifest = collection(brain_id).find_one({"_id": import_id})
     if not manifest:
         return None
-    rows = list(sections_collection(brain_id).find({"import_id": import_id}).sort("ordinal", 1))
+    # Progress and stale-worker recovery need every section, but each page can
+    # avoid fetching the source bodies and metadata again.
+    projection = {"text": 0, "meta_keys": 0, "url": 0, "page_title": 0}
+    if not internal:
+        projection["cost"] = 0
+    sections = sections_collection(brain_id)
+    rows = list(sections.find({"import_id": import_id}, projection).sort("ordinal", 1))
     now = datetime.now(timezone.utc)
     for row in rows:
         if not internal or row["status"] in TERMINAL or row["status"] == "pending" or not row.get("updated_at"):
@@ -113,7 +120,7 @@ def manifest_snapshot(brain_id, import_id, offset=0, limit=50, internal=False):
         except (ValueError, TypeError):
             stale = False
         if stale:
-            result = sections_collection(brain_id).update_one({"_id":row["_id"],"status":row["status"],"updated_at":row["updated_at"]},{"$set":{"status":"failed","stage":"failed","error":"Worker stopped reporting for 24 hours"}})
+            result = sections.update_one({"_id":row["_id"],"status":row["status"],"updated_at":row["updated_at"]},{"$set":{"status":"failed","stage":"failed","error":"Worker stopped reporting for 24 hours"}})
             if result.modified_count == 1:
                 row.update(status="failed",stage="failed",error="Worker stopped reporting for 24 hours")
     staged_state = None
@@ -150,9 +157,12 @@ def manifest_snapshot(brain_id, import_id, offset=0, limit=50, internal=False):
     if staged_state is None or staged_state in {"completed", "partial_failed"}:
         status = sync_status(manifest.get("sync"), status, len(rows))
     fields = ("page_id", "title", "heading_path", "chars", "status", "stage", "task_id", "attempt", "updated_at")
+    by_page = defaultdict(list)
+    for row in rows:
+        by_page[row.get("page_id")].append(row)
     page_rows = []
     for page in manifest["pages"]:
-        children = [row for row in rows if row.get("page_id") == page["id"]]
+        children = by_page[page["id"]]
         succeeded = sum(row["status"] == "completed" for row in children)
         errors = sum(row["status"] in {"failed", "partial_failed"} for row in children)
         running = next((row for row in children if row["status"] not in TERMINAL and row["status"] != "pending"), None)

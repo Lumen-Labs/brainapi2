@@ -366,6 +366,19 @@ _APPLICATION_FORM = re.compile(
     re.IGNORECASE,
 )
 _HOW_TO = re.compile(r"\bhow (?:do|can|should)\b", re.IGNORECASE)
+_LIST_INTRO = re.compile(r"\bfollowing[ \t]+([^:\n]{1,60}):", re.IGNORECASE)
+_SOCIAL_METRICS = re.compile(r"\b(?:likes|views|followers|engagement)\b", re.IGNORECASE)
+_OUTCOME = re.compile(
+    r"\b(?:conversions?|sales|revenue|profits?|acquisition|customers?)\b", re.IGNORECASE
+)
+_DEADLINE = re.compile(r"\b(?:when|deadline|due|how long|time limit)\b", re.IGNORECASE)
+_HISTORICAL = re.compile(
+    r"\b(?:19\d\d|20\d\d|previous\w*|formerly|historical\w*|used to|old|prior|was|were)\b",
+    re.IGNORECASE,
+)
+_CODIFIED = re.compile(
+    r"\b(?:CFR annual edition|code of federal regulations)\b", re.IGNORECASE
+)
 
 
 def _rerank_excerpts(
@@ -377,6 +390,7 @@ def _rerank_excerpts(
     definitions: bool,
     comparison: bool,
     aliases: dict[str, str],
+    codified: set[str],
 ) -> list[tuple[str, float, str]]:
     """Evaluate the actual excerpts after local matching and deduplication.
 
@@ -404,6 +418,19 @@ def _rerank_excerpts(
     acronyms = {
         _root(w.casefold()) for w in _WORD.findall(query) if w.isupper() and len(w) >= 2
     }
+    # A short conversational question can otherwise be dominated by a
+    # verb and a generic plural noun. Ignore sentence-initial capitalization.
+    names = {
+        _root(w.casefold())
+        for w in _WORD.findall(query)[1:]
+        if w.istitle() and len(w) >= 4
+    }
+    short_named_query = len(weights) <= 4 and len(names) == 1
+    personal = re.search(r"\b(?:my|me|myself)\b", query, re.IGNORECASE)
+    asks_list = re.match(r"\s*(?:which|what|list)\b", query, re.IGNORECASE)
+    evaluates_metrics = _SOCIAL_METRICS.search(query) and re.search(
+        r"\b(?:performance|metrics?|measur\w*|business)\b", query, re.IGNORECASE
+    )
 
     rights = re.search(
         r"\b(?:entitled|rights?|requests?|wants?)\b", query, re.IGNORECASE
@@ -469,6 +496,31 @@ def _rerank_excerpts(
             score += 6
         if _REQUIREMENT.search(snippet):
             score += 2
+        # A list that explicitly names the requested subject is stronger
+        # evidence than a checklist asking about it or an unrelated list.
+        if (
+            asks_list
+            and len(counts) >= 2
+            and any(
+                _root(w.casefold()) == ordered[0]
+                for m in _LIST_INTRO.finditer(snippet)
+                for w in _WORD.findall(m[1])
+            )
+        ):
+            score += 12
+        if short_named_query and counts.keys() & names:
+            score += 6
+            if personal and re.search(r"\b(?:yourself|self-)", snippet, re.IGNORECASE):
+                score += 2
+        # Reward discussion of a metric alongside its outcome. Neither
+        # feature is allowed to introduce a candidate or satisfy support.
+        if evaluates_metrics and any(
+            _OUTCOME.search(snippet, max(0, m.start() - 85), m.end() + 85)
+            for m in _SOCIAL_METRICS.finditer(snippet)
+        ):
+            score += 7
+        if chunk_id in codified and _REQUIREMENT.search(snippet):
+            score += 6
         if (
             rights
             and len(counts) >= 2
@@ -938,11 +990,18 @@ def rank_evidence(
         else None
     )
     documents = []
+    # For current deadlines prefer the text of the regulation over a
+    # secondary checklist. Source labels alone never establish relevance.
+    current_deadline = _DEADLINE.search(query) and not _HISTORICAL.search(query)
+    codified: set[str] = set()
     frequency: Counter[str] = Counter()
     remaining = _MAX_MATCHES
     normalize = lru_cache(maxsize=256)(_root)
     for chunk_id, raw in rows:
-        text = _HEADER.sub("", raw, count=1)
+        header = _HEADER.match(raw)
+        if current_deadline and header and _CODIFIED.search(header[0]):
+            codified.add(chunk_id)
+        text = raw[header.end() :] if header else raw
         windows, remaining = _windows(
             text, pattern, roots, pairs, aliases, remaining, normalize
         )
@@ -1015,4 +1074,5 @@ def rank_evidence(
         definition_intent,
         bool(comparison),
         aliases,
+        codified,
     )[:k]

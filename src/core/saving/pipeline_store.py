@@ -20,6 +20,12 @@ CREATE INDEX IF NOT EXISTS pipeline_documents_import
     ON pipeline_documents (namespace, (document->>'import_id'));
 CREATE INDEX IF NOT EXISTS pipeline_documents_operation
     ON pipeline_documents (namespace, (document->>'operation_id'));
+-- Every poll starts at the first event still awaiting acknowledgement.
+-- Do not scan or sort the whole operation's exported history to find it.
+CREATE INDEX IF NOT EXISTS pipeline_documents_unexported_usage
+    ON pipeline_documents ((document->>'operation_id'), (document->>'_id'))
+    WHERE namespace = 'pipeline_usage_events'
+      AND (document->'exported') IS DISTINCT FROM 'true'::jsonb;
 CREATE INDEX IF NOT EXISTS pipeline_documents_source
     ON pipeline_documents (namespace, (document->>'source_id'));
 CREATE UNIQUE INDEX IF NOT EXISTS pipeline_documents_task
@@ -102,8 +108,11 @@ def update_expression(update):
 
 
 class Cursor:
-    def __init__(self, collection, query):
+    def __init__(self, collection, query, projection=None):
         self.collection, self.query = collection, query
+        if projection and any(projection.values()):
+            raise ValueError('Only field exclusions are supported')
+        self.excluded = list(projection or {})
         self.order, self.maximum = None, None
 
     def sort(self, key, direction):
@@ -116,8 +125,11 @@ class Cursor:
 
     def __iter__(self):
         sql, args = predicate(self.query)
-        sql = 'SELECT document FROM pipeline_documents WHERE namespace = %s AND (' + sql + ')'
+        fields = 'document - %s::text[]' if self.excluded else 'document'
+        sql = 'SELECT ' + fields + ' FROM pipeline_documents WHERE namespace = %s AND (' + sql + ')'
         args = [self.collection.name, *args]
+        if self.excluded:
+            args.insert(0, self.excluded)
         if self.order:
             # Ordinals must sort numerically, not lexicographically.
             field, direction = self.order
@@ -145,8 +157,8 @@ class PostgreSQLCollection:
         # The schema owns the import/operation and unique section-task indexes.
         return None
 
-    def find(self, query):
-        return Cursor(self, query)
+    def find(self, query, projection=None):
+        return Cursor(self, query, projection)
 
     def find_one(self, query):
         return next(iter(self.find(query).limit(1)), None)
@@ -209,3 +221,33 @@ class PostgreSQLCollection:
 
     def find_one_and_update(self, query, update):
         return self._update(query, update, previous=True)
+
+
+def acknowledge_usage(events, operation_id: str, ids: list[str]) -> None:
+    """Mark one page exported without locking and rewriting each event separately."""
+    if not ids:
+        return
+    if not isinstance(events, PostgreSQLCollection):
+        events.update_many(
+            {"operation_id": operation_id, "_id": {"$in": ids}},
+            {"$set": {"exported": True}},
+        )
+        return
+
+    # Match the primary key first. Keep the JSON checks to distinguish string
+    # IDs from numbers and prevent an acknowledgement crossing operations.
+    with events.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE pipeline_documents
+                SET document = document || '{"exported": true}'::jsonb
+                WHERE namespace = 'pipeline_usage_events'
+                  AND id = ANY(%s::text[])
+                  AND document->'_id' = to_jsonb(id)
+                  AND document->'operation_id' = to_jsonb(%s::text)
+                  AND document->'exported' IS DISTINCT FROM 'true'::jsonb
+                """,
+                (ids, operation_id),
+            )
+        conn.commit()
