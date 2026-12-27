@@ -14,13 +14,22 @@ jobs:
     runs-on: ubuntu-latest
     services:
       pipeline-postgres:
-        image: postgres:16
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_PASSWORD: pipeline-test-only
         ports:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      backup-redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
@@ -59,6 +68,22 @@ jobs:
           NEO4J_USERNAME: neo4j
           NEO4J_PASSWORD: pipeline-test-only
           NEO4J_E2E_REQUIRED: "true"
+      - name: Export and import brains on real databases
+        run: poetry run pytest -q -rs tests/test_backup_postgres.py tests/test_backup_export.py tests/test_backup_import.py tests/test_backup_jobs.py
+        env:
+          BACKUP_TEST_POSTGRES: "1"
+          DATA_DB: postgresql
+          GRAPH_DB: networkx
+          VECTOR_DB: postgresql
+          SEARCH_ENABLED: "true"
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: "5432"
+          POSTGRES_USERNAME: postgres
+          POSTGRES_PASSWORD: pipeline-test-only
+          POSTGRES_DATABASE: brainapi
+          POSTGRES_SYSTEM_DATABASE: brainapi
+          REDIS_HOST: localhost
+          REDIS_PORT: "6379"
       - name: Audit actual Python environment
         run: uvx pip-audit --path .venv/lib/python3.12/site-packages
 
