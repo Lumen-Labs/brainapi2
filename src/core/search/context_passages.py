@@ -632,13 +632,11 @@ def _source_siblings(
         return []
     try:
         result = getter(
-            brain_id,
+            brain_id=brain_id,
             limit=80,
             skip=0,
             metadata_eq={"source_key": source_key},
         )
-    except TypeError:
-        return []
     except Exception:  # pylint: disable=broad-exception-caught
         return []
     if not isinstance(result, tuple) or not result:
