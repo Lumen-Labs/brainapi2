@@ -14,6 +14,7 @@ from typing import Optional
 from fastapi import HTTPException
 
 from src.constants.kg import Node, Predicate
+from src.core.search.catalog_graph import relationship_embed_text
 from src.lib.cypher_safety import require_label, require_labels
 from src.services.kg_agent.main import (
     embeddings_adapter,
@@ -50,7 +51,9 @@ def _embed_predicate(
     object_node: Node,
     brain_id: str,
 ) -> Predicate:
-    text = (predicate.description or "").strip() or (predicate.name or "").strip()
+    text = relationship_embed_text(
+        predicate.name, predicate.description, predicate.properties
+    )
     if not text:
         return predicate
     try:

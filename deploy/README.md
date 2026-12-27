@@ -189,6 +189,19 @@ docker compose exec brainapi python -m src.scripts.repair_shared_vectors --all -
 docker compose exec brainapi python -m src.scripts.repair_shared_vectors --all --workers 4
 ```
 
+### Repair relationships embedded by name only
+
+Up to v2.23.10, a relationship whose description was stored only in its
+properties was embedded by its name, for example `REQUIRES`, so searches missed
+its content. New data is not affected. On PostgreSQL, run this after the repair
+above and while no import is running, because sections already extracted by an
+older version still carry the old embedding. It can be run again safely.
+
+```bash
+docker compose exec brainapi python -m src.scripts.repair_name_only_vectors --all --dry-run
+docker compose exec brainapi python -m src.scripts.repair_name_only_vectors --all --workers 4
+```
+
 ## Production validation
 
 The CI-only Compose override supplies a deterministic OpenAI-compatible model

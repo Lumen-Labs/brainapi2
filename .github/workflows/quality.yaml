@@ -69,7 +69,7 @@ jobs:
           NEO4J_PASSWORD: pipeline-test-only
           NEO4J_E2E_REQUIRED: "true"
       - name: Export and import brains on real databases
-        run: poetry run pytest -q -rs tests/test_backup_postgres.py tests/test_backup_export.py tests/test_backup_import.py tests/test_backup_jobs.py tests/test_repair_shared_vectors.py
+        run: poetry run pytest -q -rs tests/test_backup_postgres.py tests/test_backup_export.py tests/test_backup_import.py tests/test_backup_jobs.py tests/test_repair_shared_vectors.py tests/test_repair_name_only_vectors.py
         env:
           BACKUP_TEST_POSTGRES: "1"
           DATA_DB: postgresql
