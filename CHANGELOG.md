@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Ingestion
+
+- Concurrent section extraction is available behind `INGEST_CONCURRENCY_ENABLED=1`. The default remains two active sections. With the flag on, `INGEST_MAX_ACTIVE_SECTIONS` sets the cap. Publication stays serialized per brain. See [`docs/concurrent-ingestion.md`](docs/concurrent-ingestion.md).
+
 ### Conflicts
 
 - Per-brain ingest conflict detection (`conflict_detect`: `off` / `scan` / `scan_llm`). Existing and new brains default to `off`. REST: `GET`/`PUT /retrieve/settings`. MCP: `get_brain_settings`, `update_brain_settings`. Only the brain PAT (or system PAT) can change it.
