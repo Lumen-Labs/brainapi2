@@ -1381,6 +1381,38 @@ class PostgreSQLGraphStore:
                     return records
         return records
 
+    @staticmethod
+    def _write_hub_bridges(
+        cur,
+        bridges: list[tuple[str, str, str, str, float]],
+    ) -> None:
+        rows = {}
+        for event_a, event_b, shared_entity, shared_name, weight in bridges:
+            if not event_a or not event_b or event_a == event_b:
+                continue
+            a, b = (event_a, event_b) if event_a < event_b else (event_b, event_a)
+            rows[(a, b, shared_entity)] = (
+                a,
+                b,
+                shared_entity,
+                shared_name or "",
+                float(weight),
+            )
+        if not rows:
+            return
+        cur.execute_values(
+            """
+            INSERT INTO kg_hub_bridges
+                (event_a, event_b, shared_entity, shared_entity_name, weight)
+            VALUES %s
+            ON CONFLICT (event_a, event_b, shared_entity) DO UPDATE SET
+                shared_entity_name = EXCLUDED.shared_entity_name,
+                weight = EXCLUDED.weight
+            """,
+            list(rows.values()),
+            page_size=1000,
+        )
+
     def replace_hub_bridges(
         self,
         brain_id: str,
@@ -1390,21 +1422,7 @@ class PostgreSQLGraphStore:
         with self._connection(brain_id) as conn:
             with conn.cursor() as cur:
                 cur.execute("DELETE FROM kg_hub_bridges")
-                for event_a, event_b, shared_entity, shared_name, weight in bridges:
-                    if not event_a or not event_b or event_a == event_b:
-                        continue
-                    a, b = (event_a, event_b) if event_a < event_b else (event_b, event_a)
-                    cur.execute(
-                        """
-                        INSERT INTO kg_hub_bridges
-                            (event_a, event_b, shared_entity, shared_entity_name, weight)
-                        VALUES (%s, %s, %s, %s, %s)
-                        ON CONFLICT (event_a, event_b, shared_entity) DO UPDATE SET
-                            shared_entity_name = EXCLUDED.shared_entity_name,
-                            weight = EXCLUDED.weight
-                        """,
-                        (a, b, shared_entity, shared_name or "", float(weight)),
-                    )
+                self._write_hub_bridges(cur, bridges)
             conn.commit()
         return len(bridges)
 
@@ -1435,21 +1453,7 @@ class PostgreSQLGraphStore:
         self._ensure_brain_schema(brain_id)
         with self._connection(brain_id) as conn:
             with conn.cursor() as cur:
-                for event_a, event_b, shared_entity, shared_name, weight in bridges:
-                    if not event_a or not event_b or event_a == event_b:
-                        continue
-                    a, b = (event_a, event_b) if event_a < event_b else (event_b, event_a)
-                    cur.execute(
-                        """
-                        INSERT INTO kg_hub_bridges
-                            (event_a, event_b, shared_entity, shared_entity_name, weight)
-                        VALUES (%s, %s, %s, %s, %s)
-                        ON CONFLICT (event_a, event_b, shared_entity) DO UPDATE SET
-                            shared_entity_name = EXCLUDED.shared_entity_name,
-                            weight = EXCLUDED.weight
-                        """,
-                        (a, b, shared_entity, shared_name or "", float(weight)),
-                    )
+                self._write_hub_bridges(cur, bridges)
             conn.commit()
         return len(bridges)
 
