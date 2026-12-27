@@ -176,6 +176,62 @@ class ContextResponseShapeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(response.stage_timings)
 
 
+class GraphWorkIsolationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_graph_variants_leave_room_for_evidence_search(self):
+        import contextvars
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        from src.services.api.controllers import retrieve as controller
+        from src.services.api.controllers import search
+
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=2))
+        ready = asyncio.Event()
+        release = threading.Event()
+        access = contextvars.ContextVar("test_access", default="unset")
+        access.set("reader")
+        calls = []
+        variants = [f"variant-{i}" for i in range(12)]
+
+        def slow_neighbors(*args, **kwargs):
+            calls.append(access.get())
+            if len(calls) == 2:
+                loop.call_soon_threadsafe(ready.set)
+            if not release.wait(5):
+                raise TimeoutError("test barrier not released")
+            return []
+
+        def evidence(request):
+            return search.SearchResponse(hits=[])
+
+        with (
+            _stubbed_adapters(controller, []) as (_, _, graph, _),
+            patch.object(controller, "_collect_query_variants", return_value=variants),
+            patch.object(search, "_evidence_hits", side_effect=evidence),
+        ):
+            graph.get_event_centric_neighbors.side_effect = slow_neighbors
+            pending = asyncio.create_task(
+                controller.get_context(
+                    GetContextRequestBody(
+                        text="Alice", brain_id="brain-a", include_history=False
+                    )
+                )
+            )
+            try:
+                await asyncio.wait_for(ready.wait(), 2)
+                result = await asyncio.wait_for(
+                    search._search(MagicMock(mode="evidence")), 1
+                )
+                self.assertEqual(result.hits, [])
+                self.assertEqual(calls, ["reader", "reader"])
+                self.assertFalse(pending.done())
+            finally:
+                release.set()
+                await pending
+            self.assertEqual(calls, ["reader"] * len(variants))
+
+
 class HistoryIntentPathTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         reset_prototype_cache()
