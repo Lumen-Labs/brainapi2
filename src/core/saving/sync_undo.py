@@ -6,7 +6,7 @@ from typing import Any
 
 from src.core.saving import source_ledger
 from src.core.saving.source_citations import closed_citing_facts, reopen_citing_facts
-from src.core.saving.source_ledger import LedgerPage, PageChange, UndoneUpdate
+from src.core.saving.source_ledger import LedgerPage, PageChange, SectionHolders, UndoneUpdate
 from src.core.saving.url_sync import (
     ADOPTED,
     FINALIZE_RETRY_SECONDS,
@@ -88,8 +88,10 @@ def undo_sync(brain_id: str, import_id: str, data: Any = None, graph: Any = None
         data, graph = data or data_adapter, graph or graph_adapter
     restored = skipped = 0
     try:
-        for row in source_ledger.source_changes(brain_id).find({"import_id": import_id}):
-            if _undo_page(data, graph, brain_id, import_id, sync["source_id"], row):
+        rows = list(source_ledger.source_changes(brain_id).find({"import_id": import_id}))
+        holders = _holders(brain_id, import_id, sync["source_id"], rows)
+        for row in rows:
+            if _undo_page(data, graph, brain_id, import_id, sync["source_id"], row, holders):
                 restored += 1
             else:
                 skipped += 1
@@ -103,7 +105,18 @@ def undo_sync(brain_id: str, import_id: str, data: Any = None, graph: Any = None
     return result
 
 
-def _undo_page(data: Any, graph: Any, brain_id: str, import_id: str, source_id: str, row: dict) -> bool:
+def _holders(brain_id: str, import_id: str, source_id: str, rows: list[dict]) -> SectionHolders:
+    ledger = source_ledger.load_ledger(brain_id, source_id).values()
+    holders = SectionHolders(page for page in ledger if page.import_id != import_id)
+    for row in rows:
+        if row.get("previous"):
+            holders.add(LedgerPage.model_validate(row["previous"]))
+    return holders
+
+
+def _undo_page(
+    data: Any, graph: Any, brain_id: str, import_id: str, source_id: str, row: dict, holders: SectionHolders,
+) -> bool:
     change = PageChange.model_validate(row["change"]) if row["kind"] == "page" else None
     current = source_ledger.load_page(brain_id, source_id, change.page_key if change else row["page_key"])
     if current is None:
@@ -113,8 +126,9 @@ def _undo_page(data: Any, graph: Any, brain_id: str, import_id: str, source_id: 
     if current.import_id != import_id:
         return False
     previous = LedgerPage.model_validate(row["previous"]) if row.get("previous") else None
+    added = [*change.pending, *change.shared] if change else []
     replaced = [
-        chunk for section in (change.pending if change else [])
+        chunk for section in added if not holders.held(section.key, digest=section.hash)
         for chunk in _section_chunks(data, brain_id, section) if _is_current(chunk)
     ]
     kept, reopened = [], list(row.get("adopted") or [])
@@ -128,7 +142,7 @@ def _undo_page(data: Any, graph: Any, brain_id: str, import_id: str, source_id: 
     data.reopen_text_chunks(reopened, brain_id)
     _close(data, graph, brain_id, replaced, UNDONE)
     ids = [
-        str(chunk.id) for section in (change.pending if change else [])
+        str(chunk.id) for section in added
         for chunk in _section_chunks(data, brain_id, section)
     ]
     reopen_citing_facts(
