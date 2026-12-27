@@ -142,6 +142,53 @@ target volume. Use a documented maintenance window and retain the generated
 manifest with the release artifacts. Light backups include the system registry
 plus an individual custom-format dump for every `brain_*` PostgreSQL database.
 
+### Export and import one brain
+
+On the light profile, the API can export a single brain while the stack runs
+and import it into this or another light server. Files use the open
+[Brain Archive Format](https://github.com/Lumen-Labs/brain-archive-format).
+All calls need the system key.
+
+```bash
+curl -X POST -H "BrainPAT: $BRAINPAT_TOKEN" \
+  https://HOST/system/brains/BRAIN/exports
+curl -H "BrainPAT: $BRAINPAT_TOKEN" https://HOST/system/exports/TASK_ID
+curl -H "BrainPAT: $BRAINPAT_TOKEN" -o BRAIN.brain \
+  https://HOST/system/exports/TASK_ID/download
+
+curl -X POST -H "BrainPAT: $BRAINPAT_TOKEN" \
+  -H "Content-Type: application/octet-stream" --upload-file BRAIN.brain \
+  "https://HOST/system/imports?brain_id=NEW_BRAIN"
+curl -H "BrainPAT: $BRAINPAT_TOKEN" https://HOST/system/imports/TASK_ID
+```
+
+- An export is readable by anyone who has the file. It never contains access
+  keys; an imported brain gets a new one.
+- An import creates a new brain and refuses a name that is in use. The brain
+  stays hidden until every record matches the archive.
+- If the server uses another embedding model, the import stops. Add
+  `&reembed=true` to embed every text again, which your provider charges for.
+- Ingestion history and website sync state are not exported. "Purge this
+  import" and undoing a website update do not work for data ingested before
+  the export, and scheduled website updates must be set up again.
+- Exports and imports share the worker with ingestion, so they wait for running
+  ingestion tasks and the other way round.
+- Files are deleted after `BACKUP_RETENTION_HOURS` (24). Uploads are limited by
+  `BACKUP_MAX_UPLOAD_BYTES` and by `client_max_body_size` in nginx (both 10 GB).
+
+### Repair relationships that share an embedding
+
+Up to v2.23.10, relationships with the same text could share one stored
+embedding, so searches scored them with the wrong text. New data is not
+affected. On PostgreSQL, count the affected records first, then repair them.
+The repair calls your embedding provider once per distinct text; the dry run
+shows how many (`texts`). It continues where it stopped if you run it again.
+
+```bash
+docker compose exec brainapi python -m src.scripts.repair_shared_vectors --all --dry-run
+docker compose exec brainapi python -m src.scripts.repair_shared_vectors --all --workers 4
+```
+
 ## Production validation
 
 The CI-only Compose override supplies a deterministic OpenAI-compatible model

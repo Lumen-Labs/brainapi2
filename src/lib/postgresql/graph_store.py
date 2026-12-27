@@ -27,6 +27,7 @@ from ._provisioning import (
     SCHEMA_ENSURE_ATTEMPTS,
     borrow,
     ensure_brain_database,
+    execute_ddl,
     get_brain_pool,
     is_schema_creation_race,
     rollback_quietly,
@@ -327,7 +328,7 @@ class PostgreSQLGraphStore:
                                 self._schema_ready.add(brain_id)
                             if needs_search:
                                 with conn.cursor() as cur:
-                                    cur.execute(self._SEARCH_DDL)
+                                    execute_ddl(cur, self._SEARCH_DDL)
                                 conn.commit()
                                 self._search_ready_brains.add(brain_id)
                         except Exception:

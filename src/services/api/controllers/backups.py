@@ -1,0 +1,210 @@
+from __future__ import annotations
+
+import shutil
+import uuid
+from pathlib import Path
+from typing import AsyncIterator
+
+from src.core.backups import jobs
+from src.core.backups.errors import BackupError
+from src.services.brain_lifecycle import InvalidBrainIdError, validate_brain_id
+from src.services.data.main import data_adapter
+
+SPACE_CHECK_BYTES = 64 * 1024 * 1024
+PUBLIC_FIELDS = (
+    "id",
+    "kind",
+    "brain_id",
+    "status",
+    "stage",
+    "progress",
+    "created_at",
+    "updated_at",
+    "error",
+    "result",
+)
+
+
+def require_backup_support() -> None:
+    from src.core.backups.backup_creator import require_supported_profile
+
+    require_supported_profile()
+
+
+def checked_brain_id(brain_id: str) -> str:
+    try:
+        return validate_brain_id(brain_id)
+    except InvalidBrainIdError as error:
+        raise BackupError(
+            "BRAIN_ID_INVALID",
+            str(error),
+            "Use an alphanumeric brain ID that starts with a letter.",
+            status_code=400,
+        ) from error
+
+
+def dispatch(kind: str, job_id: str) -> None:
+    from src.workers.tasks.backups import export_brain, import_brain
+
+    task = {"export": export_brain, "import": import_brain}[kind]
+    try:
+        task.apply_async(args=[job_id], queue="consolidate_graph")
+    except Exception as error:
+        failure = BackupError(
+            "BACKUP_QUEUE_UNAVAILABLE",
+            "The task could not be handed to a worker.",
+            "Check Redis and the worker, then retry.",
+            status_code=503,
+        )
+        jobs.fail_job(job_id, failure)
+        raise failure from error
+
+
+def worker_cannot_see(job_id: str) -> bool:
+    from src.core.instances import cache_adapter
+
+    return bool(cache_adapter.get(key=f"backup-unreachable:{job_id}", brain_id="system"))
+
+
+def clean_up() -> None:
+    from src.core.backups.importer import remove_abandoned_imports
+
+    remove_abandoned_imports()
+
+
+def public_job(job: dict) -> dict:
+    view = {name: job[name] for name in PUBLIC_FIELDS}
+    if job["kind"] == "import" and job["status"] == "interrupted":
+        clean_up()
+    if job["kind"] == "export" and job["status"] == "completed":
+        view["download_path"] = f"/system/exports/{job['id']}/download"
+    return view
+
+
+def start_export(brain_id: str) -> dict:
+    require_backup_support()
+    brain_id = checked_brain_id(brain_id)
+    if data_adapter.get_brain(name_key=brain_id) is None:
+        raise BackupError(
+            "BRAIN_NOT_FOUND",
+            "The brain was not found.",
+            "List brains and retry with an existing brain ID.",
+            status_code=404,
+        )
+    for job in jobs.list_jobs():
+        if (job["kind"], job["brain_id"]) == ("export", brain_id) and job["status"] in jobs.ACTIVE:
+            return public_job(job)
+    job = jobs.create_job("export", brain_id)
+    dispatch("export", job["id"])
+    return public_job(job)
+
+
+def get_job(job_id: str, kind: str) -> dict:
+    job = jobs.read_job(job_id, kind)
+    if job["status"] == "queued" and worker_cannot_see(job_id):
+        jobs.fail_job(
+            job_id,
+            BackupError(
+                "BACKUP_STORAGE_NOT_SHARED",
+                "The worker cannot see the backup folder.",
+                "Give the API and the worker the same shared BACKUPS_DIR, then retry.",
+            ),
+        )
+        job = jobs.read_job(job_id, kind)
+    return public_job(job)
+
+
+def export_file(job_id: str) -> tuple[Path, str]:
+    from src.core.backups.backup_creator import ARCHIVE_NAME
+
+    job = jobs.read_job(job_id, "export")
+    path = jobs.job_folder(job_id) / ARCHIVE_NAME
+    if job["status"] != "completed" or not path.is_file():
+        raise BackupError(
+            "BACKUP_NOT_READY",
+            "This export has no file to download.",
+            "Wait until its status is completed.",
+        )
+    return path, f"{job['brain_id']}-{job['created_at'][:10]}.brain"
+
+
+def prepare_import(brain_id: str, size: int | None) -> str:
+    from src.core.backups.importer import require_free_name
+
+    require_backup_support()
+    brain_id = checked_brain_id(brain_id)
+    active = [
+        job
+        for job in jobs.list_jobs()
+        if (job["kind"], job["brain_id"]) == ("import", brain_id) and job["status"] in jobs.ACTIVE
+    ]
+    if active:
+        raise BackupError(
+            "IMPORT_ALREADY_RUNNING",
+            "An import into this brain is already running.",
+            "Follow the running task.",
+            details={"task_id": active[0]["id"]},
+        )
+    clean_up()
+    require_free_name(brain_id)
+    require_upload_size(size or 0)
+    jobs.require_free_space(2 * (size or 0))
+    return brain_id
+
+
+def require_upload_size(size: int) -> None:
+    limit = jobs.max_upload_bytes()
+    if size > limit:
+        raise BackupError(
+            "ARCHIVE_TOO_LARGE",
+            "The archive is larger than this server accepts.",
+            "Raise BACKUP_MAX_UPLOAD_BYTES on the server, then retry.",
+            status_code=413,
+            details={"limit_bytes": limit},
+        )
+
+
+async def receive_upload(chunks: AsyncIterator[bytes]) -> Path:
+    folder = jobs.backups_dir() / "uploads"
+    folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path = folder / f"{uuid.uuid4().hex}.part"
+    received = checked = 0
+    try:
+        with path.open("wb") as stream:
+            async for chunk in chunks:
+                received += len(chunk)
+                require_upload_size(received)
+                if received - checked >= SPACE_CHECK_BYTES:
+                    checked = received
+                    jobs.require_free_space(received)
+                stream.write(chunk)
+        if not received:
+            raise BackupError(
+                "ARCHIVE_INVALID",
+                "The request has no archive in its body.",
+                "Send the .brain file as the raw request body.",
+                status_code=422,
+            )
+        return path
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def start_import(brain_id: str, reembed: bool, upload: Path) -> dict:
+    from src.core.backups.importer import UPLOAD_NAME
+
+    try:
+        job = jobs.create_job("import", brain_id, reembed=reembed)
+        work = jobs.job_folder(job["id"]) / "work"
+        work.mkdir()
+        upload.replace(work / UPLOAD_NAME)
+    except BaseException:
+        upload.unlink(missing_ok=True)
+        raise
+    try:
+        dispatch("import", job["id"])
+    except BackupError:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+    return public_job(job)

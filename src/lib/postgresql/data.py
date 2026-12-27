@@ -44,6 +44,8 @@ from ._provisioning import (
     get_system_pool,
     clear_brain_database,
     drop_brain_database,
+    execute_ddl,
+    importing_databases,
     is_schema_creation_race,
     list_brain_database_names,
     rollback_quietly,
@@ -453,9 +455,9 @@ class PostgreSQLDataClient(DataClient):
                                     )
                                     cur.execute(PIPELINE_DDL)
                                 if needs_search:
-                                    cur.execute(_SEARCH_DDL)
+                                    execute_ddl(cur, _SEARCH_DDL)
                                 if needs_alt and alt_regconfig is not None:
-                                    cur.execute(_search_alt_ddl(alt_regconfig))
+                                    execute_ddl(cur, _search_alt_ddl(alt_regconfig))
                             conn.commit()
                         except Exception:
                             rollback_quietly(conn)
@@ -892,8 +894,15 @@ class PostgreSQLDataClient(DataClient):
             brain_db_name(brain.name_key) for brain in registered
         } | {brain_db_name(brain.id) for brain in registered}
 
+        importing = importing_databases()
+        by_key = {
+            key: brain
+            for key, brain in by_key.items()
+            if brain_db_name(key) not in importing
+        }
+
         for db_name in list_brain_database_names():
-            if db_name in known_db_names:
+            if db_name in known_db_names or db_name in importing:
                 continue
             suffix = brain_id_from_db_name(db_name)
             if not suffix or is_internal_brain_db_suffix(suffix):

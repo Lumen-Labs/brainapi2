@@ -69,6 +69,7 @@ ingestion_app = Celery(
         "src.workers.tasks.conflicts",
         "src.workers.tasks.help_center",
         "src.core.saving.ingest_worker",
+        "src.workers.tasks.backups",
     ],
 )
 
@@ -115,6 +116,8 @@ TASK_ROUTES = {
     "src.workers.tasks.ingestion.ingest_file": {"queue": "ingest_extract"},
     "src.workers.tasks.ingestion.publish_staged_ingestion": {"queue": "ingest_publish"},
     "src.core.saving.ingest_worker.ingest_staged_reference": {"queue": "ingest_extract"},
+    "src.workers.tasks.backups.export_brain": {"queue": "consolidate_graph"},
+    "src.workers.tasks.backups.import_brain": {"queue": "consolidate_graph"},
     "src.workers.tasks.conflicts.scan_conflicts": {"queue": CONFLICT_SCAN_QUEUE},
     "src.workers.tasks.conflicts.backfill_conflict_keys": {
         "queue": CONFLICT_SCAN_QUEUE

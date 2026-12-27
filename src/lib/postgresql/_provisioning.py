@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -679,6 +680,44 @@ def ensure_system_database() -> str:
     dbname = _system_dbname()
     ensure_database_exists(dbname)
     return dbname
+
+
+_ADD_COLUMN_RE = re.compile(
+    r"\s*ALTER TABLE (\w+)\s+ADD COLUMN IF NOT EXISTS (\w+)", re.IGNORECASE
+)
+
+
+def execute_ddl(cur: psycopg2.extensions.cursor, ddl: str) -> None:
+    for statement in ddl.split(";"):
+        if not statement.strip():
+            continue
+        added = _ADD_COLUMN_RE.match(statement)
+        if added:
+            cur.execute(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_schema = current_schema() "
+                "AND table_name = %s AND column_name = %s",
+                added.groups(),
+            )
+            if cur.fetchone():
+                continue
+        cur.execute(statement)
+
+
+IMPORT_MARK = "brainapi-import:"
+
+
+def importing_databases() -> dict[str, str]:
+    with borrow(_registry.get(_maintenance_dbname())) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT datname, shobj_description(oid, 'pg_database') FROM pg_database "
+                "WHERE starts_with(shobj_description(oid, 'pg_database'), %s)",
+                (IMPORT_MARK,),
+            )
+            found = dict(cur.fetchall())
+        conn.rollback()
+    return found
 
 
 def list_brain_database_names() -> list[str]:
