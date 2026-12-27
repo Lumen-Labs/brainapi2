@@ -23,7 +23,7 @@ from src.core.saving.help_center_crawl import (
     recheck_unseen_previous_pages,
 )
 from src.core.saving.source_citations import close_orphaned_citing_facts
-from src.core.saving.source_ledger import LedgerPage, PageChange, page_key_for
+from src.core.saving.source_ledger import LedgerPage, PageChange, SectionHolders, page_key_for
 from src.core.saving.source_passages import source_content_hash
 from src.core.saving.validity import format_instant, utc_now
 from src.lib.crawler.errors import (
@@ -35,6 +35,7 @@ from src.lib.crawler.errors import (
 VERSION = "url-sync-v1"
 UNCHANGED_REASON = "No changes since the last check"
 HELD_REASON = "Waiting for approval"
+REPEATED_REASON = "Same text as another page on this website"
 REPLACED = "source section updated"
 REMOVED = "source section removed"
 ADOPTED = "source re-read by website sync"
@@ -144,6 +145,7 @@ def plan_sync(brain_id: str, import_id: str, args: dict, crawler: Any, *, staged
             changes[key] = change
     if unusable == live_keys:
         raise CrawlerFailedError("None of the pages on this site could be read")
+    source_ledger.share_sections(changes, ledger, removed)
     hold = source_guard.evaluate(
         ledger, list(changes.values()), removed, approved=args.get("approved_change"),
     )
@@ -162,7 +164,10 @@ def plan_sync(brain_id: str, import_id: str, args: dict, crawler: Any, *, staged
     _store_changes(brain_id, import_id, changes.values(), removed, ledger)
     shared = {"sync_source_id": source_id, "crawl_root": crawl_root_key(args["url"])}
     reason = HELD_REASON if hold else UNCHANGED_REASON
-    rows = [_with_sections(page, changes.get(page_key_for(page)), shared, reason) for page in readable]
+    rows = []
+    for page in readable:
+        change = changes.get(page_key_for(page))
+        rows.append(_with_sections(page, change, shared, REPEATED_REASON if change and change.shared else reason))
     rows.extend(page for page in pages if page_key_for(page) not in live_keys)
     sync = {
         "version": VERSION, "source_id": source_id, "state": "planned", "attempts": 0,
@@ -184,7 +189,7 @@ def plan_sync(brain_id: str, import_id: str, args: dict, crawler: Any, *, staged
 def _describe(changes: Iterable[PageChange], removed: Iterable[str], ledger: dict[str, LedgerPage]) -> list[dict]:
     pages = [
         {"kind": "added" if change.is_new else "changed", "url": change.next_page.url, "title": change.next_page.title,
-         "sections": [section.title for section in [*change.pending, *change.removed]][:DESCRIBED_SECTIONS]}
+         "sections": [section.title for section in [*change.pending, *change.shared, *change.removed]][:DESCRIBED_SECTIONS]}
         for change in changes if change.is_change
     ]
     pages.extend(
@@ -284,30 +289,41 @@ def _adopt(data: Any, graph: Any, brain_id: str, import_id: str, page: LedgerPag
     return closed
 
 
-def _settle_change(data: Any, graph: Any, brain_id: str, import_id: str, change: PageChange, hashes: dict) -> tuple[int, int, int]:
+def _settle_change(
+    data: Any, graph: Any, brain_id: str, import_id: str, change: PageChange, hashes: dict, holders: SectionHolders,
+) -> tuple[int, int, int]:
     source_id = change.next_page.source_id
     current = source_ledger.load_page(brain_id, source_id, change.page_key)
     version = current.version if current else 0
     replay = current is not None and current.import_id == import_id
     if version != change.base_version and not replay:
         log.warning("Skipping stale site change brain=%s import=%s", brain_id, import_id)
-        return 0, len(change.pending), 0
+        return 0, len(change.pending) + len(change.shared), 0
     landed = {
         section.key for section in change.pending
         if section.key in hashes and _landed(data, graph, brain_id, section.key, hashes[section.key])
     }
-    complete = len(landed) == len(change.pending)
+    repeated = {
+        section.key for section in change.shared
+        if section.key not in hashes or _landed(data, graph, brain_id, section.key, hashes[section.key])
+    }
+    complete = len(landed) == len(change.pending) and all(section.key in repeated for section in change.shared)
     adopted = 0
     if complete:
         for section in change.removed:
-            _close(data, graph, brain_id, _chunks(data, brain_id, {"source_key": section.key}), REMOVED)
+            if not holders.held(section.key, besides=change.page_key):
+                _close(data, graph, brain_id, _chunks(data, brain_id, {"source_key": section.key}), REMOVED)
         if change.is_new:
             adopted = _adopt(data, graph, brain_id, import_id, change.next_page)
-    source_ledger.save_page(brain_id, source_ledger.settle_page(change, current, landed), current)
+    settled = source_ledger.settle_page(change, current, landed | repeated)
+    source_ledger.save_page(brain_id, settled, current)
+    holders.replace(settled)
     return len(landed), len(change.pending) - len(landed), adopted
 
 
-def _settle_removed(data: Any, graph: Any, brain_id: str, import_id: str, source_id: str, page_key: str) -> bool:
+def _settle_removed(
+    data: Any, graph: Any, brain_id: str, import_id: str, source_id: str, page_key: str, holders: SectionHolders,
+) -> bool:
     page = source_ledger.load_page(brain_id, source_id, page_key)
     if page is None or not page.live:
         return False
@@ -318,11 +334,15 @@ def _settle_removed(data: Any, graph: Any, brain_id: str, import_id: str, source
             chunk for chunk in _chunks(data, brain_id, {"source_key": section.key})
             if str(chunk.id) not in known
         )
-    _close(data, graph, brain_id, chunks, REMOVED)
+    _close(data, graph, brain_id, [
+        chunk for chunk in chunks
+        if not holders.held(str((chunk.metadata or {}).get("source_key") or ""), besides=page_key)
+    ], REMOVED)
     retired = page.model_copy(update={
         "live": False, "page_hash": None, "sections": [], "areas": {},
         "version": page.version + 1, "import_id": import_id,
     })
+    holders.replace(retired)
     return source_ledger.save_page(brain_id, retired, page)
 
 
@@ -370,14 +390,19 @@ def finalize_sync(brain_id: str, import_id: str, data: Any = None, graph: Any = 
     }
     written = missed = adopted = removed = 0
     try:
-        for row in source_ledger.source_changes(brain_id).find({"import_id": import_id}):
-            if row["kind"] == "removed":
-                removed += _settle_removed(data, graph, brain_id, import_id, sync["source_id"], row["page_key"])
-                continue
-            done, lost, taken = _settle_change(
-                data, graph, brain_id, import_id, PageChange.model_validate(row["change"]), hashes,
-            )
+        rows = list(source_ledger.source_changes(brain_id).find({"import_id": import_id}))
+        changes = [PageChange.model_validate(row["change"]) for row in rows if row["kind"] != "removed"]
+        holders = SectionHolders(source_ledger.load_ledger(brain_id, sync["source_id"]).values())
+        for change in changes:
+            holders.add(change.next_page)
+        for change in changes:
+            done, lost, taken = _settle_change(data, graph, brain_id, import_id, change, hashes, holders)
             written, missed, adopted = written + done, missed + lost, adopted + taken
+        for row in rows:
+            if row["kind"] == "removed":
+                removed += _settle_removed(
+                    data, graph, brain_id, import_id, sync["source_id"], row["page_key"], holders,
+                )
     except Exception:
         attempts = int(sync.get("attempts") or 0) + 1
         state = "failed" if attempts >= MAX_FINALIZE_ATTEMPTS else "planned"
@@ -390,7 +415,7 @@ def finalize_sync(brain_id: str, import_id: str, data: Any = None, graph: Any = 
         outcome = "held"
     elif missed:
         outcome = "partial" if written else "failed"
-    elif written or removed or sync["counts"]["changed"]:
+    elif written or removed or sync["counts"]["changed"] or sync["counts"].get("added"):
         outcome = "updated"
     else:
         outcome = "unchanged"

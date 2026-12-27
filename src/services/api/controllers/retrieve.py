@@ -19,6 +19,7 @@ import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from datetime import datetime
+from functools import lru_cache, partial
 from typing import Any, Optional
 
 from fastapi import HTTPException
@@ -134,6 +135,24 @@ _BRIDGE_SEED_HUB_CAP = 12
 _BRIDGE_RESERVE_HUB_CAP = 6
 _BRIDGE_RESERVE_MIN = 3
 _BRIDGE_RESERVE_FRAC_DENOM = 4
+
+
+@lru_cache(maxsize=1)
+def _graph_executor(pid: int) -> ThreadPoolExecutor:
+    # Each API process gets its own executor, including after a fork.
+    # Hydrating dense graph paths is CPU-heavy Python work. Keep it out of
+    # the default pool shared by evidence search and other short requests.
+    return ThreadPoolExecutor(max_workers=2, thread_name_prefix="context-graph")
+
+
+async def _graph_work(fn, /, *args, **kwargs):
+    # Propagate request-scoped access, verification and profiling just as
+    # asyncio.to_thread does. Cancelling the await cancels any queued job.
+    loop = asyncio.get_running_loop()
+    ctx = contextvars.copy_context()
+    return await loop.run_in_executor(
+        _graph_executor(os.getpid()), ctx.run, partial(fn, *args, **kwargs)
+    )
 
 
 def _io_executor() -> ThreadPoolExecutor:
@@ -2998,7 +3017,7 @@ async def _build_context(
             await _get_historical_context()
 
         fact_futures = [
-            asyncio.to_thread(_collect_facts_for_variant, variant)
+            _graph_work(_collect_facts_for_variant, variant)
             for variant in variants
         ]
         other_futures = [
@@ -3012,7 +3031,7 @@ async def _build_context(
     for seeds, local in variant_outputs:
         seed_hits.extend(seeds)
         variant_lists.append(local)
-    candidates = _merge_variant_candidate_lists(variant_lists)
+    candidates = await _graph_work(_merge_variant_candidate_lists, variant_lists)
 
     bridge_paths: list[dict[str, Any]] = []
     def _bridge_expand():
@@ -3035,7 +3054,7 @@ async def _build_context(
     candidates, bridge_paths = await asyncio.to_thread(_bridge_expand)
 
     with profile_stage("facts.dedup_rank") as detail:
-        ranked = _dedupe_candidates(candidates)
+        ranked = await _graph_work(_dedupe_candidates, candidates)
         detail["candidates"] = len(candidates)
         detail["deduped"] = len(ranked)
 
@@ -3058,7 +3077,8 @@ async def _build_context(
 
             adjacency = await asyncio.to_thread(_adjacency)
             with profile_stage("ppr.iterations", iterations=_PPR_ITERS):
-                ppr_scores = personalized_pagerank(
+                ppr_scores = await _graph_work(
+                    personalized_pagerank,
                     adjacency,
                     personalization,
                     damping=_PPR_DAMPING,
@@ -3074,8 +3094,8 @@ async def _build_context(
                             if getattr(node, "uuid", None)
                         ]
                         candidate["ppr_mass"] = max(masses) if masses else 0.0
-                    ranked = sorted(
-                        ranked, key=lambda c: _ppr_rank_key(c, ppr_scores)
+                    ranked = await _graph_work(
+                        sorted, ranked, key=lambda c: _ppr_rank_key(c, ppr_scores)
                     )
 
     max_facts = max(0, request.max_facts)
@@ -3087,7 +3107,8 @@ async def _build_context(
     )
 
     unknown_passage_hits: list = []
-    passage_hits = screen_passage_hits(
+    passage_hits = await asyncio.to_thread(
+        screen_passage_hits,
         data_adapter,
         request.brain_id,
         passage_hits,
@@ -3105,7 +3126,8 @@ async def _build_context(
             unknown_passages.append(
                 unknown_fact(target="chunk", item_id=str(chunk_id), payload=payload)
             )
-    ranked = current_fact_candidates(
+    ranked = await asyncio.to_thread(
+        current_fact_candidates,
         data_adapter,
         request.brain_id,
         ranked,
@@ -3170,7 +3192,9 @@ async def _build_context(
         try:
             from src.core.saving.topic_hyperedges import select_topics_and_sessions
 
-            memberships = graph_adapter.list_topic_memberships(request.brain_id)
+            memberships = await asyncio.to_thread(
+                graph_adapter.list_topic_memberships, request.brain_id
+            )
             seed_sessions: list[str] = []
             seen_seed: set[str] = set()
             for candidate in ranked:
@@ -3199,7 +3223,8 @@ async def _build_context(
     with profile_stage("fact_filter") as detail:
         if request.apply_fact_filter and fact_filter_adapter is not None and ranked:
             detail["filter_applied"] = True
-            keep = filter_relevant_facts(
+            keep = await asyncio.to_thread(
+                filter_relevant_facts,
                 request.text,
                 [c["text"] for c in ranked],
                 llm_adapter=fact_filter_adapter,
@@ -3213,8 +3238,8 @@ async def _build_context(
             filtered = ranked
 
     with profile_stage("facts.diversify", max_facts=max_facts) as detail:
-        filtered = _rank_facts_with_completeness(filtered)
-        curated = _diversify_facts(filtered, max_facts=max_facts)
+        filtered = await _graph_work(_rank_facts_with_completeness, filtered)
+        curated = await _graph_work(_diversify_facts, filtered, max_facts=max_facts)
         detail["candidates"] = len(filtered)
         detail["curated"] = len(curated)
 
@@ -3260,7 +3285,7 @@ async def _build_context(
                                 limit=max_passages,
                                 embeddings=shared_vectors.get(query),
                             ),
-                            asyncio.to_thread(_collect_facts_for_variant, query),
+                            _graph_work(_collect_facts_for_variant, query),
                         )
                         for query in retry_queries
                     ]
@@ -3270,7 +3295,8 @@ async def _build_context(
                     seed_hits.extend(seeds)
                     extra_variant_lists.append(local)
             extra_unknown: list = []
-            extra_passages = screen_passage_hits(
+            extra_passages = await asyncio.to_thread(
+                screen_passage_hits,
                 data_adapter,
                 request.brain_id,
                 extra_passages,
@@ -3300,15 +3326,17 @@ async def _build_context(
                 if chunk_id not in provenance_ids:
                     provenance_ids.append(chunk_id)
             source_passages = source_passages[:max_passages]
-            candidates.extend(_merge_variant_candidate_lists(extra_variant_lists))
-            ranked = _dedupe_candidates(candidates)
+            candidates.extend(await _graph_work(_merge_variant_candidate_lists, extra_variant_lists))
+            ranked = await _graph_work(_dedupe_candidates, candidates)
             for candidate in ranked:
                 if not candidate.get("session_ids"):
                     candidate["session_ids"] = _session_ids_for_chunks(
                         list(candidate.get("chunk_ids") or []), chunk_sessions
                     )
-            curated = _diversify_facts(
-                _rank_facts_with_completeness(ranked), max_facts=max_facts
+            curated = await _graph_work(
+                _diversify_facts,
+                await _graph_work(_rank_facts_with_completeness, ranked),
+                max_facts=max_facts,
             )
             temporal_conflicts = _temporal_conflict_meta(curated)
             for candidate in curated:
@@ -3337,7 +3365,8 @@ async def _build_context(
                                 chunk_sessions[chunk_id] = sessions
                 except Exception:
                     pass
-            curated = current_fact_candidates(
+            curated = await asyncio.to_thread(
+                current_fact_candidates,
                 data_adapter,
                 request.brain_id,
                 curated,

@@ -27,7 +27,7 @@ def change_hash(changes: Iterable[PageChange], removed: Iterable[str]) -> str:
     body = {
         "removed": sorted(removed),
         "changed": sorted(
-            [change.page_key, sorted(item.hash for item in change.pending),
+            [change.page_key, sorted(item.hash for item in [*change.pending, *change.shared]),
              sorted(item.key for item in change.removed)]
             for change in changes
         ),
