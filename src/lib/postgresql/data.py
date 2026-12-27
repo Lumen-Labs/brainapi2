@@ -1959,6 +1959,46 @@ class PostgreSQLDataClient(DataClient):
 
 
 
+    def _page_documents(self, brain_id: str, table: str, model, limit: int, offset: int):
+        if table not in {
+            "data_text_chunks",
+            "data_observations",
+            "data_structured_data",
+            "data_kg_changes",
+        }:
+            raise ValueError(f"Unknown page table {table}")
+        if limit <= 0:
+            return []
+        with self._brain_connection(brain_id) as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    f"""
+                    SELECT document FROM {table}
+                    ORDER BY id
+                    LIMIT %s OFFSET %s
+                    """,
+                    (limit, offset),
+                )
+                rows = cur.fetchall()
+        return [model.model_validate(row["document"]) for row in rows]
+
+    def page_text_chunks(self, brain_id: str, *, limit: int, offset: int) -> list[TextChunk]:
+        return self._page_documents(brain_id, "data_text_chunks", TextChunk, limit, offset)
+
+    def page_observations(self, brain_id: str, *, limit: int, offset: int) -> list[Observation]:
+        return self._page_documents(brain_id, "data_observations", Observation, limit, offset)
+
+    def page_structured_data(
+        self, brain_id: str, *, limit: int, offset: int
+    ) -> list[StructuredData]:
+        return self._page_documents(
+            brain_id, "data_structured_data", StructuredData, limit, offset
+        )
+
+    def page_changelogs(self, brain_id: str, *, limit: int, offset: int) -> list[KGChanges]:
+        return self._page_documents(brain_id, "data_kg_changes", KGChanges, limit, offset)
+
+
 _postgresql_data_client: Optional[PostgreSQLDataClient] = None
 
 

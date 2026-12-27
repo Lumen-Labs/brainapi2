@@ -71,6 +71,34 @@ async def delete_brain(brain_id: str, service: BrainLifecycleService):
     return result.as_dict()
 
 
+def get_brain_merge_service():
+    from src.core.instances import (
+        cache_adapter,
+        embeddings_adapter,
+        graph_adapter,
+        vector_store_adapter,
+    )
+    from src.services.brain_merge.service import BrainMergeService
+
+    return BrainMergeService(
+        data=data_adapter,
+        graph=graph_adapter,
+        vectors=vector_store_adapter,
+        cache=cache_adapter,
+        lifecycle=get_brain_lifecycle_service(),
+        embed_texts=embeddings_adapter.embed_texts,
+    )
+
+
+async def merge_brains(body, service):
+    return await asyncio.to_thread(
+        service.merge,
+        body.brain_a,
+        body.brain_b,
+        body.output_brain_id,
+    )
+
+
 async def start_conflict_key_backfill(brain_id: str):
     from celery.exceptions import OperationalError
     from fastapi import HTTPException
