@@ -649,3 +649,38 @@ def test_import_interrupted_on_an_older_engine_resumes_and_can_still_be_undone(r
     run["staged"]["status"] = "publish_partial"
     ingest_publication.rollback_published_run("brain", "staged", Mock(), Mock(), graph)
     assert graph.nodes == {}
+
+
+def _pointer(vector_id):
+    from src.lib.postgresql.vectors import string_to_int64
+
+    return string_to_int64(vector_id)
+
+
+def test_saved_facts_keep_pointing_at_their_vectors(monkeypatch):
+    from src.adapters import embeddings
+    from src.constants.embeddings import Vector
+    from src.core.saving import ingest_publication, ingest_write_buffer
+
+    captured = []
+    monkeypatch.setattr(
+        ingest_write_buffer, "capture_vector_write",
+        lambda brain, vectors, store: captured.append({
+            "adapter": "vector", "method": "add_vectors",
+            "args": {"vectors": [vector.model_dump(mode="json") for vector in vectors], "store": store},
+        }) or True,
+    )
+    pointer, = embeddings.VectorStoreAdapter().add_vectors(
+        [Vector(id="", embeddings=[0.1], metadata={"uuid": "fact-1"})], "relationships", "brain",
+    )
+    saved = ingest_publication.assign_publication_ids("publish:root:0", captured)
+    assert [_pointer(vector["id"]) for vector in saved[0]["args"]["vectors"]] == [pointer]
+
+
+def test_a_vector_without_an_id_gets_the_same_one_on_every_try():
+    from src.core.saving.ingest_publication import assign_publication_ids
+
+    operation = {"adapter": "vector", "method": "add_vectors", "args": {"vectors": [{"metadata": {}}], "store": "data"}}
+    first, second = (assign_publication_ids("publish:root:0", [operation]) for _ in range(2))
+    assert first == second
+    assert first[0]["args"]["vectors"][0]["id"]

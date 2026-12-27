@@ -372,4 +372,4 @@ def test_replaying_a_published_unit_keeps_counts(brain_id):
     assert nodes == 2
     assert edges == 1
     assert stored_vectors == 1
-    assert operations[2]["args"]["vectors"][0]["id"] != "random-before-publish"
+    assert operations[2]["args"]["vectors"][0]["id"] == "random-before-publish"

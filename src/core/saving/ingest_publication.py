@@ -150,7 +150,8 @@ def assign_publication_ids(operation_id, operations):
             vectors = []
             for vector in args.get("vectors") or []:
                 vector = dict(vector)
-                vector["id"] = publication_item_id("vector", operation_id, item_index)
+                if not vector.get("id"):
+                    vector["id"] = publication_item_id("vector", operation_id, item_index)
                 item_index += 1
                 vectors.append(vector)
             args["vectors"] = vectors
