@@ -589,7 +589,7 @@ class PostgreSQLGraphStore:
         for attempt in range(SCHEMA_ENSURE_ATTEMPTS):
             try:
                 self._ensure_brain_schema(brain_id)
-                with borrow(get_brain_pool(brain_id)) as conn:
+                with self._connection(brain_id) as conn:
                     try:
                         with conn.cursor() as cur:
                             cur.execute(_GRAPH_STATE_SQL.format(table="kg_nodes"))
@@ -597,12 +597,17 @@ class PostgreSQLGraphStore:
                             cur.execute(_GRAPH_STATE_SQL.format(table="kg_relationships"))
                             rels = [int(value) for value in cur.fetchone()]
                     except Exception:
-                        rollback_quietly(conn)
+                        if not self._in_batch(brain_id):
+                            rollback_quietly(conn)
                         raise
                 return (*nodes, *rels)
             except Exception as exc:
                 last_exc = exc
-                if not is_schema_creation_race(exc) or attempt == SCHEMA_ENSURE_ATTEMPTS - 1:
+                if (
+                    self._in_batch(brain_id)
+                    or not is_schema_creation_race(exc)
+                    or attempt == SCHEMA_ENSURE_ATTEMPTS - 1
+                ):
                     raise
                 self._schema_ready.discard(brain_id)
                 time.sleep(0.05 * (attempt + 1))
@@ -627,6 +632,8 @@ class PostgreSQLGraphStore:
                     try:
                         matches = self._db_graph_state(brain_id) == cached.state()
                     except Exception:
+                        if self._in_batch(brain_id):
+                            raise
                         matches = False
                     if matches:
                         cached.counts_checked_at = time.monotonic()
@@ -653,6 +660,8 @@ class PostgreSQLGraphStore:
             if self._db_graph_state(brain_id) == cached.state():
                 return cached
         except Exception:
+            if self._in_batch(brain_id):
+                raise
             return cached
         return self._reload_brain_locked(brain_id)
 
