@@ -24,6 +24,8 @@ from src.core.saving import ingest_staging as staging
 from src.core.saving.batch_resolve_lock import BatchLeaseLost
 from src.core.saving.ingest_write_buffer import capture_operation
 
+pytestmark = pytest.mark.usefixtures("memory_graph_touches")
+
 
 def _mention(mid, surface, kind):
     return {"mention_id": mid, "surface": surface, "type": kind, "description": surface}

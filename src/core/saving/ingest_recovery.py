@@ -12,6 +12,7 @@ log = logging.getLogger(__name__)
 def cleanup_abandoned_staging(brain_id, root_id):
     """Remove leftover private staging data after a terminal settlement failure."""
     discard_outputs(brain_id, root_id)
+    ingest_staging.discard_graph_touches(brain_id, root_id)
     ingest_staging.mark_cleanup_complete(brain_id, root_id)
 
 
