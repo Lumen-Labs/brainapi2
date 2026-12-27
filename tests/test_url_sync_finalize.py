@@ -46,6 +46,7 @@ def manifest(monkeypatch):
         "source_changes",
         lambda _: SimpleNamespace(find=lambda _: [{"kind": "removed", "page_key": "p1"}]),
     )
+    monkeypatch.setattr(source_ledger, "load_ledger", lambda *_: {})
     return manifest
 
 
