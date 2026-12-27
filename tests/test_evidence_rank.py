@@ -590,3 +590,33 @@ def test_personal_question_prefers_named_service_and_self_check():
         ("guide", "People see their listings on Atlas. Check for yourself."),
     ]
     assert rank_evidence("Can people see me on Atlas?", rows, 1)[0][0] == "guide"
+
+
+def test_nested_paragraph_keeps_the_first_sibling_and_matched_clause():
+    intro = "(c)(1) Standard: Alternate delivery requirements. (i) A warehouse must accept eligible requests."
+    rule = intro + " Additional conditions apply." * 7
+    rule += "\n\n(ii) A carrier may ask for documentation." + " See instructions." * 41
+    rule += " Please include an alternate shipping address or pickup point."
+    text = "Preamble. " * 330 + "\n\n" + rule + " Other instructions." * 180
+    hit = rank_evidence(
+        "Which alternate shipping address can I supply?", [("rule", text)], 1
+    )
+    excerpt = hit[0][2]
+    assert intro in excerpt and "alternate shipping address" in excerpt
+    assert excerpt in text and len(excerpt.encode("utf-16-le")) <= 6000
+
+
+def test_metric_contrast_survives_shortlisting_only_with_supported_context():
+    query = "Do weekly views measure performance?"
+    rows = [
+        (str(i), f"Week {i}. Track weekly views for performance.") for i in range(24)
+    ]
+    contrast = (
+        "explanation",
+        "Weekly report. Views do not guarantee paying customers.",
+    )
+    unrelated = ("aside", "Weekly views. Do not delete the sales ledger.")
+    results = rank_evidence(query, rows + [unrelated, contrast], 3)
+    assert "explanation" in {r[0] for r in results}
+    assert "aside" not in {r[0] for r in results}
+    assert rank_evidence(query, [("weak", "Views do not guarantee sales.")], 3) == []

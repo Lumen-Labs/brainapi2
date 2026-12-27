@@ -1,5 +1,8 @@
 """Attach published-revision cache headers to brain-scoped reads."""
 
+import asyncio
+import logging
+
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
@@ -10,6 +13,9 @@ from src.core.read_replica.revision import (
     get_published_revision,
     revision_headers,
 )
+
+logger = logging.getLogger(__name__)
+_REVISION_TIMEOUT_SECONDS = 0.25
 
 
 class RevisionHeaderMiddleware(BaseHTTPMiddleware):
@@ -23,8 +29,14 @@ class RevisionHeaderMiddleware(BaseHTTPMiddleware):
         if response.status_code >= 400:
             return response
         try:
-            revision = get_published_revision(str(brain_id))
+            # A slow pool checkout for optional cache metadata must not
+            # block the event loop or hold up a completed search.
+            revision = await asyncio.wait_for(
+                asyncio.to_thread(get_published_revision, str(brain_id)),
+                timeout=_REVISION_TIMEOUT_SECONDS,
+            )
         except Exception:
+            logger.debug("Skipping unavailable revision headers", exc_info=True)
             return response
         headers = revision_headers(str(brain_id), revision)
         for key, value in headers.items():
