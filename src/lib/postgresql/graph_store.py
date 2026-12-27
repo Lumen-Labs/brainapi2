@@ -131,13 +131,12 @@ class _BrainGraph:
         if "description" in incoming and merged.get("description"):
             existing_desc = str(merged.get("description") or "").strip()
             incoming_desc = str(incoming.get("description") or "").strip()
-            if existing_desc and incoming_desc and incoming_desc.lower() not in existing_desc.lower():
-                if existing_desc.lower() not in incoming_desc.lower():
-                    incoming["description"] = f"{existing_desc} | {incoming_desc}"
-                else:
-                    incoming["description"] = incoming_desc
-            elif existing_desc and not incoming_desc:
+            if incoming_desc.lower() in existing_desc.lower():
                 incoming["description"] = existing_desc
+            elif existing_desc.lower() in incoming_desc.lower():
+                incoming["description"] = incoming_desc
+            else:
+                incoming["description"] = f"{existing_desc} | {incoming_desc}"
         for list_key in ("source_chunk_ids", "aliases", "ingest_task_ids"):
             if list_key in incoming or list_key in merged:
                 seen = []
