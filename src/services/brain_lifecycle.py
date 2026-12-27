@@ -173,20 +173,21 @@ class BrainLifecycleService:
     def delete(self, brain_id: str) -> BrainLifecycleResult:
         brain_id = validate_brain_id(brain_id)
         with self._lock(brain_id):
-            existed = self._data.get_brain(brain_id) is not None
-            cleared = self._clear_backends(brain_id)
-            try:
-                self._cache.clear_brain_registry_cache(brain_id)
-            except Exception:
-                logger.exception(
-                    "Failed to clear registry cache for brain %s", brain_id
-                )
-                raise BrainCleanupError(brain_id, ["registry_cache"]) from None
-            try:
-                self._data.delete_brain_registry(brain_id)
-            except Exception:
-                logger.exception("Failed to delete registry for brain %s", brain_id)
-                raise BrainCleanupError(brain_id, ["registry"]) from None
+            return self.delete_unlocked(brain_id)
+
+    def delete_unlocked(self, brain_id: str) -> BrainLifecycleResult:
+        existed = self._data.get_brain(brain_id) is not None
+        cleared = self._clear_backends(brain_id)
+        try:
+            self._cache.clear_brain_registry_cache(brain_id)
+        except Exception:
+            logger.exception("Failed to clear registry cache for brain %s", brain_id)
+            raise BrainCleanupError(brain_id, ["registry_cache"]) from None
+        try:
+            self._data.delete_brain_registry(brain_id)
+        except Exception:
+            logger.exception("Failed to delete registry for brain %s", brain_id)
+            raise BrainCleanupError(brain_id, ["registry"]) from None
 
         return BrainLifecycleResult(
             brain_id=brain_id,

@@ -227,6 +227,7 @@ class OkapiBm25Tests(unittest.TestCase):
         client._search_alt_brains = set()
         client._lock = MagicMock()
         cur = MagicMock()
+        cur.fetchone.return_value = None
         conn = MagicMock()
         conn.cursor.return_value.__enter__.return_value = cur
         conn.cursor.return_value.__exit__.return_value = False
