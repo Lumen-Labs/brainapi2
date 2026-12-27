@@ -1395,6 +1395,8 @@ class PostgreSQLGraphStore:
             rows[(a, b, shared_entity)] = (
                 a,
                 b,
+                a,
+                b,
                 shared_entity,
                 shared_name or "",
                 float(weight),
@@ -1411,6 +1413,7 @@ class PostgreSQLGraphStore:
                 weight = EXCLUDED.weight
             """,
             list(rows.values()),
+            template="(LEAST(%s, %s), GREATEST(%s, %s), %s, %s, %s)",
             page_size=1000,
         )
 

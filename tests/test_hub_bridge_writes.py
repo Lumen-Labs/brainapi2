@@ -101,6 +101,16 @@ def test_many_bridges_are_written_in_batches(store, method):
     assert inserts() == 3
 
 
+@pytest.mark.parametrize("method", ["upsert_hub_bridges", "replace_hub_bridges"])
+@pytest.mark.parametrize("other", ["Find", "Web Rendering Service", "uuid-new", "ZZZ", "_x"])
+def test_event_ids_the_database_sorts_differently_are_saved(store, method, other):
+    event = "a03ea159-2213-4eac-b85c-06688dd0d907"
+    getattr(store, method)(BRAIN, [(event, other, "hub", "Hub", 0.5)])
+    getattr(store, method)(BRAIN, [(other, event, "hub", "Hub", 0.9)])
+    found = store.get_hub_bridges_for_events(BRAIN, [other])
+    assert [({a, b}, weight) for a, b, _, _, weight in found] == [({event, other}, 0.9)]
+
+
 def test_upsert_updates_existing_rows_and_keeps_the_rest(store):
     store.upsert_hub_bridges(
         BRAIN, [("e1", "e2", "hub", "Hub", 0.5), ("e1", "e3", "hub", "Hub", 0.5)]
