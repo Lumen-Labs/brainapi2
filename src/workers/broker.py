@@ -12,9 +12,14 @@ REDIS_URL = redis_connection_url(
     REDIS_PORT,
     os.getenv("REDIS_PASSWORD"),
 )
+REDIS_BROKER_URL = redis_connection_url(
+    os.getenv("REDIS_BROKER_HOST", REDIS_HOST),
+    os.getenv("REDIS_BROKER_PORT", REDIS_PORT),
+    os.getenv("REDIS_BROKER_PASSWORD", os.getenv("REDIS_PASSWORD")),
+)
 USES_RABBITMQ = os.getenv("CELERY_BACKEND") == "rabbitmq"
-BROKER_URL = "amqp://kalo:kalo@localhost:5672/" if USES_RABBITMQ else REDIS_URL
-RESULT_BACKEND = "rpc://" if USES_RABBITMQ else REDIS_URL
+BROKER_URL = "amqp://kalo:kalo@localhost:5672/" if USES_RABBITMQ else REDIS_BROKER_URL
+RESULT_BACKEND = "rpc://" if USES_RABBITMQ else REDIS_BROKER_URL
 BROKER_TRANSPORT_OPTIONS = {
     "visibility_timeout": 86400,
     "fanout_prefix": True,

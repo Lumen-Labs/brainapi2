@@ -220,6 +220,25 @@ class Brain:
 
         monkeypatch.setattr(ingestion.ingest_url, "apply_async", run(ingestion.ingest_url))
         monkeypatch.setattr(ingestion.ingest_data, "apply_async", run(ingestion.ingest_data))
+
+        def enqueue_reference(name, kwargs=None, task_id=None, headers=None, **_ignored):
+            from src.core.saving.ingest_worker import _load_staged_message
+
+            message = _load_staged_message(
+                kwargs["brain_id"], kwargs["root_id"], kwargs["unit_id"]
+            )
+            payload = {**message["payload"], "brain_id": kwargs["brain_id"]}
+            task = (
+                ingestion.ingest_url
+                if message.get("kind") == "url_discovery"
+                else ingestion.ingest_data
+            )
+            run(task)([payload], task_id, headers)
+
+        monkeypatch.setattr(
+            "src.workers.app.ingestion_app.send_task",
+            enqueue_reference,
+        )
         import_id = "staged-" + uuid4().hex[:10]
         payload = {"url": ROOT, "max_pages": 50, "source_id": source, "sync": True, "progressive": True, "skip_enrichment": True}
         unit = ingest_staging.create_run(

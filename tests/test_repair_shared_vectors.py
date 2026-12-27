@@ -8,6 +8,7 @@ import numpy as np
 from backup_test_helpers import clients, execute, new_brain_name, requires_postgres
 from src.constants.agents import ArchitectAgentEntity, ArchitectAgentRelationship
 from src.constants.embeddings import EMBEDDING_STORES_SIZES, Vector
+from src.core.saving.identity import stable_vector_id
 from src.scripts import repair_shared_vectors as repair
 
 pytestmark = requires_postgres
@@ -17,6 +18,10 @@ RELATIONSHIPS = {
     "r3": ("Ada left the town", "LEFT"),
     "r4": ("", "LIKES"),
 }
+
+
+def vector_id(uuid):
+    return stable_vector_id("relationships", uuid)
 
 
 def embedding(text, store="relationships"):
@@ -78,7 +83,7 @@ def test_each_relationship_gets_its_own_embedding_back():
     assert after.keys() == before.keys()
     for uuid, (vector_uuid, owner, values) in after.items():
         description, kind = RELATIONSHIPS[uuid]
-        assert (vector_uuid, owner) == (f"rel:{uuid}", uuid)
+        assert (vector_uuid, owner) == (vector_id(uuid), uuid)
         assert np.allclose(np.fromstring(str(values).strip("[]"), sep=","), embedding(description or kind), atol=1e-5)
     assert execute(brain, "SELECT count(*) FROM vectors_relationships") == [(len(before),)]
 
@@ -104,7 +109,7 @@ def test_an_interrupted_run_continues_without_embedding_again():
     second = Provider()
     assert repair.repair_store(brain, "relationships", embed_texts=second).repaired == count
     assert second.texts == []
-    assert {row[0] for row in stored(brain).values()} == {f"rel:{uuid}" for uuid in stored(brain)}
+    assert {row[0] for row in stored(brain).values()} == {vector_id(uuid) for uuid in stored(brain)}
 
 
 def test_a_dry_run_only_counts(capsys):
@@ -166,6 +171,6 @@ def test_new_relationships_with_the_same_text_keep_separate_embeddings():
             for uuid in ("r1", "r2", "r3")
         ]
     assert len(set(ids)) == 3
-    assert execute(brain, "SELECT uuid FROM vectors_relationships ORDER BY 1") == [
-        ("rel:r1",), ("rel:r2",), ("rel:r3",)
-    ]
+    assert {row[0] for row in execute(brain, "SELECT uuid FROM vectors_relationships")} == {
+        vector_id(uuid) for uuid in ("r1", "r2", "r3")
+    }

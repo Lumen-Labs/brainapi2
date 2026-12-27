@@ -51,8 +51,8 @@ from src.lib.neo4j.client import (
 )
 
 _CONFLICT_KEY_REL_INDEXES = 2
-_REL_INDEXES_PER_TYPE = len(_VALIDITY_REL_INDEX_KEYS) + _CONFLICT_KEY_REL_INDEXES
-_TYPE_LISTS_PER_REFRESH = 2
+_REL_INDEXES_PER_TYPE = len(_VALIDITY_REL_INDEX_KEYS) + _CONFLICT_KEY_REL_INDEXES + 1
+_TYPE_LISTS_PER_REFRESH = 3
 
 INJECTION_VALUES = [
     "O'Brien",
@@ -1377,7 +1377,7 @@ class Neo4jValidityIndexCacheTests(unittest.TestCase):
         client.ensure_database("braina")
         self.assertEqual(
             _count_calls(client.driver.calls, "relationshipTypes"),
-            2 * _TYPE_LISTS_PER_REFRESH,
+            _TYPE_LISTS_PER_REFRESH + 2,
         )
         self.assertEqual(
             _count_calls(client.driver.calls, "CREATE RANGE INDEX"),

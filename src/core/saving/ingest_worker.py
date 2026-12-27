@@ -64,11 +64,44 @@ def execute_staged_unit(brain_id, root_id, unit_id, process, *, discovery=False,
 
 def dispatch_staged_source(brain_id, root_id, unit_id, _message=None):
     """Send a registered source unit. Recovery can repeat the same dispatch."""
-    from src.workers.tasks.ingestion import ingest_data, ingest_file, ingest_structured_data, ingest_url
+    from src.workers.app import ingestion_app
 
     message = ingest_staging.reserve_dispatch(brain_id, root_id, unit_id)
     if message is None:
         return
+    headers = {**message.get("headers", {}), "staged_ingestion_root": root_id}
+    ingestion_app.send_task(
+        "src.core.saving.ingest_worker.ingest_staged_reference",
+        kwargs={
+            "brain_id": brain_id,
+            "root_id": root_id,
+            "unit_id": unit_id,
+        },
+        task_id=unit_id,
+        headers=headers,
+    )
+
+
+def _load_staged_message(brain_id, root_id, unit_id):
+    from src.core.saving import ingest_cancellation
+
+    run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
+    unit = ((run or {}).get("units") or {}).get(unit_id) or {}
+    message = unit.get("message")
+    if not message:
+        raise LookupError("Staged ingestion payload reference was not found")
+    return message
+
+
+def ingest_staged_reference(brain_id, root_id, unit_id):
+    from src.workers.tasks.ingestion import (
+        ingest_data,
+        ingest_file,
+        ingest_structured_data,
+        ingest_url,
+    )
+
+    message = _load_staged_message(brain_id, root_id, unit_id)
     payload = {**message["payload"], "brain_id": brain_id}
     headers = {**message.get("headers", {}), "staged_ingestion_root": root_id}
     if message.get("kind") == "batch_extract_v1":
@@ -81,15 +114,10 @@ def dispatch_staged_source(brain_id, root_id, unit_id, _message=None):
             )
         return
     if message.get("kind") == "file_discovery":
-        ingest_file.apply_async(kwargs=payload, task_id=unit_id, headers=headers)
-        return
+        return ingest_file.apply(kwargs=payload, task_id=unit_id, headers=headers).get()
     task = {
         "source": ingest_data,
         "structured": ingest_structured_data,
         "url_discovery": ingest_url,
     }[message.get("kind", "source")]
-    task.apply_async(
-        args=[payload],
-        task_id=unit_id,
-        headers=headers,
-    )
+    return task.apply(args=[payload], task_id=unit_id, headers=headers).get()

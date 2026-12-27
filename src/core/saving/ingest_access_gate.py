@@ -1,17 +1,19 @@
-"""Brain publication admission for processes sharing the deployment lock volume."""
+"""Brain publication admission shared by every host that can write the brain."""
 
-import fcntl
-import hashlib
 import os
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
-from pathlib import Path
+from threading import Event, Thread
+from uuid import uuid4
 
 from src.core.saving.ingest_cancellation import _change
 from src.core.saving.pipeline_store import collection
 
 _GATE_ID = "publication"
 _admitted_workers = ContextVar("ingest_admitted_workers", default=frozenset())
+_publication_fence = ContextVar("ingest_publication_fence", default=None)
+LEASE_SECONDS = 60
 
 
 def _gates(brain_id):
@@ -22,60 +24,187 @@ def _update_gate(brain_id, transition):
     return _change(brain_id, _GATE_ID, transition, store=_gates)
 
 
+def _lease_seconds():
+    raw = os.getenv("INGEST_PUBLICATION_LEASE_SECONDS")
+    if raw is None:
+        return LEASE_SECONDS
+    return max(1, int(raw))
+
+
+def _now():
+    return time.time()
+
+
 class BrainPublicationBusy(Exception):
     """The caller should retry once current operations have drained."""
 
 
-@contextmanager
-def _brain_lock(brain_id, mode):
-    directory = Path(os.environ["INGEST_PUBLICATION_LOCK_DIR"])
-    lock_name = hashlib.sha256(brain_id.encode()).hexdigest()
-    with (directory / lock_name).open("a") as lock:
-        try:
-            fcntl.flock(lock, mode | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise BrainPublicationBusy from exc
-        yield
+class PublicationFenceLost(RuntimeError):
+    """The publisher no longer owns the brain and must not commit."""
+
+
+def _ensure_gate(brain_id):
+    _gates(brain_id).update_one(
+        {"_id": _GATE_ID},
+        {"$setOnInsert": {
+            "revision": "",
+            "publication": None,
+            "fence": 0,
+            "lease_owner": None,
+            "lease_expires_at": 0,
+            "readers": {},
+        }},
+        upsert=True,
+    )
+
+
+def _live_readers(readers, now):
+    live = {}
+    for token, expires_at in dict(readers or {}).items():
+        if float(expires_at or 0) > now:
+            live[token] = expires_at
+    return live
+
+
+def _lease_expired(gate, now):
+    return float(gate.get("lease_expires_at") or 0) <= now
 
 
 @contextmanager
 def brain_access(brain_id):
-    with _brain_lock(brain_id, fcntl.LOCK_SH):
-        gate = _gates(brain_id).find_one({"_id": _GATE_ID})
-        if gate and gate.get("publication"):
-            raise BrainPublicationBusy
+    _ensure_gate(brain_id)
+    token = uuid4().hex
+    now = _now()
+
+    def admit(gate):
+        readers = _live_readers(gate.get("readers"), now)
+        if gate.get("publication"):
+            return None
+        readers[token] = now + _lease_seconds()
+        return {"readers": readers}
+
+    updated = _update_gate(brain_id, admit)
+    if updated is None or token not in (updated.get("readers") or {}):
+        raise BrainPublicationBusy
+    try:
         yield
+    finally:
+        def release(gate):
+            readers = dict(gate.get("readers") or {})
+            readers.pop(token, None)
+            return {"readers": readers}
+
+        _update_gate(brain_id, release)
 
 
 def reserve_publication(brain_id, root_id):
     """Close admission before attempting to acquire exclusive brain access."""
-    _gates(brain_id).update_one(
-        {"_id": _GATE_ID},
-        {"$setOnInsert": {"revision": "", "publication": None}},
-        upsert=True,
-    )
-    gate = _update_gate(
-        brain_id,
-        lambda row: {"publication": root_id} if row["publication"] is None else None,
-    )
-    return gate["publication"] == root_id
+    _ensure_gate(brain_id)
+    now = _now()
+
+    def take(gate):
+        owner = gate.get("publication")
+        if owner is None or owner == root_id:
+            return {"publication": root_id}
+        return None
+
+    gate = _update_gate(brain_id, take)
+    return bool(gate) and gate.get("publication") == root_id
 
 
 def release_publication(brain_id, root_id):
     """Reopen admission after the exclusive publisher durably completes."""
-    _update_gate(
-        brain_id,
-        lambda gate: {"publication": None} if gate["publication"] == root_id else None,
-    )
+    def release(gate):
+        if gate.get("publication") != root_id:
+            return None
+        return {
+            "publication": None,
+            "lease_owner": None,
+            "lease_expires_at": 0,
+        }
+
+    _update_gate(brain_id, release)
+
+
+def current_publication_fence():
+    return _publication_fence.get()
+
+
+def assert_publication_fence(brain_id):
+    active = _publication_fence.get()
+    if active is None:
+        return
+    fence_brain, fence, owner = active
+    if fence_brain != brain_id:
+        raise PublicationFenceLost("Publication fence belongs to another brain")
+    gate = _gates(brain_id).find_one({"_id": _GATE_ID}) or {}
+    if (
+        gate.get("publication") != owner
+        or int(gate.get("fence") or 0) != int(fence)
+        or _lease_expired(gate, _now())
+    ):
+        raise PublicationFenceLost("Publication lease was lost")
 
 
 @contextmanager
 def publication_gate(brain_id, root_id):
     if not reserve_publication(brain_id, root_id):
         raise BrainPublicationBusy
-    with _brain_lock(brain_id, fcntl.LOCK_EX):
-        yield
-        release_publication(brain_id, root_id)
+    owner = uuid4().hex
+    now = _now()
+
+    def acquire(gate):
+        if gate.get("publication") != root_id:
+            return None
+        if _live_readers(gate.get("readers"), now):
+            return None
+        current_owner = gate.get("lease_owner")
+        if current_owner and not _lease_expired(gate, now) and current_owner != owner:
+            return None
+        return {
+            "lease_owner": owner,
+            "lease_expires_at": now + _lease_seconds(),
+            "fence": int(gate.get("fence") or 0) + 1,
+            "readers": _live_readers(gate.get("readers"), now),
+        }
+
+    gate = _update_gate(brain_id, acquire)
+    if not gate or gate.get("lease_owner") != owner:
+        raise BrainPublicationBusy
+    fence = int(gate.get("fence") or 0)
+    stopped = Event()
+
+    def renew():
+        while not stopped.wait(_lease_seconds() / 3):
+            def extend(row):
+                if row.get("lease_owner") != owner or int(row.get("fence") or 0) != fence:
+                    return None
+                return {"lease_expires_at": _now() + _lease_seconds()}
+
+            updated = _update_gate(brain_id, extend)
+            if not updated or updated.get("lease_owner") != owner:
+                return
+
+    heartbeat = Thread(target=renew, name="publication-lease-renewal", daemon=True)
+    token = _publication_fence.set((brain_id, fence, root_id))
+    heartbeat.start()
+    completed = False
+    try:
+        assert_publication_fence(brain_id)
+        yield fence
+        completed = True
+    finally:
+        _publication_fence.reset(token)
+        stopped.set()
+        heartbeat.join(timeout=1)
+        def drop(row):
+            if row.get("lease_owner") != owner:
+                return None
+            return {"lease_owner": None, "lease_expires_at": 0}
+
+        _update_gate(brain_id, drop)
+        if completed:
+            release_publication(brain_id, root_id)
 
 
 def guard_worker(brain_from_args):

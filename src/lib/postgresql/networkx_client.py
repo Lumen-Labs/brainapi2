@@ -216,6 +216,14 @@ class NetworkXGraphClient(GraphClient):
             raise last_invalid
         return added_nodes
 
+    def batch_writes(self, brain_id: str):
+        return self._store.batch_writes(brain_id)
+
+    def prefetch_unit(self, brain_id: str, node_uuids: list[str] | None = None) -> None:
+        prefetch = getattr(self._store, "prefetch_unit", None)
+        if callable(prefetch):
+            prefetch(brain_id, node_uuids)
+
     def add_relationship(
         self,
         subject: Node,

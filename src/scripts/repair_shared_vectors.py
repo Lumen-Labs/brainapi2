@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, NamedTuple
 
 from src.constants.embeddings import Vector
+from src.core.saving.identity import stable_vector_id
 from src.lib.postgresql.vectors import string_to_int64
 
 logger = logging.getLogger(__name__)
@@ -21,8 +22,8 @@ SHARED = (
 NODE_COLUMNS = "uuid, NULL, NULL, NULL, data"
 RELATIONSHIP_COLUMNS = "uuid, rel_type, source_uuid, target_uuid, data"
 STORES = {
-    "relationships": ("kg_relationships", "rel", RELATIONSHIP_COLUMNS),
-    "nodes": ("kg_nodes", "node", NODE_COLUMNS),
+    "relationships": ("kg_relationships", RELATIONSHIP_COLUMNS),
+    "nodes": ("kg_nodes", NODE_COLUMNS),
 }
 
 
@@ -65,7 +66,7 @@ def _describe(store: str, row: tuple) -> tuple[str, dict[str, Any]]:
 
 
 def _affected(graph: Any, brain_id: str, store: str) -> list[tuple[str, str, dict[str, Any]]]:
-    table, _, columns = STORES[store]
+    table, columns = STORES[store]
     with graph._connection(brain_id) as connection:
         with connection.cursor() as cursor:
             cursor.execute(f"SELECT {columns} FROM {table} WHERE {SHARED}", SHARED_PARAMETER)
@@ -90,7 +91,7 @@ def _switch(graph: Any, brain_id: str, store: str, pointers: list[tuple[str, int
     changed = 0
     for start in range(0, len(pointers), SWITCH_BATCH):
         batch = pointers[start : start + SWITCH_BATCH]
-        with graph._connection(brain_id) as connection:
+        with graph._write_scope(brain_id), graph._connection(brain_id) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     f"""
@@ -112,7 +113,6 @@ def _switch(graph: Any, brain_id: str, store: str, pointers: list[tuple[str, int
                     },
                 )
                 changed += cursor.rowcount
-            connection.commit()
     return changed
 
 
@@ -139,8 +139,7 @@ def repair_store(
     if dry_run or not rows:
         return counts
 
-    prefix = STORES[store][1]
-    pointers = [(uuid, string_to_int64(f"{prefix}:{uuid}")) for uuid, _, _ in rows]
+    pointers = [(uuid, string_to_int64(stable_vector_id(store, uuid))) for uuid, _, _ in rows]
     embedded: dict[str, list[float]] = {}
     with ThreadPoolExecutor(workers) as pool:
         for start in range(0, len(rows), batch_size):
@@ -163,7 +162,7 @@ def repair_store(
                 raise RuntimeError("The embedding provider returned an empty vector.")
             vectors.add_vectors(
                 [
-                    Vector(id=f"{prefix}:{uuid}", embeddings=embedded[text], metadata=metadata)
+                    Vector(id=stable_vector_id(store, uuid), embeddings=embedded[text], metadata=metadata)
                     for uuid, text, metadata in batch
                 ],
                 store,

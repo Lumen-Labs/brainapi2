@@ -140,7 +140,15 @@ def _default_max_conn() -> int:
 
 
 def _max_conn() -> int:
-    return _env_int("POSTGRES_POOL_MAX_CONN", _default_max_conn(), minimum=1)
+    requested = _env_int("POSTGRES_POOL_MAX_CONN", _default_max_conn(), minimum=1)
+    raw_limit = os.getenv("POSTGRES_MAX_CONNECTIONS")
+    if raw_limit is None or not str(raw_limit).strip():
+        return requested
+    server_limit = _env_int("POSTGRES_MAX_CONNECTIONS", 100, minimum=1)
+    processes = _env_int("INGEST_WORKER_PROCESSES", 1, minimum=1)
+    reserved = _env_int("POSTGRES_RESERVED_CONNECTIONS", 10, minimum=0)
+    budget = max(1, (server_limit - reserved) // max(1, processes * _max_open_pools()))
+    return min(requested, budget)
 
 
 def pool_timeout_seconds() -> float:
