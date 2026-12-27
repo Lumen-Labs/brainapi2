@@ -202,6 +202,26 @@ class GraphRollbackUnsafe(ValueError):
         self.reason = reason
 
 
+def _precheck_vector_removals(steps):
+    from src.lib.postgresql.vectors import string_to_int64
+
+    def key(store, vector_id):
+        text = str(vector_id)
+        return store, int(text) if text.lstrip("-").isdigit() else string_to_int64(text)
+
+    added = set()
+    for operation, _touches, _operation_id in reversed(steps):
+        if operation["adapter"] != "vector":
+            continue
+        args = operation["args"]
+        if operation["method"] == "add_vectors":
+            added.update(key(args["store"], vector["id"]) for vector in args["vectors"])
+        elif operation["method"] == "remove_vectors" and any(
+            key(args["store"], vector_id) not in added for vector_id in args["ids"]
+        ):
+            raise GraphRollbackUnsafe("A vector removed by this import cannot be restored")
+
+
 _ENTITY_FIELDS = (
     "name", "description", "polarity", "metadata", "observations", "happened_at", "last_updated",
 )
@@ -1301,6 +1321,7 @@ def rollback_published_run(brain_id, root_id, data_client, vector_client, graph_
             if graph_client is None:
                 raise GraphRollbackUnsafe("Staged graph rollback requires a graph client")
             _precheck_graph_step(graph_client, operation, touches)
+        _precheck_vector_removals(steps)
     except GraphRollbackUnsafe as exc:
         abort_publish_rollback(brain_id, root_id, str(exc))
         return
@@ -1322,7 +1343,8 @@ def rollback_published_run(brain_id, root_id, data_client, vector_client, graph_
             elif adapter == "vector" and vector_client is not None:
                 if operation_id in done:
                     continue
-                rollback_vector_operation(vector_client, brain_id, operation)
+                if operation["method"] != "remove_vectors":
+                    rollback_vector_operation(vector_client, brain_id, operation)
                 persist([operation_id])
             elif adapter == "graph" and graph_client is not None:
                 rollback_graph_operation(

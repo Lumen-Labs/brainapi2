@@ -684,3 +684,77 @@ def test_a_vector_without_an_id_gets_the_same_one_on_every_try():
     first, second = (assign_publication_ids("publish:root:0", [operation]) for _ in range(2))
     assert first == second
     assert first[0]["args"]["vectors"][0]["id"]
+
+
+class FakeVectors:
+    def __init__(self, ids=()):
+        self.ids = set(ids)
+
+    def add_vectors(self, vectors, store, brain_id):
+        from src.lib.postgresql.vectors import string_to_int64
+
+        self.ids.update(string_to_int64(vector.id) for vector in vectors)
+
+    def remove_vectors(self, ids, store, brain_id):
+        self.ids.difference_update(ids)
+
+
+def _vector_op(method, *ids):
+    if method == "add_vectors":
+        args = {"vectors": [{"id": item, "embeddings": [0.1], "metadata": {}} for item in ids]}
+    else:
+        args = {"ids": [_pointer(item) for item in ids]}
+    return {"adapter": "vector", "method": method, "args": {**args, "store": "relationships"}}
+
+
+def _publish_with_vectors(run, monkeypatch, tmp_path, operations, vectors):
+    from src.core.saving import ingest_publication
+
+    graph = FakeGraph()
+    publish = ingest_publication.publish_staged_run
+    monkeypatch.setattr(
+        ingest_publication, "publish_staged_run",
+        lambda brain, root, gate, data, _vectors, client=None: publish(brain, root, gate, data, vectors, client),
+    )
+    _publish_graph(run, monkeypatch, tmp_path, operations, graph)
+    return graph
+
+
+def test_rollback_continues_past_a_vector_the_import_added_and_removed(run, monkeypatch, tmp_path):
+    from src.core.saving import ingest_publication, ingest_staging as staging
+
+    vectors = FakeVectors({_pointer("rel:old")})
+    graph = _publish_with_vectors(run, monkeypatch, tmp_path, [
+        _node_op(_person("alice-1", "Alice")),
+        _vector_op("add_vectors", "rel:1", "rel:2"),
+        _vector_op("remove_vectors", "rel:2"),
+        _node_op(_person("bob-1", "Bob")),
+    ], vectors)
+    assert vectors.ids == {_pointer("rel:1"), _pointer("rel:old")}
+
+    ingest_publication.rollback_published_run("brain", "staged", Mock(), vectors, graph)
+    staging.finish_publish_rollback("brain", "staged")
+    assert graph.nodes == {}
+    assert vectors.ids == {_pointer("rel:old")}
+    assert cancellation._runs("brain").find_one({"_id": "staged"})["status"] == "failed"
+
+
+@pytest.mark.parametrize("operations", [
+    [_vector_op("remove_vectors", "rel:old")],
+    [_vector_op("remove_vectors", "rel:old"), _vector_op("add_vectors", "rel:old")],
+])
+def test_rollback_changes_nothing_when_a_removed_vector_was_there_before(run, monkeypatch, tmp_path, operations):
+    from src.core.saving import ingest_publication
+
+    vectors = FakeVectors({_pointer("rel:old")})
+    graph = _publish_with_vectors(
+        run, monkeypatch, tmp_path, [_node_op(_person("alice-1", "Alice")), *operations], vectors,
+    )
+    before = set(vectors.ids)
+
+    ingest_publication.rollback_published_run("brain", "staged", Mock(), vectors, graph)
+    stored = cancellation._runs("brain").find_one({"_id": "staged"})
+    assert stored["status"] == "rollback_failed"
+    assert "cannot be restored" in stored["rollback_reason"]
+    assert "alice-1" in graph.nodes
+    assert vectors.ids == before
