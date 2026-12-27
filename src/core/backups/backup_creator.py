@@ -15,6 +15,7 @@ from src.config import config
 from src.constants.data import BRAIN_VERSION, Brain
 from src.core.backups.embeddings import current_embedding_model
 from src.core.backups.errors import BackupError
+from src.core.backups.fence import write_fence
 from src.core.backups.jobs import RunningJob, require_free_space, run_job
 from src.core.backups.locks import hold_brain_lock
 
@@ -80,7 +81,10 @@ def write_archive(brain: Brain, folder: Path, job: RunningJob) -> dict:
     repository = Repository(folder / "work")
     started = datetime.now(timezone.utc).isoformat()
     model = current_embedding_model()
-    with open_published_snapshot(brain.name_key) as snapshot:
+    with (
+        write_fence(brain.name_key) as check,
+        open_published_snapshot(brain.name_key) as snapshot,
+    ):
         require_free_space(snapshot.database_bytes())
         streams = {
             name: (kind, partial(_counted, job, name, rows))
@@ -111,6 +115,7 @@ def write_archive(brain: Brain, folder: Path, job: RunningJob) -> dict:
             ],
             excluded=[{"name": "access key", "reason": "secret"}, *snapshot.excluded],
         )
+        check()
     job.update(stage="verifying")
     report = repository.verify(snapshot_id)
     job.update(stage="packing")

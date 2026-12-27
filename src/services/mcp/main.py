@@ -11,10 +11,12 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 
 import asyncio
 import html
+import inspect
 import json
 import os
 import re
 from contextvars import ContextVar
+from functools import wraps
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -32,6 +34,7 @@ from src.core.instances import (
     graph_adapter,
     vector_store_adapter,
 )
+from src.core.backups.fence import BrainFenced, write_access
 from src.core.auth.scopes import (
     CONFLICTS_LLM_SCOPE,
     DEFAULT_SCOPE,
@@ -662,6 +665,22 @@ def _require_verification_actor() -> str | None:
     return principal
 
 
+def _paused_during_backup(fn):
+    signature = inspect.signature(fn)
+
+    @wraps(fn)
+    def paused(*args, **kwargs):
+        brain_id = signature.bind(*args, **kwargs).arguments["brain_id"]
+        try:
+            with write_access(brain_id):
+                return fn(*args, **kwargs)
+        except BrainFenced as exc:
+            raise McpToolError(f"Error: {exc}") from exc
+
+    return paused
+
+
+@_paused_during_backup
 def _mutate_fact_sync(
     action: str,
     fact_id: str,
@@ -1105,6 +1124,7 @@ async def get_conflict(brain_id: str, id: str = "") -> Any:
     return await asyncio.to_thread(_get_conflict_sync, brain_id, id)
 
 
+@_paused_during_backup
 def _resolve_conflict_sync(
     brain_id: str,
     conflict_id: str,
@@ -1147,6 +1167,7 @@ async def resolve_conflict(
     )
 
 
+@_paused_during_backup
 def _dismiss_conflict_sync(brain_id: str, conflict_id: str, notes: str) -> Any:
     principal, scopes = _current_principal_and_scopes()
     result = dismiss_conflict_tool(
@@ -1171,6 +1192,7 @@ async def dismiss_conflict(brain_id: str, id: str = "", notes: str = "") -> Any:
     return await asyncio.to_thread(_dismiss_conflict_sync, brain_id, id, notes)
 
 
+@_paused_during_backup
 def _reopen_conflict_sync(brain_id: str, conflict_id: str, notes: str) -> Any:
     principal, scopes = _current_principal_and_scopes()
     result = reopen_conflict_tool(
@@ -1270,6 +1292,7 @@ async def get_brain_settings(brain_id: str) -> Any:
     return await asyncio.to_thread(_get_brain_settings_sync, brain_id)
 
 
+@_paused_during_backup
 def _update_brain_settings_sync(brain_id: str, conflict_detect: str) -> Any:
     principal, scopes = _current_principal_and_scopes()
     result = update_brain_settings_tool(
