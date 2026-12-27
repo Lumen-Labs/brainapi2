@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any, Callable, NamedTuple
 
@@ -12,6 +13,8 @@ from src.lib.postgresql.vectors import string_to_int64
 logger = logging.getLogger(__name__)
 
 SHARED_ID = string_to_int64("")
+SHARED_PARAMETER = {"shared": str(SHARED_ID)}
+SWITCH_BATCH = 5000
 SHARED = (
     "(data->>'v_id' = %(shared)s OR data->'properties'->>'v_id' = %(shared)s)"
 )
@@ -28,6 +31,7 @@ class RepairCounts(NamedTuple):
     affected: int
     repaired: int
     without_text: int
+    texts: int
 
 
 def _value(data: dict[str, Any], key: str) -> Any:
@@ -60,28 +64,64 @@ def _describe(store: str, row: tuple) -> tuple[str, dict[str, Any]]:
     return text.strip(), metadata
 
 
-def _point_to(cursor: Any, table: str, uuid: str, vector_id: int) -> int:
-    cursor.execute(
-        f"""
-        UPDATE {table} SET data =
-            CASE WHEN data->'properties'->>'v_id' = %(shared)s
-                THEN jsonb_set(
-                    CASE WHEN data->>'v_id' = %(shared)s
-                        THEN jsonb_set(data, '{{v_id}}', %(new)s::jsonb) ELSE data END,
-                    '{{properties,v_id}}', %(new)s::jsonb)
-                ELSE jsonb_set(data, '{{v_id}}', %(new)s::jsonb) END
-        WHERE uuid = %(uuid)s AND {SHARED}
-        """,
-        {"shared": str(SHARED_ID), "new": json.dumps(vector_id), "uuid": uuid},
-    )
-    return cursor.rowcount
+def _affected(graph: Any, brain_id: str, store: str) -> list[tuple[str, str, dict[str, Any]]]:
+    table, _, columns = STORES[store]
+    with graph._connection(brain_id) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(f"SELECT {columns} FROM {table} WHERE {SHARED}", SHARED_PARAMETER)
+            rows = [(row[0], *_describe(store, row)) for row in cursor.fetchall()]
+        connection.rollback()
+    return sorted(rows, key=lambda row: (row[1], row[0]))
+
+
+def _present(vectors: Any, brain_id: str, store: str, ids: list[int]) -> set[int]:
+    with vectors._connection(brain_id) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT id FROM {vectors._store_table(store)} WHERE id = ANY(%s)", (ids,)
+            )
+            found = {row[0] for row in cursor.fetchall()}
+        connection.rollback()
+    return found
+
+
+def _switch(graph: Any, brain_id: str, store: str, pointers: list[tuple[str, int]]) -> int:
+    table = STORES[store][0]
+    changed = 0
+    for start in range(0, len(pointers), SWITCH_BATCH):
+        batch = pointers[start : start + SWITCH_BATCH]
+        with graph._connection(brain_id) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    UPDATE {table} AS target SET data =
+                        CASE WHEN data->'properties'->>'v_id' = %(shared)s
+                            THEN jsonb_set(
+                                CASE WHEN data->>'v_id' = %(shared)s
+                                    THEN jsonb_set(data, '{{v_id}}', to_jsonb(fresh.id))
+                                    ELSE data END,
+                                '{{properties,v_id}}', to_jsonb(fresh.id))
+                            ELSE jsonb_set(data, '{{v_id}}', to_jsonb(fresh.id)) END
+                    FROM unnest(%(uuids)s::text[], %(ids)s::bigint[]) AS fresh(uuid, id)
+                    WHERE target.uuid = fresh.uuid AND {SHARED}
+                    """,
+                    {
+                        **SHARED_PARAMETER,
+                        "uuids": [uuid for uuid, _ in batch],
+                        "ids": [vector_id for _, vector_id in batch],
+                    },
+                )
+                changed += cursor.rowcount
+            connection.commit()
+    return changed
 
 
 def repair_store(
     brain_id: str,
     store: str,
     *,
-    batch_size: int = 32,
+    batch_size: int = 100,
+    workers: int = 1,
     dry_run: bool = False,
     embed_texts: Callable[..., list[list[float]]] | None = None,
 ) -> RepairCounts:
@@ -89,58 +129,51 @@ def repair_store(
     from src.lib.postgresql.vectors import PostgreSQLVectorStoreClient
     from src.scripts.reembed import _embed_with_adapter
 
-    table, prefix, columns = STORES[store]
     embed = embed_texts or _embed_with_adapter
     graph, vectors = PostgreSQLGraphStore(), PostgreSQLVectorStoreClient()
-    shared = {"shared": str(SHARED_ID)}
-    with graph._connection(brain_id) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(f"SELECT uuid FROM {table} WHERE {SHARED} ORDER BY uuid", shared)
-            uuids = [row[0] for row in cursor.fetchall()]
-        connection.rollback()
-    if dry_run or not uuids:
-        return RepairCounts(store, len(uuids), 0, 0)
+    found = _affected(graph, brain_id, store)
+    rows = [row for row in found if row[1]]
+    counts = RepairCounts(
+        store, len(found), 0, len(found) - len(rows), len({text for _, text, _ in rows})
+    )
+    if dry_run or not rows:
+        return counts
 
-    repaired = without_text = 0
-    for start in range(0, len(uuids), batch_size):
-        with graph._connection(brain_id) as connection:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    f"SELECT {columns} FROM {table} WHERE uuid = ANY(%(uuids)s) AND {SHARED}",
-                    {**shared, "uuids": uuids[start : start + batch_size]},
-                )
-                rows = [(row[0], *_describe(store, row)) for row in cursor.fetchall()]
-            connection.rollback()
-        without_text += sum(not text for _, text, _ in rows)
-        rows = [row for row in rows if row[1]]
-        if not rows:
-            continue
-        texts = list(dict.fromkeys(text for _, text, _ in rows))
-        embedded = dict(zip(texts, embed(texts, store=store), strict=True))
-        if not all(embedded.values()):
-            raise RuntimeError("The embedding provider returned an empty vector.")
-        ids = vectors.add_vectors(
-            [
-                Vector(id=f"{prefix}:{uuid}", embeddings=embedded[text], metadata=metadata)
-                for uuid, text, metadata in rows
-            ],
-            store,
-            brain_id,
-        )
-        with graph._connection(brain_id) as connection:
-            with connection.cursor() as cursor:
-                for (uuid, _, _), vector_id in zip(rows, ids, strict=True):
-                    repaired += _point_to(cursor, table, uuid, vector_id)
-            connection.commit()
+    prefix = STORES[store][1]
+    pointers = [(uuid, string_to_int64(f"{prefix}:{uuid}")) for uuid, _, _ in rows]
+    embedded: dict[str, list[float]] = {}
+    with ThreadPoolExecutor(workers) as pool:
+        for start in range(0, len(rows), batch_size):
+            ids = [vector_id for _, vector_id in pointers[start : start + batch_size]]
+            present = _present(vectors, brain_id, store, ids)
+            batch = [
+                row
+                for row, vector_id in zip(rows[start : start + batch_size], ids, strict=True)
+                if vector_id not in present
+            ]
+            texts = list(dict.fromkeys(text for _, text, _ in batch))
+            embedded = {text: embedded[text] for text in texts if text in embedded}
+            missing = [text for text in texts if text not in embedded]
+            parts = [part for part in (missing[i::workers] for i in range(workers)) if part]
+            for part, result in zip(
+                parts, pool.map(lambda part: embed(part, store=store), parts), strict=True
+            ):
+                embedded.update(zip(part, result, strict=True))
+            if not all(embedded.values()):
+                raise RuntimeError("The embedding provider returned an empty vector.")
+            vectors.add_vectors(
+                [
+                    Vector(id=f"{prefix}:{uuid}", embeddings=embedded[text], metadata=metadata)
+                    for uuid, text, metadata in batch
+                ],
+                store,
+                brain_id,
+            )
 
-    with graph._connection(brain_id) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(f"SELECT EXISTS (SELECT 1 FROM {table} WHERE {SHARED})", shared)
-            still_used = cursor.fetchone()[0]
-        connection.rollback()
-    if not still_used:
+    repaired = _switch(graph, brain_id, store, pointers)
+    if not _affected(graph, brain_id, store):
         vectors.delete_vector_ids([SHARED_ID], store, brain_id)
-    return RepairCounts(store, len(uuids), repaired, without_text)
+    return counts._replace(repaired=repaired)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -153,24 +186,29 @@ def main(argv: list[str] | None = None) -> int:
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--brain", help="Brain to repair")
     target.add_argument("--all", action="store_true", dest="all_brains", help="Repair every brain")
-    parser.add_argument("--batch", type=int, default=32, help="Records per batch")
+    parser.add_argument("--batch", type=int, default=100, help="Records per batch")
+    parser.add_argument("--workers", type=int, default=1, help="Parallel embedding calls")
     parser.add_argument("--dry-run", action="store_true", help="Count without changing anything")
     options = parser.parse_args(argv)
-    if options.batch < 1:
-        parser.error("--batch must be at least 1")
+    if options.batch < 1 or options.workers < 1:
+        parser.error("--batch and --workers must be at least 1")
     failed = 0
     for brain_id in _brain_ids(options.brain, options.all_brains):
         for store in STORES:
             try:
                 counts = repair_store(
-                    brain_id, store, batch_size=options.batch, dry_run=options.dry_run
+                    brain_id,
+                    store,
+                    batch_size=options.batch,
+                    workers=options.workers,
+                    dry_run=options.dry_run,
                 )
             except Exception:
                 logger.exception("repair_failed brain_id=%s store=%s", brain_id, store)
                 failed += 1
                 continue
             if counts.affected:
-                print(json.dumps({"brain_id": brain_id, **counts._asdict()}))
+                print(json.dumps({"brain_id": brain_id, **counts._asdict()}), flush=True)
     return 1 if failed else 0
 
 

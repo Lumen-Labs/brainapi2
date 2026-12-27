@@ -71,7 +71,9 @@ def test_each_relationship_gets_its_own_embedding_back():
 
     counts = repair.repair_store(brain, "relationships", batch_size=2, embed_texts=provider)
 
-    assert counts == ("relationships", len(before), len(before), 0)
+    distinct = {RELATIONSHIPS[uuid][0] or RELATIONSHIPS[uuid][1] for uuid in before}
+    assert counts == ("relationships", len(before), len(before), 0, len(distinct))
+    assert sorted(provider.texts) == sorted(distinct)
     after = stored(brain)
     assert after.keys() == before.keys()
     for uuid, (vector_uuid, owner, values) in after.items():
@@ -88,6 +90,21 @@ def test_a_second_run_changes_nothing_and_calls_no_provider():
     assert repair.repair_store(brain, "relationships", embed_texts=provider).affected == 0
     assert provider.texts == []
     assert stored(brain).keys() == before.keys()
+
+
+def test_an_interrupted_run_continues_without_embedding_again():
+    brain, provider = damaged_brain(), Provider()
+    count = len(stored(brain))
+    with patch.object(repair, "_switch", side_effect=RuntimeError):
+        try:
+            repair.repair_store(brain, "relationships", workers=3, embed_texts=provider)
+        except RuntimeError:
+            pass
+    assert {row[0] for row in stored(brain).values()} == {""}
+    second = Provider()
+    assert repair.repair_store(brain, "relationships", embed_texts=second).repaired == count
+    assert second.texts == []
+    assert {row[0] for row in stored(brain).values()} == {f"rel:{uuid}" for uuid in stored(brain)}
 
 
 def test_a_dry_run_only_counts(capsys):

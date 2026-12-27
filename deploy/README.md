@@ -181,11 +181,12 @@ curl -H "BrainPAT: $BRAINPAT_TOKEN" https://HOST/system/imports/TASK_ID
 Up to v2.23.10, relationships with the same text could share one stored
 embedding, so searches scored them with the wrong text. New data is not
 affected. On PostgreSQL, count the affected records first, then repair them.
-The repair calls your embedding provider once per distinct text in each batch.
+The repair calls your embedding provider once per distinct text; the dry run
+shows how many (`texts`). It continues where it stopped if you run it again.
 
 ```bash
 docker compose exec brainapi python -m src.scripts.repair_shared_vectors --all --dry-run
-docker compose exec brainapi python -m src.scripts.repair_shared_vectors --all
+docker compose exec brainapi python -m src.scripts.repair_shared_vectors --all --workers 4
 ```
 
 ## Production validation
