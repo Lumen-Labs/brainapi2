@@ -18,6 +18,10 @@ def _runs(brain_id):
     return collection(brain_id, "ingest_runs")
 
 
+def _graph_touches(brain_id):
+    return collection(brain_id, "ingest_graph_touches")
+
+
 def load_run(brain_id, task_id):
     """Return the stored ingestion run document, if it exists."""
     return _runs(brain_id).find_one({"_id": task_id})

@@ -7,6 +7,8 @@ import pytest
 from src.constants.kg import Node, Predicate
 from src.core.saving import ingest_cancellation as cancellation
 
+pytestmark = pytest.mark.usefixtures("memory_graph_touches")
+
 
 class _MemoryCollection:
     def __init__(self, documents):
@@ -429,7 +431,7 @@ def test_rollback_precheck_aborts_without_partial_state(run, monkeypatch, tmp_pa
     graph = FakeGraph()
     alice = _person("alice-1", "Alice")
     _publish_graph(run, monkeypatch, tmp_path, [_node_op(alice)], graph)
-    cancellation._runs("brain").update_one({"_id": "staged"}, {"$set": {"graph_touches": {}}})
+    staging.discard_graph_touches("brain", "staged")
 
     ingest_publication.rollback_published_run("brain", "staged", Mock(), Mock(), graph)
     stored = cancellation._runs("brain").find_one({"_id": "staged"})
@@ -548,3 +550,102 @@ def test_publish_records_created_versus_reused_before_merge(run, monkeypatch, tm
     assert by_uuid["alice-1"]["prior"]["properties"]["note"] == "old"
     assert by_uuid["bob-1"]["created"] is True
     assert by_uuid["bob-1"]["prior"] is None
+
+
+def test_graph_markers_never_grow_the_run_document(run, monkeypatch, tmp_path):
+    from src.core.saving import ingest_staging as staging
+
+    people = [_person(f"person-{index}", f"Person {index}") for index in range(40)]
+    _publish_graph(run, monkeypatch, tmp_path, [_node_op(person) for person in people], FakeGraph())
+    assert not cancellation._runs("brain").find_one({"_id": "staged"}).get("graph_touches")
+    assert len(staging.graph_touches("brain", "staged")) == 40
+
+
+def test_recording_a_marker_does_not_write_the_run(run):
+    from src.core.saving import ingest_staging as staging
+
+    run["staged"] = {"_id": "staged", "status": "publishing", "revision": "before", "units": {}}
+    staging.record_graph_touch("brain", "staged", "op:0", [{"uuid": "a", "created": True}])
+    staging.record_graph_touch("brain", "staged", "op:0", [{"uuid": "a", "created": False}])
+    assert run["staged"]["revision"] == "before"
+    assert staging.graph_touch("brain", "staged", "op:0") == [{"uuid": "a", "created": True}]
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_markers_from_an_older_engine_survive_the_move(run, interrupted):
+    from src.core.saving import ingest_staging as staging
+
+    old = {f"op:{index}": [{"uuid": str(index), "created": index % 2 == 0}] for index in range(6)}
+    run["staged"] = {
+        "_id": "staged", "status": "publishing", "revision": "", "units": {},
+        "publication_cursor": 3, "graph_touches": dict(old),
+    }
+    if interrupted:
+        staging._save_graph_touch(cancellation._graph_touches("brain"), "staged", "op:0", old["op:0"])
+    assert staging.graph_touch("brain", "staged", "op:5") == old["op:5"]
+    assert staging.graph_touches("brain", "staged") == old
+
+    staging.move_graph_touches("brain", "staged")
+    staging.move_graph_touches("brain", "staged")
+    assert run["staged"]["graph_touches"] == {}
+    assert run["staged"]["publication_cursor"] == 3
+    assert staging.graph_touches("brain", "staged") == old
+    staging.record_graph_touch("brain", "staged", "op:1", [{"uuid": "1", "created": True}])
+    assert staging.graph_touch("brain", "staged", "op:1") == old["op:1"]
+
+
+def test_finished_rollback_removes_only_its_own_markers(run, monkeypatch, tmp_path):
+    from src.core.saving import ingest_publication, ingest_recovery, ingest_staging as staging
+
+    graph = FakeGraph()
+    _publish_graph(run, monkeypatch, tmp_path, [_node_op(_person("alice-1", "Alice"))], graph)
+    run["other"] = {"_id": "other", "status": "publishing", "revision": "", "units": {}}
+    staging.record_graph_touch("brain", "other", "op:0", [{"uuid": "b", "created": True}])
+    ingest_publication.rollback_published_run("brain", "staged", Mock(), Mock(), graph)
+    staging.finish_publish_rollback("brain", "staged")
+    monkeypatch.setattr(ingest_recovery, "discard_outputs", lambda *_: None)
+    ingest_recovery.cleanup_abandoned_staging("brain", "staged")
+    assert graph.nodes == {}
+    assert staging.graph_touches("brain", "staged") == {}
+    assert staging.graph_touches("brain", "other") == {"op:0": [{"uuid": "b", "created": True}]}
+
+
+def test_import_interrupted_on_an_older_engine_resumes_and_can_still_be_undone(run, monkeypatch, tmp_path):
+    from src.core.saving import ingest_access_gate as gate, ingest_publication, ingest_staging as staging
+
+    monkeypatch.setenv("INGEST_PUBLICATION_LOCK_DIR", str(tmp_path))
+    monkeypatch.setattr(gate, "_gates", cancellation._runs)
+    monkeypatch.setattr(ingest_publication, "finish_publication", lambda *_: None)
+    outputs = {f"ref-{index}": [_node_op(_person(f"person-{index}", f"Person {index}"))] for index in range(4)}
+    monkeypatch.setattr(ingest_publication, "load_output", lambda brain, root, ref: outputs[ref])
+    staging.create_run("brain", "staged")
+    units = [staging.register_unit("brain", "staged", f"unit-{index}", {"payload": {}}) for index in range(4)]
+    for index, unit in enumerate(units):
+        claim = staging.claim_unit("brain", "staged", unit)
+        assert staging.complete_unit("brain", "staged", unit, claim, f"ref-{index}")
+    staging.seal_units("brain", "staged")
+    assert staging.close_staging("brain", "staged")["status"] == "publishing"
+
+    graph = FakeGraph()
+    old = {}
+    for cursor in range(2):
+        operation = outputs[f"ref-{cursor}"][0]
+        operation_id = f"{staging.publication_operation_id('staged', cursor)}:0"
+        ingest_publication.replay_graph_operation(
+            graph, "brain", operation,
+            record_touch=lambda touches, key=operation_id: old.__setitem__(key, touches),
+        )
+    run["staged"].update(publication_cursor=1, graph_touches=dict(old))
+    assert gate.reserve_publication("brain", "staged")
+
+    ingest_publication.publish_staged_run("brain", "staged", gate.publication_gate, Mock(), Mock(), graph)
+    assert set(graph.nodes) == {f"person-{index}" for index in range(4)}
+    assert run["staged"]["publication_cursor"] == 4
+    ledger = staging.graph_touches("brain", "staged")
+    assert len(ledger) == 4
+    assert all(ledger[key] == touches for key, touches in old.items())
+    assert all(touch["created"] for touches in ledger.values() for touch in touches)
+
+    run["staged"]["status"] = "publish_partial"
+    ingest_publication.rollback_published_run("brain", "staged", Mock(), Mock(), graph)
+    assert graph.nodes == {}
