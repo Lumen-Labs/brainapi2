@@ -2045,6 +2045,13 @@ class NetworkXGraphClient(GraphClient):
         return rows[skip : skip + limit], total
 
 
+    def page_nodes(self, brain_id: str, *, limit: int, offset: int) -> list:
+        return self._store.page_nodes(brain_id, limit=limit, offset=offset)
+
+    def page_relationships(self, brain_id: str, *, limit: int, offset: int) -> list:
+        return self._store.page_relationships(brain_id, limit=limit, offset=offset)
+
+
 def _records(data: list | Any) -> Any:
     if hasattr(data, "records"):
         return data

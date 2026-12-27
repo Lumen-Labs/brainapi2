@@ -9,19 +9,23 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 """
 
 from fastapi import APIRouter, Query, Request
-from src.services.api.constants.requests import CreateBrainRequest
+from fastapi.responses import JSONResponse
+from src.services.api.constants.requests import CreateBrainRequest, MergeBrainsRequest
 from src.services.api.controllers.system import (
     clear_brain as clear_brain_controller,
     create_new_brain as create_new_brain_controller,
     delete_brain as delete_brain_controller,
     get_brain_lifecycle_service,
+    get_brain_merge_service,
     get_brains_list as get_brains_list_controller,
+    merge_brains as merge_brains_controller,
     start_conflict_key_backfill as start_conflict_key_backfill_controller,
 )
 from src.constants.data import Brain
 from src.services.api.constants.responses import (
     BrainLifecycleResponse,
     ConflictKeyBackfillAcceptedResponse,
+    MergeBrainsResponse,
 )
 from src.services.api.errors import error_response
 from src.services.brain_lifecycle import (
@@ -30,6 +34,7 @@ from src.services.brain_lifecycle import (
     BrainNotFoundError,
     InvalidBrainIdError,
 )
+from src.services.brain_merge.errors import BrainMergeError
 
 system_router = APIRouter(prefix="/system", tags=["system"])
 
@@ -160,6 +165,52 @@ async def delete_brain(brain_id: str, request: Request):
 async def backfill_conflict_keys(brain_id: str):
     """Fill missing name_key/pred_key values. System PAT only."""
     return await start_conflict_key_backfill_controller(brain_id)
+
+
+@system_router.post(
+    path="/brains/merge",
+    response_model=MergeBrainsResponse,
+)
+async def merge_brains(body: MergeBrainsRequest, request: Request):
+    try:
+        payload = await merge_brains_controller(body, get_brain_merge_service())
+    except InvalidBrainIdError as error:
+        return error_response(
+            request,
+            status_code=400,
+            detail=str(error),
+            code="BRAIN_ID_INVALID",
+            message="The brain identifier is invalid.",
+            resolution="Use an alphanumeric brain ID that starts with a letter.",
+        )
+    except BrainNotFoundError as error:
+        return error_response(
+            request,
+            status_code=404,
+            detail=str(error),
+            code="BRAIN_NOT_FOUND",
+            message="The brain was not found.",
+            resolution="List brains and retry with an existing brain ID.",
+        )
+    except BrainLifecycleBusyError as error:
+        return error_response(
+            request,
+            status_code=409,
+            detail=str(error),
+            code="BRAIN_LIFECYCLE_BUSY",
+            message="Another lifecycle operation is already running.",
+            resolution="Wait for the current operation to finish, then retry.",
+        )
+    except BrainMergeError as error:
+        return error_response(
+            request,
+            status_code=error.status_code,
+            detail=str(error),
+            code=error.code,
+            message=str(error),
+            resolution="Choose compatible source brains and an unused output brain ID.",
+        )
+    return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
 
 
 @system_router.post(

@@ -161,6 +161,9 @@ good-names = ["i", "j", "k", "ex", "Run", "_", "id", "db", "ai", "llm"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "live: merge check against the configured stores; skipped when a store is down",
+]
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]
