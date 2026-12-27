@@ -204,3 +204,29 @@ def test_polling_lookup_uses_identity_index(store, namespace, field, index):
             )
             plan = "\n".join(row[0] for row in cur.fetchall())
     assert index in plan, plan
+
+
+def test_graph_markers_move_out_of_the_run_and_stay_scoped(store, monkeypatch):
+    from src.core.saving import ingest_cancellation, ingest_staging
+
+    monkeypatch.setattr(ingest_cancellation, "_runs", lambda _: store("ingest_runs"))
+    monkeypatch.setattr(ingest_cancellation, "_graph_touches", lambda _: store("ingest_graph_touches"))
+    old = {f"op:{index}": [{"uuid": str(index), "created": True, "prior": None}] for index in range(25)}
+    for root in ("import", "other"):
+        store("ingest_runs").insert_one({
+            "_id": root, "status": "publishing", "revision": "", "units": {},
+            "publication_cursor": 7, "graph_touches": old if root == "import" else {},
+        })
+    ingest_staging.move_graph_touches("test", "import")
+    ingest_staging.record_graph_touch("test", "import", "op:25", [{"uuid": "25", "created": False}])
+    ingest_staging.record_graph_touch("test", "other", "op:0", [{"uuid": "x", "created": True}])
+
+    run = store("ingest_runs").find_one({"_id": "import"})
+    assert run["graph_touches"] == {}
+    assert run["publication_cursor"] == 7
+    assert ingest_staging.graph_touches("test", "import") == {
+        **old, "op:25": [{"uuid": "25", "created": False}],
+    }
+    ingest_staging.discard_graph_touches("test", "import")
+    assert ingest_staging.graph_touches("test", "import") == {}
+    assert ingest_staging.graph_touch("test", "other", "op:0") == [{"uuid": "x", "created": True}]

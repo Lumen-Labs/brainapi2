@@ -35,7 +35,7 @@ CREATE INDEX IF NOT EXISTS pipeline_documents_pending_cleanup
     ON pipeline_documents (namespace)
     WHERE namespace = 'ingest_runs' AND document @> '{"pending_cleanup": true}'::jsonb;
 """
-NAMES = frozenset({'ingest_manifests', 'ingest_sections', 'ingest_runs', 'ingest_access_gates', 'ingest_staged_inputs', 'ingest_staged_outputs', 'pipeline_usage_events', 'ingest_effects', 'source_pages', 'source_changes'})
+NAMES = frozenset({'ingest_manifests', 'ingest_sections', 'ingest_runs', 'ingest_access_gates', 'ingest_staged_inputs', 'ingest_staged_outputs', 'ingest_graph_touches', 'pipeline_usage_events', 'ingest_effects', 'source_pages', 'source_changes'})
 
 
 def supports_storage(client):
