@@ -1924,6 +1924,7 @@ def extract_architect_relationships(
     from src.core.saving.batch_identity import strong_ids, type_family
     from src.core.saving.batch_resolve_lock import extract_checkpoint
     from src.core.saving.identity import stable_uuid
+    from src.core.search.catalog_graph import relationship_embed_text
 
     relationships = [ArchitectAgentRelationship(**row) for row in rows]
     _normalize_relationship_dates(relationships, reference_time=source_timestamp)
@@ -1969,7 +1970,9 @@ def extract_architect_relationships(
         facts.append({**data, **provenance, "effective_context": context})
 
     def fact_text(row):
-        return (row.get("description") or "").strip() or row["name"]
+        return relationship_embed_text(
+            row["name"], row.get("description"), row.get("properties")
+        )
 
     texts = list(dict.fromkeys(
         [m["surface"] for m in mentions.values()] + [fact_text(row) for row in facts]

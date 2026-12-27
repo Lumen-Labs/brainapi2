@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from src.constants.embeddings import EMBEDDING_STORES_SIZES, Vector
-from src.core.search.catalog_graph import node_embed_text
+from src.core.search.catalog_graph import node_embed_text, relationship_embed_text
 from src.services.brain_merge.identity import MergeNodeInput, entity_type
 from src.utils.similarity.vectors import cosine_similarity
 
@@ -224,8 +224,10 @@ def transfer_vectors(
         rel_texts = []
         rel_targets = []
         for relationship in relationships:
-            text = relationship.description or relationship.name
-            if not str(text or "").strip():
+            text = relationship_embed_text(
+                relationship.name, relationship.description, relationship.properties
+            )
+            if not text:
                 continue
             rel_texts.append(text)
             rel_targets.append(relationship)

@@ -331,7 +331,7 @@ def _load_relationship_sidecars(
                 cur.execute(
                     """
                     SELECT uuid, rel_type, source_uuid, target_uuid,
-                           data->>'description'
+                           data->>'description', data->'properties'->>'description'
                     FROM kg_relationships
                     WHERE uuid = ANY(%s)
                     """,
@@ -342,7 +342,7 @@ def _load_relationship_sidecars(
                 cur.execute(
                     """
                     SELECT uuid, rel_type, source_uuid, target_uuid,
-                           data->>'description'
+                           data->>'description', data->'properties'->>'description'
                     FROM kg_relationships
                     WHERE source_uuid = ANY(%s) OR target_uuid = ANY(%s)
                     """,
@@ -352,7 +352,7 @@ def _load_relationship_sidecars(
     for row in fetched:
         payload = {
             "rel_type": row[1] or "",
-            "description": row[4] or "",
+            "description": (row[4] or "").strip() or row[5] or "",
             "source_uuid": row[2] or "",
             "target_uuid": row[3] or "",
         }

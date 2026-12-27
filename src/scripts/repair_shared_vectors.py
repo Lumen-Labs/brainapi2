@@ -42,7 +42,7 @@ def _value(data: dict[str, Any], key: str) -> Any:
 
 
 def _describe(store: str, row: tuple) -> tuple[str, dict[str, Any]]:
-    from src.core.search.catalog_graph import node_embed_text
+    from src.core.search.catalog_graph import node_embed_text, relationship_embed_text
 
     uuid, rel_type, source, target, data = row
     if store == "nodes":
@@ -56,7 +56,9 @@ def _describe(store: str, row: tuple) -> tuple[str, dict[str, Any]]:
         )
         metadata = {"labels": data.get("labels") or [], "name": name, "uuid": uuid}
     else:
-        text = str(_value(data, "description") or "").strip() or rel_type
+        text = relationship_embed_text(
+            rel_type, data.get("description"), data.get("properties")
+        )
         metadata = {"uuid": uuid, "node_ids": [source, target], "predicate": rel_type}
         if _value(data, "amount") is not None:
             metadata["amount"] = _value(data, "amount")
