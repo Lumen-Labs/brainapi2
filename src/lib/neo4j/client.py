@@ -232,12 +232,22 @@ class _ValidityIndexState:
 
 _validity_index_lock = threading.Lock()
 _VALIDITY_INDEX_CACHE: dict[str, _ValidityIndexState] = {}
+_uuid_constraint_lock = threading.Lock()
+_UUID_CONSTRAINT_READY: set[str] = set()
+_UUID_REL_INDEXED: set[tuple[str, str]] = set()
+_UUID_REL_FAILED_UNTIL: dict[tuple[str, str], float] = {}
+_UUID_REL_FAILED_BACKOFF: dict[tuple[str, str], float] = {}
 
 
 def reset_validity_index_cache() -> None:
     """Drop process-level validity-index setup state. Tests only."""
     with _validity_index_lock:
         _VALIDITY_INDEX_CACHE.clear()
+    with _uuid_constraint_lock:
+        _UUID_CONSTRAINT_READY.clear()
+        _UUID_REL_INDEXED.clear()
+        _UUID_REL_FAILED_UNTIL.clear()
+        _UUID_REL_FAILED_BACKOFF.clear()
 
 
 @dataclass
@@ -622,6 +632,18 @@ class Neo4jClient(GraphClient):
 
     def _ensure_uuid_constraints(self, database: str) -> None:
         database = require_database_name(database)
+        with _uuid_constraint_lock:
+            ready = database in _UUID_CONSTRAINT_READY
+        if ready:
+            now = _validity_index_now()
+            retry: list[str] = []
+            with _uuid_constraint_lock:
+                for (failed_db, rel_type), until in list(_UUID_REL_FAILED_UNTIL.items()):
+                    if failed_db == database and now >= until:
+                        retry.append(rel_type)
+            for rel_type in retry:
+                self._ensure_uuid_index_for_rel_type(database, rel_type)
+            return
         duplicates = self.audit_duplicate_uuids(database)
         labels = self._node_labels(database) or []
         rel_types = self._relationship_types(database) or []
@@ -659,27 +681,65 @@ class Neo4jClient(GraphClient):
                     "Neo4j uuid constraint failed database=%s label=%s", database, label
                 )
         for rel_type in rel_types:
-            try:
-                quoted_type = quote_rel_type(rel_type)
-            except InvalidCypherIdentifier:
-                continue
-            index_name = quote_identifier("rel_" + clean_label(rel_type)[:80] + "_uuid")
-            try:
-                self.driver.execute_query(
-                    "CREATE RANGE INDEX "
-                    + index_name
-                    + " IF NOT EXISTS FOR ()-[r:"
-                    + quoted_type
-                    + "]-() ON (r.uuid)",
-                    database_=database,
+            self._ensure_uuid_index_for_rel_type(
+                database, rel_type, duplicates=duplicates
+            )
+        if duplicates["nodes"] or duplicates["relationships"]:
+            logger.warning(
+                "Neo4j uuid duplicates left unchanged database=%s nodes=%s relationships=%s",
+                database,
+                duplicates["nodes"],
+                duplicates["relationships"],
+            )
+        with _uuid_constraint_lock:
+            _UUID_CONSTRAINT_READY.add(database)
+
+    def _ensure_uuid_index_for_rel_type(
+        self,
+        database: str,
+        rel_type: str,
+        *,
+        duplicates: dict[str, list[dict[str, Any]]] | None = None,
+    ) -> None:
+        database = require_database_name(database)
+        try:
+            name = clean_label(rel_type)
+            quoted_type = quote_rel_type(rel_type)
+        except InvalidCypherIdentifier:
+            return
+        key = (database, name)
+        now = _validity_index_now()
+        with _uuid_constraint_lock:
+            if key in _UUID_REL_INDEXED:
+                return
+            until = _UUID_REL_FAILED_UNTIL.get(key)
+            if until is not None and now < until:
+                return
+        index_name = quote_identifier("rel_" + name[:80] + "_uuid")
+        try:
+            self.driver.execute_query(
+                "CREATE RANGE INDEX "
+                + index_name
+                + " IF NOT EXISTS FOR ()-[r:"
+                + quoted_type
+                + "]-() ON (r.uuid)",
+                database_=database,
+            )
+        except Exception:
+            logger.exception(
+                "Neo4j uuid index failed database=%s type=%s", database, rel_type
+            )
+            with _uuid_constraint_lock:
+                backoff = _UUID_REL_FAILED_BACKOFF.get(
+                    key, VALIDITY_INDEX_FAIL_BACKOFF_INITIAL_SECONDS
                 )
-            except Exception:
-                logger.exception(
-                    "Neo4j uuid index failed database=%s type=%s", database, rel_type
+                _UUID_REL_FAILED_UNTIL[key] = _validity_index_now() + backoff
+                _UUID_REL_FAILED_BACKOFF[key] = min(
+                    backoff * 2, VALIDITY_INDEX_FAIL_BACKOFF_MAX_SECONDS
                 )
-            if duplicates["relationships"]:
-                continue
-            constraint = quote_identifier("rel_" + clean_label(rel_type)[:80] + "_uuid_unique")
+            return
+        if duplicates is None or not duplicates["relationships"]:
+            constraint = quote_identifier("rel_" + name[:80] + "_uuid_unique")
             try:
                 self.driver.execute_query(
                     "CREATE CONSTRAINT "
@@ -693,13 +753,10 @@ class Neo4jClient(GraphClient):
                 logger.exception(
                     "Neo4j uuid constraint failed database=%s type=%s", database, rel_type
                 )
-        if duplicates["nodes"] or duplicates["relationships"]:
-            logger.warning(
-                "Neo4j uuid duplicates left unchanged database=%s nodes=%s relationships=%s",
-                database,
-                duplicates["nodes"],
-                duplicates["relationships"],
-            )
+        with _uuid_constraint_lock:
+            _UUID_REL_INDEXED.add(key)
+            _UUID_REL_FAILED_UNTIL.pop(key, None)
+            _UUID_REL_FAILED_BACKOFF.pop(key, None)
 
     def _ensure_graph_indexes(self, database: str) -> None:
         self._ensure_validity_indexes(database)
@@ -1579,6 +1636,7 @@ class Neo4jClient(GraphClient):
                 )
                 self._note_written_relationship_type(brain_id, rel_type)
                 self._note_written_conflict_rel_type(brain_id, rel_type)
+                self._ensure_uuid_index_for_rel_type(brain_id, rel_type)
             self._ensure_validity_indexes(brain_id, pending_only=True)
             self._ensure_conflict_key_indexes(brain_id, pending_only=True)
         return "ok"
@@ -1959,6 +2017,7 @@ class Neo4jClient(GraphClient):
             })
             self._note_written_relationship_type(brain_id, predicate.name)
             self._note_written_conflict_rel_type(brain_id, predicate.name)
+            self._ensure_uuid_index_for_rel_type(brain_id, predicate.name)
             return "ok"
         cypher_query = (
             "MATCH (a) WHERE a['uuid'] = $subject_uuid\n"
@@ -1977,6 +2036,7 @@ class Neo4jClient(GraphClient):
             raise ValueError("Relationship endpoints were not found")
         self._note_written_relationship_type(brain_id, predicate.name)
         self._note_written_conflict_rel_type(brain_id, predicate.name)
+        self._ensure_uuid_index_for_rel_type(brain_id, predicate.name)
         self._ensure_validity_indexes(brain_id, pending_only=True)
         self._ensure_conflict_key_indexes(brain_id, pending_only=True)
         return "ok"
@@ -4147,6 +4207,7 @@ class Neo4jClient(GraphClient):
         if bridges:
             self._note_written_relationship_type(brain_id, "HUB_BRIDGE")
             self._note_written_conflict_rel_type(brain_id, "HUB_BRIDGE")
+            self._ensure_uuid_index_for_rel_type(brain_id, "HUB_BRIDGE")
             self._ensure_validity_indexes(brain_id, pending_only=True)
             self._ensure_conflict_key_indexes(brain_id, pending_only=True)
         return len(bridges)
@@ -4229,6 +4290,7 @@ class Neo4jClient(GraphClient):
         if bridges:
             self._note_written_relationship_type(brain_id, "HUB_BRIDGE")
             self._note_written_conflict_rel_type(brain_id, "HUB_BRIDGE")
+            self._ensure_uuid_index_for_rel_type(brain_id, "HUB_BRIDGE")
             self._ensure_validity_indexes(brain_id, pending_only=True)
             self._ensure_conflict_key_indexes(brain_id, pending_only=True)
         return len(bridges)

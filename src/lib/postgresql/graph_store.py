@@ -641,7 +641,7 @@ class PostgreSQLGraphStore:
 
     def _ensure_brain_in_memory_locked(self, brain_id: str) -> _BrainGraph:
         """Write path: reload when another process changed stored rows."""
-        if not hasattr(self, "_schema_ready"):
+        if getattr(self, "_write_local", None) is None or not hasattr(self, "_schema_ready"):
             cached = self._brains.get(brain_id)
             if cached is not None:
                 return cached
