@@ -355,10 +355,20 @@ class VectorStoreAdapter:
             store, brain_id, limit, skip, include_embeddings
         )
 
-    def page_vectors(
-        self, store: str, brain_id: str = "default", *, limit: int = 500, offset: int = 0
+    def all_vectors(
+        self, store: str, brain_id: str = "default", page_size: int = 500
     ) -> list[Vector]:
-        return self.vector_store.page_vectors(store, brain_id, limit=limit, offset=offset)
+        read_all = getattr(self.vector_store, "all_vectors", None)
+        if read_all is not None:
+            return read_all(store, brain_id, page_size)
+        rows: list[Vector] = []
+        while True:
+            page = self.vector_store.page_vectors(
+                store, brain_id, limit=page_size, offset=len(rows)
+            )
+            rows.extend(page)
+            if len(page) < page_size:
+                return rows
 
     def vector_dimension(self, store: str, brain_id: str = "default") -> Optional[int]:
         method = getattr(self.vector_store, "vector_dimension", None)

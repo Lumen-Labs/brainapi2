@@ -203,15 +203,10 @@ class BrainMergeService:
         )
 
     def _vector_pages(self, brain_id: str) -> dict[str, list[Vector]]:
-        pages: dict[str, list[Vector]] = {}
-        for store in VECTOR_STORES:
-            pages[store] = collect_pages(
-                lambda limit, offset, store=store: self.vectors.page_vectors(
-                    store, brain_id, limit=limit, offset=offset
-                ),
-                self.page_size,
-            )
-        return pages
+        return {
+            store: self.vectors.all_vectors(store, brain_id, self.page_size)
+            for store in VECTOR_STORES
+        }
 
     def _dimensions(self, brain_id: str, vectors: dict[str, list[Vector]]) -> dict[str, Optional[int]]:
         dimensions: dict[str, Optional[int]] = {}
