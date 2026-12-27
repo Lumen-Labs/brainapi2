@@ -2,7 +2,6 @@ import os
 import sys
 import threading
 from contextlib import contextmanager
-from unittest.mock import patch
 
 import psycopg2.errors
 import pytest
@@ -45,6 +44,12 @@ from src.lib.postgresql._provisioning import is_schema_creation_race
 from src.lib.postgresql.graph_store import PostgreSQLGraphStore
 
 
+def _schema_pool(brain_id, *, write):
+    assert brain_id == "brand-new"
+    assert write is True
+    return object()
+
+
 def test_is_schema_creation_race_recognizes_undefined_table():
     assert is_schema_creation_race(
         psycopg2.errors.UndefinedTable("relation kg_nodes does not exist")
@@ -67,9 +72,7 @@ def test_ensure_brain_schema_retries_undefined_table(monkeypatch):
         def execute(self, sql):
             calls["n"] += 1
             if calls["n"] == 1:
-                raise psycopg2.errors.UndefinedTable(
-                    "relation kg_nodes does not exist"
-                )
+                raise psycopg2.errors.UndefinedTable("relation kg_nodes does not exist")
 
         def __enter__(self):
             return self
@@ -94,13 +97,9 @@ def test_ensure_brain_schema_retries_undefined_table(monkeypatch):
     monkeypatch.setattr(
         "src.lib.postgresql.graph_store.ensure_brain_database", lambda brain_id: None
     )
-    monkeypatch.setattr(
-        "src.lib.postgresql.graph_store.get_brain_pool", lambda brain_id: object()
-    )
+    monkeypatch.setattr("src.lib.postgresql.graph_store.get_brain_pool", _schema_pool)
     monkeypatch.setattr("src.lib.postgresql.graph_store.borrow", fake_borrow)
-    monkeypatch.setattr(
-        "src.lib.postgresql.graph_store.config.search_enabled", False
-    )
+    monkeypatch.setattr("src.lib.postgresql.graph_store.config.search_enabled", False)
     monkeypatch.setattr("src.lib.postgresql.graph_store.time.sleep", lambda _s: None)
 
     store._ensure_brain_schema("brand-new")
@@ -142,13 +141,9 @@ def test_ensure_brain_schema_reraises_after_retries(monkeypatch):
     monkeypatch.setattr(
         "src.lib.postgresql.graph_store.ensure_brain_database", lambda brain_id: None
     )
-    monkeypatch.setattr(
-        "src.lib.postgresql.graph_store.get_brain_pool", lambda brain_id: object()
-    )
+    monkeypatch.setattr("src.lib.postgresql.graph_store.get_brain_pool", _schema_pool)
     monkeypatch.setattr("src.lib.postgresql.graph_store.borrow", fake_borrow)
-    monkeypatch.setattr(
-        "src.lib.postgresql.graph_store.config.search_enabled", False
-    )
+    monkeypatch.setattr("src.lib.postgresql.graph_store.config.search_enabled", False)
     monkeypatch.setattr("src.lib.postgresql.graph_store.time.sleep", lambda _s: None)
 
     with pytest.raises(psycopg2.errors.DuplicateTable):
