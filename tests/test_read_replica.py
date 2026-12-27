@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 import pytest
@@ -201,6 +202,37 @@ def test_revision_headers_on_reads(monkeypatch):
     assert cached.status_code == 304
 
 
+def test_slow_revision_cannot_delay_search_or_send_a_stale_etag(monkeypatch):
+    from src.services.api.middlewares import revision_headers as middleware
+
+    started = Event()
+    release = Event()
+
+    def slow_lookup(brain_id):
+        started.set()
+        release.wait(timeout=2)
+        return 42
+
+    monkeypatch.setattr(middleware, "get_published_revision", slow_lookup)
+    monkeypatch.setattr(middleware, "_REVISION_TIMEOUT_SECONDS", 0.1)
+    app = _replica_app()
+
+    @app.middleware("http")
+    async def attach_brain(request, call_next):
+        request.state.brain_id = "demo"
+        return await call_next(request)
+
+    with TestClient(app) as client:
+        try:
+            response = client.post("/memory/find")
+            assert started.is_set()
+            assert response.status_code == 200
+            assert "X-Brain-Revision" not in response.headers
+            assert "ETag" not in response.headers
+        finally:
+            release.set()
+
+
 def test_snapshot_manifest_requires_brain_id(tmp_path: Path):
     manifest = tmp_path / "manifest.json"
     manifest.write_text(json.dumps({"database": "brain_demo"}), encoding="utf-8")
@@ -210,8 +242,9 @@ def test_snapshot_manifest_requires_brain_id(tmp_path: Path):
 
 def test_mcp_write_tool_rejected_on_replica(monkeypatch):
     monkeypatch.setenv("READ_ONLY_REPLICA", "true")
-    from src.services.mcp.executor import execute_mcp_tool
     import asyncio
+
+    from src.services.mcp.executor import execute_mcp_tool
 
     result = asyncio.run(
         execute_mcp_tool("brainapi_remember", {"fact": "x"}, brain_pat="token")
@@ -233,7 +266,9 @@ def _postgres_available() -> bool:
         )
         conn.close()
         return True
-    except Exception:
+    except ImportError:
+        return False
+    except psycopg2.Error:
         return False
 
 
