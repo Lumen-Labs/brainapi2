@@ -129,6 +129,34 @@ Only HTTP 404/410 pages are retired. Previously seen pages that are not linked i
 
 Disabling or deleting a spec during a run is kept when the run finishes.
 
+## Read replicas and published revisions
+
+Light-profile brains live in one Postgres database per brain (`brain_<id>`). Cross-region reads should ship that committed database, then serve retrieval from a read-only engine.
+
+Environment:
+
+- `READ_ONLY_REPLICA` defaults to `false`. When `true`, API and MCP serve reads, `/health` and `/ready` report `role=read_only`, and writes return HTTP 405 with error code `read_only_replica`. Do not start Celery workers on that host.
+- `POSTGRES_READ_URL` is optional. When set, retrieval queries use that Postgres URL. When unset, reads use `POSTGRES_HOST`.
+
+Cache contract for the control plane:
+
+- `GET /retrieve/revision` returns `{brain_id, revision, etag}`.
+- Successful brain-scoped reads include `X-Brain-Revision` and `ETag`.
+- Key cached `find_memory` / retrieval responses by `(brain_id, revision, query_hash)`.
+- The revision advances when a committed write, ingest publication, source-sync apply, or brain clear changes retrieval state.
+
+Snapshot commands:
+
+```sh
+brainapi replica export --brain-id demo --out /tmp/brain-demo
+brainapi replica import --in /tmp/brain-demo
+brainapi replica check-replication --brain-id demo
+brainapi replica prepare-replication --brain-id demo
+brainapi replica revision --brain-id demo
+```
+
+`CREATE DATABASE` is not replicated. Create or import the brain database on the regional Postgres before starting a logical subscription. Prefer snapshot export/import unless both regions already share a prepared publication.
+
 ## Spreadsheets
 
 Leave `SPREADSHEET_EXPERIMENT_BRAINS` empty to keep spreadsheet import off. Set it to a comma-separated list of brain keys, or `*`, only when that host should enable it.

@@ -7,7 +7,12 @@ from urllib.parse import urljoin
 import httpx
 
 from src.adapters.interfaces.crawler import CrawledPage, CrawlerClient, CrawlRequest
-from src.lib.crawler.cleaned import cleaned_title, format_cleaned_page, cleaned_sections
+from src.lib.crawler.cleaned import (
+    cleaned_areas,
+    cleaned_sections,
+    cleaned_title,
+    format_cleaned_page,
+)
 from src.lib.crawler.errors import (
     CrawlerConfigError,
     CrawlerFailedError,
@@ -20,6 +25,24 @@ TERMINAL_CLEANUP_STATUSES = {"completed", "failed", "skipped"}
 POLL_INTERVAL_START = 1.0
 POLL_INTERVAL_CAP = 5.0
 PAGE_LIMIT = 100
+DEFAULT_POLL_TIMEOUT_SECONDS = 900.0
+POLL_TIMEOUT_CAP_SECONDS = 3600.0
+POLL_TIMEOUT_SECONDS_PER_PAGE = 4.0
+POLL_TIMEOUT_CLEANUP_SECONDS = 300.0
+
+
+def effective_poll_timeout_seconds(
+    max_pages: int,
+    base_timeout_seconds: float = DEFAULT_POLL_TIMEOUT_SECONDS,
+) -> float:
+    """Return the poll deadline for a crawl of ``max_pages`` pages."""
+    base = float(base_timeout_seconds)
+    if base <= 0:
+        return base
+    pages = max(1, int(max_pages or 1))
+    needed = pages * POLL_TIMEOUT_SECONDS_PER_PAGE + POLL_TIMEOUT_CLEANUP_SECONDS
+    timeout = max(base, needed)
+    return min(timeout, max(POLL_TIMEOUT_CAP_SECONDS, base))
 
 
 class LumenCrawlerClient(CrawlerClient):
@@ -62,7 +85,14 @@ class LumenCrawlerClient(CrawlerClient):
             raise CrawlerConfigError("LUMEN_CRAWLER_KEY is not set")
         with self._client() as client:
             crawl_id = self._create_crawl(client, request)
-            self._poll_until_cleaned(client, crawl_id, request.on_progress)
+            self._poll_until_cleaned(
+                client,
+                crawl_id,
+                request.on_progress,
+                timeout_seconds=effective_poll_timeout_seconds(
+                    request.max_pages, self.poll_timeout_seconds
+                ),
+            )
             return self._list_cleaned_pages(client, crawl_id)
 
     def _create_crawl(self, client: httpx.Client, request: CrawlRequest) -> str:
@@ -75,6 +105,8 @@ class LumenCrawlerClient(CrawlerClient):
         }
         if request.allowed_path_prefixes:
             body["allowed_path_prefixes"] = request.allowed_path_prefixes
+        if request.known_pages:
+            body["known_pages"] = [page.model_dump() for page in request.known_pages]
         response = client.post(
             self._url("/v1/crawls"),
             headers=self._headers(request.idempotency_key),
@@ -87,8 +119,11 @@ class LumenCrawlerClient(CrawlerClient):
             raise CrawlerFailedError("Crawler did not return a crawl id")
         return str(crawl_id)
 
-    def _poll_until_cleaned(self, client: httpx.Client, crawl_id: str, on_progress=None) -> None:
-        deadline = self._monotonic() + self.poll_timeout_seconds
+    def _poll_until_cleaned(
+        self, client: httpx.Client, crawl_id: str, on_progress=None, timeout_seconds=None
+    ) -> None:
+        timeout = self.poll_timeout_seconds if timeout_seconds is None else timeout_seconds
+        deadline = self._monotonic() + timeout
         interval = POLL_INTERVAL_START
         while True:
             response = client.get(
@@ -156,9 +191,17 @@ class LumenCrawlerClient(CrawlerClient):
             if not fallback_url:
                 return None
             return CrawledPage(url=str(fallback_url), text="", title=item.get("title"),
-                status_code=item.get("status_code"), skip_reason=reason)
+                status_code=item.get("status_code"), skip_reason=reason,
+                requested_url=item.get("url"))
         if not item.get("ok"):
             return skipped("The crawler could not read this page")
+        if item.get("unchanged") is True and fallback_url:
+            return CrawledPage(
+                url=str(fallback_url), canonical_url=item.get("canonical_url"),
+                requested_url=item.get("url"), title=item.get("title"), text="",
+                content_hash=item.get("content_hash"), status_code=item.get("status_code"),
+                unchanged=True,
+            )
         cleaned = item.get("cleaned")
         if not isinstance(cleaned, dict):
             return skipped("Cleaned content is unavailable")
@@ -178,6 +221,7 @@ class LumenCrawlerClient(CrawlerClient):
             page_type=cleaned.get("page_type"), text=text,
             content_hash=item.get("content_hash"), status_code=item.get("status_code"),
             sections=sections, skip_reason=None if sections else "No readable content",
+            requested_url=item.get("url"), areas=cleaned_areas(cleaned),
         )
 
     def _raise_for_status(self, response: httpx.Response) -> None:

@@ -273,6 +273,9 @@ def classify_crawl_pages(
     for page in pages:
         seen += 1
         key = page_source_key(page)
+        if getattr(page, "unchanged", False) and key:
+            live_keys.append(key)
+            continue
         if page_is_gone(page):
             if key:
                 gone_keys.append(key)

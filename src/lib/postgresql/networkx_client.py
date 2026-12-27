@@ -46,6 +46,9 @@ class NetworkXGraphClient(GraphClient):
     def __init__(self):
         self._store = PostgreSQLGraphStore()
 
+    def _brain_lock(self, brain_id: str):
+        return self._store._brain_lock(brain_id)
+
     def ensure_database(self, database: str) -> None:
         self._store.ensure_database(database)
 
@@ -152,6 +155,7 @@ class NetworkXGraphClient(GraphClient):
 
             identification_dict: dict[str, Any] = {"uuid": node.uuid, "name": node.name}
             merged_metadata = {**(metadata or {}), **(node.metadata or {})}
+            merged_metadata.pop("_created_this_write", None)
             all_properties: dict[str, Any] = without_reserved_verification_keys(
                 {
                     **(node.properties or {}),
@@ -179,12 +183,22 @@ class NetworkXGraphClient(GraphClient):
                 if getattr(node, attr, None) is not None:
                     all_properties[attr] = getattr(node, attr)
             all_properties["uuid"] = node.uuid
-            self._store.merge_node(
+            merged = self._store.merge_node(
                 brain_id,
                 cleaned_labels,
                 identification_dict,
                 all_properties,
             )
+            if isinstance(merged, tuple):
+                created = bool(merged[1])
+            else:
+                created = False
+            returned_metadata = {
+                k: v
+                for k, v in {**(node.metadata or {}), **(metadata or {})}.items()
+                if k != "_created_this_write"
+            }
+            returned_metadata["_created_this_write"] = created
             added_nodes.append(
                 Node(
                     uuid=node.uuid,
@@ -195,7 +209,7 @@ class NetworkXGraphClient(GraphClient):
                         **(node.properties or {}),
                         **original_type_properties(node.labels),
                     },
-                    metadata={**(node.metadata or {}), **(metadata or {})},
+                    metadata=returned_metadata,
                 )
             )
         if not added_nodes and last_invalid is not None:
@@ -421,7 +435,6 @@ class NetworkXGraphClient(GraphClient):
 
 
     def get_by_uuids(self, uuids: list[str], brain_id: str) -> list[Node]:
-        self._store.ensure_database(brain_id)
         brain = self._store.get_brain(brain_id)
         return [
             Node(
@@ -490,7 +503,6 @@ class NetworkXGraphClient(GraphClient):
         if len(nodes) == 0:
             return {}
         node_uuids = nodes if isinstance(nodes[0], str) else [node.uuid for node in nodes]
-        self._store.ensure_database(brain_id)
         brain = self._store.get_brain(brain_id)
         cleaned_types = self._clean_labels(of_types) if of_types else None
         records = self._store.neighbor_records_for_uuids(
@@ -638,7 +650,6 @@ class NetworkXGraphClient(GraphClient):
         query_text: Optional[str] = None,
         query_search_target: Optional[str] = "all",
     ) -> SearchRelationshipsResult:
-        self._store.ensure_database(brain_id)
         brain = self._store.get_brain(brain_id)
         text_lower = query_text.lower() if query_text else None
         from_labels = set(self._clean_labels(from_node_labels)) if from_node_labels else None
@@ -1053,7 +1064,13 @@ class NetworkXGraphClient(GraphClient):
             for prop in properties_to_remove:
                 data.pop(self._clean_property_key(prop), None)
         self._store._persist_node(brain_id, uuid, data)
-        record = self._store.node_to_record(brain, uuid)
+        with self._brain_lock(brain_id):
+            brain = self._store.get_brain(brain_id)
+            if uuid not in brain.graph:
+                return None
+            brain.graph.nodes[uuid].clear()
+            brain.graph.nodes[uuid].update(data)
+            record = self._store.node_to_record(brain, uuid)
         return Node(
             uuid=record.get("uuid", "") or "",
             name=record.get("name", "") or "",
@@ -1117,18 +1134,17 @@ class NetworkXGraphClient(GraphClient):
         if depth < 1:
             return []
         node_uuid = node.uuid if isinstance(node, Node) else node
-        return self._get_neighborhood_recursive(node_uuid, depth, brain_id, set())
+        brain = self._store.get_brain(brain_id)
+        return self._get_neighborhood_recursive(node_uuid, depth, brain, set())
 
 
     def _get_neighborhood_recursive(
-        self, node_uuid: str, depth: int, brain_id: str, path_visited: set[str]
+        self, node_uuid: str, depth: int, brain, path_visited: set[str]
     ) -> list[dict]:
         if depth < 1 or node_uuid in path_visited:
             return []
         path_visited = path_visited.copy()
         path_visited.add(node_uuid)
-        self._store.ensure_database(brain_id)
-        brain = self._store.get_brain(brain_id)
         records = self._store.neighborhood_records(brain, node_uuid)
         neighbors = []
         for record in records:
@@ -1159,7 +1175,7 @@ class NetworkXGraphClient(GraphClient):
                 amount=record.get("rel_amount"),
             )
             nested_neighbors = self._get_neighborhood_recursive(
-                neighbor_node_uuid, depth - 1, brain_id, path_visited
+                neighbor_node_uuid, depth - 1, brain, path_visited
             )
             neighbors.append(
                 {
@@ -1275,7 +1291,6 @@ class NetworkXGraphClient(GraphClient):
         if len(nodes) == 0:
             return []
         node_uuids = nodes if isinstance(nodes[0], str) else [node.uuid for node in nodes]
-        self._store.ensure_database(brain_id)
         brain = self._store.get_brain(brain_id)
         results = []
         as_of_dt = None
@@ -1365,7 +1380,7 @@ class NetworkXGraphClient(GraphClient):
 
 
     def nodes_and_edges_citing(self, brain_id: str, chunk_ids: list[str], edge_uuids: list[str]):
-        self._store.ensure_database(brain_id)
+        self._store._invalidate_graph_counts(brain_id)
         brain = self._store.get_brain(brain_id)
         wanted = {str(item) for item in chunk_ids if item}
         known_edges = {str(item) for item in edge_uuids if item}
@@ -1419,6 +1434,11 @@ class NetworkXGraphClient(GraphClient):
     def remove_nodes(self, uuids: list[str], brain_id: str) -> list[Node]:
         self._store.ensure_database(brain_id)
         records = self._store.delete_nodes_by_uuids(brain_id, uuids)
+        return [Node(**record.get("node", {})) for record in records]
+
+    def remove_orphan_nodes(self, uuids: list[str], brain_id: str) -> list[Node]:
+        self._store.ensure_database(brain_id)
+        records = self._store.delete_orphan_nodes_by_uuids(brain_id, uuids)
         return [Node(**record.get("node", {})) for record in records]
 
     def list_incident_relationship_uuids(self, uuids: list[str], brain_id: str) -> dict[str, list[str]]:
@@ -1618,6 +1638,9 @@ class NetworkXGraphClient(GraphClient):
         brain = self._store.get_brain(brain_id)
         rows: list[tuple[str, str, str, str]] = []
         for source, target, _key, edge_data in brain.graph.edges(keys=True, data=True):
+            # An unresolved identity is not evidence that two real events are linked.
+            if "IDENTITY_PLACEHOLDER" in (source, target):
+                continue
             rel_name = str(edge_data.get("rel_type") or edge_data.get("name") or "")
             source_labels = brain.labels(source)
             target_labels = brain.labels(target)
@@ -1672,6 +1695,9 @@ class NetworkXGraphClient(GraphClient):
         touched_set = set(touched)
         rows: list[tuple[str, str, str, str]] = []
         for source, target, _key, edge_data in brain.graph.edges(keys=True, data=True):
+            # An unresolved identity is not evidence that two real events are linked.
+            if "IDENTITY_PLACEHOLDER" in (source, target):
+                continue
             rel_name = str(edge_data.get("rel_type") or edge_data.get("name") or "")
             source_labels = brain.labels(source)
             target_labels = brain.labels(target)
@@ -1883,10 +1909,35 @@ class NetworkXGraphClient(GraphClient):
             "labels": list(brain.labels(node_uuid)),
         }
 
+    def read_scope(self, brain_id: str):
+        return self._store.read_scope(brain_id)
+
+    def get_fact_records(self, fact_ids: list[str], brain_id: str) -> dict[str, dict]:
+        """Hydrate a set of candidates with one graph lookup and edge scan."""
+        remaining = set(fact_ids) - {""}
+        if not remaining:
+            return {}
+        brain = self._store.get_brain(brain_id)
+        rows = {}
+        for source, target, key, edge_data in brain.graph.edges(keys=True, data=True):
+            matches = remaining.intersection((key, str(edge_data.get("uuid") or "")))
+            if matches:
+                row = self._relationship_fact_row(brain, source, target, key, edge_data)
+                for fact_id in matches:
+                    rows[fact_id] = row
+                remaining.difference_update(matches)
+                if not remaining:
+                    break
+        from src.core.verification.facts import node_is_verifiable_event
+
+        for fact_id in remaining:
+            if fact_id in brain.graph and node_is_verifiable_event(brain.labels(fact_id)):
+                rows[fact_id] = self._node_fact_row(brain, fact_id)
+        return rows
+
     def get_fact_record(self, fact_id: str, brain_id: str) -> Optional[dict]:
         if not fact_id:
             return None
-        self._store.ensure_database(brain_id)
         brain = self._store.get_brain(brain_id)
         for source, target, key, edge_data in brain.graph.edges(keys=True, data=True):
             if self._edge_matches_uuid(key, edge_data, fact_id):

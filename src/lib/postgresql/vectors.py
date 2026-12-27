@@ -24,6 +24,7 @@ from src.config import config
 from src.constants.embeddings import EMBEDDING_STORES_SIZES, Vector
 from src.lib.postgresql.read_query import READ_QUERY_TIMEOUT_MS
 
+from .write_track import WriteTrackingConnection
 from ._provisioning import (
     borrow,
     clear_brain_database,
@@ -163,7 +164,7 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
         self._ensure_extension(brain_id)
         with borrow(get_brain_pool(brain_id)) as conn:
             register_vector(conn)
-            yield conn
+            yield WriteTrackingConnection(conn, brain_id)
 
     def _ensure_extension(self, brain_id: str) -> None:
         if brain_id in self._brain_extensions_ready:
@@ -171,8 +172,13 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
         with self._lock:
             if brain_id in self._brain_extensions_ready:
                 return
+            from src.core.read_replica.mode import is_read_only_replica
+
+            if is_read_only_replica():
+                self._brain_extensions_ready.add(brain_id)
+                return
             ensure_brain_database(brain_id)
-            with borrow(get_brain_pool(brain_id)) as conn:
+            with borrow(get_brain_pool(brain_id, write=True)) as conn:
                 with conn.cursor() as cur:
                     cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
                 conn.commit()
@@ -180,6 +186,9 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
 
     def clear_brain_data(self, brain_id: str) -> None:
         clear_brain_database(brain_id, table_prefixes=("vectors_",))
+        from src.core.read_replica.revision import bump_published_revision
+
+        bump_published_revision(brain_id)
 
     def _ensure_store(self, store: str, brain_id: str) -> None:
         if store not in EMBEDDING_STORES_SIZES:
@@ -189,6 +198,11 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
             return
         with self._lock:
             if key in self._initialized_stores:
+                return
+            from src.core.read_replica.mode import is_read_only_replica
+
+            if is_read_only_replica():
+                self._initialized_stores.add(key)
                 return
             dimension = EMBEDDING_STORES_SIZES[store]
             table = self._store_table(store)

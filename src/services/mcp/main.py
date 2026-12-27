@@ -53,7 +53,7 @@ from src.core.verification.service import (
     list_fact_records,
     require_state,
 )
-from src.services.mcp.intent_tools import register_intent_tools
+from src.services.mcp.intent_tools import SERVER_INSTRUCTIONS, register_intent_tools
 from src.services.mcp.oauth_provider import BrainapiMcpOAuthProvider
 from src.services.mcp.prompt import HISTORY_NAVIGATION_GUIDE
 from src.services.mcp.errors import McpToolError, raise_if_tool_error_result
@@ -151,6 +151,7 @@ if _oauth_issuer:
     _doc_url = os.getenv("MCP_OAUTH_SERVICE_DOCUMENTATION_URL", "").strip()
     mcp = FastMCP(
         "brainapi-mcp",
+        instructions=SERVER_INSTRUCTIONS,
         stateless_http=True,
         host="0.0.0.0",
         auth_server_provider=oauth_provider,
@@ -166,7 +167,12 @@ if _oauth_issuer:
         ),
     )
 else:
-    mcp = FastMCP("brainapi-mcp", stateless_http=True, host="0.0.0.0")
+    mcp = FastMCP(
+        "brainapi-mcp",
+        instructions=SERVER_INSTRUCTIONS,
+        stateless_http=True,
+        host="0.0.0.0",
+    )
 
 register_intent_tools(mcp)
 

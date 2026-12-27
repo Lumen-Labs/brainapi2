@@ -84,8 +84,15 @@ CURRENT_EXAMPLES: tuple[str, ...] = (
     "अभी यहाँ क्या लिखा है",
 )
 
+_BEFORE_QUESTION = (
+    r"\b(?:what|who|where|when|which|how)\b[^?.!]{0,80}\b(?:was|were|did)\b[^?.!]{0,80}\bbefore\s*(?:[?.!,]|$)"
+    r"|\b(?:what|who|where|when|which|how much|how many) (?:was|were) (?:the|its|their|your|our|his|her)"
+    r" (?:previous|prior|former|old|earlier)\b"
+)
 _HISTORY_LEXICAL = re.compile(
     r"(?i)("
+    + _BEFORE_QUESTION
+    + r"|"
     r"\b(?:list|give|reconstruct|recall|walk).{0,80}\b(?:order|sequence|chronolog)"
     r"|\bthe order in which\b"
     r"|\bin (?:which|what) order\b"
@@ -137,6 +144,8 @@ _CURRENT_VALUE_RE = re.compile(
 )
 _STRONG_HISTORY_RE = re.compile(
     r"(?i)("
+    + _BEFORE_QUESTION
+    + r"|"
     r"\bthe order in which\b"
     r"|\bin (?:which|what) order\b"
     r"|\bprogress in order\b"

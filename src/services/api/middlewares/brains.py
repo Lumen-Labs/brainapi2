@@ -47,6 +47,7 @@ class BrainMiddleware(BaseHTTPMiddleware):
     excluded_prefixes: set[str] = {"/console", "/docs", "/redoc", "/demo"}
     brain_exempt_paths: set[str] = {
         "/health",
+        "/ready",
         "/openapi.json",
         "/meta/login-info",
     }

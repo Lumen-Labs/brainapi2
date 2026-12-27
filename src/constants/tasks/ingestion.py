@@ -87,6 +87,10 @@ class IngestionTaskArgs(BaseModel):
             "Used to resolve relative dates like 'yesterday' into absolute dates."
         ),
     )
+    crawl_revision: bool = Field(
+        default=False,
+        description="A later crawl of the same section replaces the earlier one.",
+    )
     revision_override: bool = Field(
         default=False,
         strict=True,

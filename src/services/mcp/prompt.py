@@ -25,12 +25,13 @@ MCP_TOOL_SPECS: list[dict[str, object]] = [
     },
     {
         "name": "brainapi_remember",
-        "description": "Remember a fact. Writes it unverified. source_key rewrites supersede the previous version.",
+        "description": "Remember a fact. Compares it with stored facts, then writes it unverified. source_key rewrites supersede the previous version.",
         "parameters": {
             "fact": "str",
             "source": "str — document name or URL",
             "valid_from": "str ISO-8601 (optional)",
             "source_key": "str (optional)",
+            "separate_from": "list of fact_id (optional; confirms the fact is separate)",
             "brain_id": "str (optional; default from OAuth token)",
         },
     },

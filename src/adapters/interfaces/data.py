@@ -50,6 +50,9 @@ class DataClient(ABC):
     ) -> None:
         raise NotImplementedError("mark_text_chunks_superseded method not implemented")
 
+    def reopen_text_chunks(self, ids: List[str], brain_id: str) -> None:
+        raise NotImplementedError("reopen_text_chunks method not implemented")
+
     def fill_text_chunk_validity(
         self, chunk_id: str, brain_id: str, patch: dict[str, Any]
     ) -> None:

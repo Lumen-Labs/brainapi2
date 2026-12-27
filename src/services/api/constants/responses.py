@@ -272,6 +272,8 @@ class IngestionCapabilitiesResponse(BaseModel):
     progressive: bool
     version: str
     concurrency: int
+    url_sync: Optional[str] = None
+    agent_memory: Optional[str] = None
 
 
 class IngestionActivityResponse(RootModel[dict[str, JsonValue]]):

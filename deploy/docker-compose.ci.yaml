@@ -12,6 +12,11 @@ x-ci-model-environment: &ci-model-environment
   CONTEXT_PASSAGE_MODE: dense
 
 services:
+  # The exercise and restore checks use HTTP on localhost. Leave the runner's
+  # HTTPS port alone and keep the test listener off external interfaces.
+  nginx:
+    ports: !override ["127.0.0.1:80:80"]
+
   embedding-stub:
     image: python:3.11.14-slim-bookworm
     command: [python, /stub.py]

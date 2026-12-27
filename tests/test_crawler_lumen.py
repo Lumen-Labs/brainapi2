@@ -8,7 +8,10 @@ import pytest
 from src.adapters.crawler import CrawlerAdapter
 from src.adapters.interfaces.crawler import CrawlRequest, CrawledPage
 from src.lib.crawler.cleaned import format_cleaned_page
-from src.lib.crawler.client_lumen import LumenCrawlerClient
+from src.lib.crawler.client_lumen import (
+    LumenCrawlerClient,
+    effective_poll_timeout_seconds,
+)
 from src.lib.crawler.errors import (
     CrawlerConfigError,
     CrawlerFailedError,
@@ -273,6 +276,47 @@ def test_timeout_cancels_running_crawl():
     assert cancelled["n"] == 1
 
 
+def test_poll_timeout_scales_with_max_pages_and_honors_override_and_cap():
+    """Scale the crawl poll deadline with page count, env base, and the cap."""
+    assert effective_poll_timeout_seconds(10) == 900
+    assert effective_poll_timeout_seconds(250) == 1300
+    assert effective_poll_timeout_seconds(250, base_timeout_seconds=1800) == 1800
+    assert effective_poll_timeout_seconds(10, base_timeout_seconds=1800) == 1800
+    assert effective_poll_timeout_seconds(999) == 3600
+    assert effective_poll_timeout_seconds(999, base_timeout_seconds=7200) == 7200
+    assert effective_poll_timeout_seconds(250, base_timeout_seconds=0) == 0
+
+
+def test_large_crawl_waits_past_default_timeout_before_cancelling():
+    """Keep polling a 250-page crawl past the historical 900s default."""
+    cancelled_at = {"t": None}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/cancel"):
+            cancelled_at["t"] = clock.now
+            return _json(request, 200, {"id": CRAWL_ID, "status": "cancelled"})
+        if request.method == "POST":
+            return _json(request, 202, {"id": CRAWL_ID, "status": "queued"})
+        return _json(
+            request,
+            200,
+            {"id": CRAWL_ID, "status": "running", "cleanup": {"status": "pending"}},
+        )
+
+    clock = FakeClock()
+    client = LumenCrawlerClient(
+        api_key="lc_live_test",
+        transport=httpx.MockTransport(handler),
+        poll_timeout_seconds=900,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+    )
+    with pytest.raises(CrawlerTimeoutError):
+        client.crawl_pages(_request().model_copy(update={"max_pages": 250}))
+    assert cancelled_at["t"] >= 1300
+    assert cancelled_at["t"] < 1300 + 5
+
+
 def test_adapter_delegates_crawl_pages():
     adapter = CrawlerAdapter()
     page = CrawledPage(url="https://example.com/", text="Title: Home")
@@ -285,3 +329,36 @@ def test_adapter_delegates_crawl_pages():
     adapter.add_client(FakeClient())
     result = adapter.crawl_pages(_request())
     assert result == [page]
+
+
+def test_known_pages_are_sent_and_unchanged_pages_keep_their_address():
+    from src.adapters.interfaces.crawler import KnownPage
+
+    sent = []
+
+    def handler(request):
+        if request.method == "POST":
+            sent.append(json.loads(request.content))
+            return httpx.Response(202, json={"id": CRAWL_ID, "status": "completed", "cleanup": {"status": "completed"}})
+        if request.url.path.endswith("/pages"):
+            return httpx.Response(200, json={"items": [{
+                "url": "https://example.com/a", "canonical_url": "https://example.com/b", "ok": True,
+                "status_code": 200, "content_hash": "h1", "unchanged": True,
+            }], "next_cursor": None})
+        return httpx.Response(200, json={"id": CRAWL_ID, "status": "completed", "cleanup": {"status": "completed"}})
+
+    client = LumenCrawlerClient(
+        endpoint="https://crawler.test", api_key="k", transport=httpx.MockTransport(handler))
+    request = _request().model_copy(update={"known_pages": [KnownPage(url="https://example.com/b", content_hash="h1")]})
+    pages = list(client.crawl_pages(request))
+    assert sent[0]["known_pages"] == [{"url": "https://example.com/b", "content_hash": "h1"}]
+    assert pages[0].unchanged and pages[0].requested_url == "https://example.com/a"
+
+
+def test_sync_requires_progressive_and_a_source():
+    from pydantic import ValidationError
+    from src.services.api.constants.requests import IngestionUrlRequestBody
+
+    with pytest.raises(ValidationError):
+        IngestionUrlRequestBody(url="https://example.com", sync=True)
+    assert IngestionUrlRequestBody(url="https://example.com", sync=True, progressive=True, source_id="s1").sync

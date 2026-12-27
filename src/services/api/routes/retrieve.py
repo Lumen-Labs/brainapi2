@@ -13,10 +13,12 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from src.config import config
 from src.core.auth.scopes import has_verification_scope
 from src.core.intent.models import RecallResult
 from src.core.intent.service import recall_facts
+from src.core.read_replica.revision import format_etag, get_published_revision
 from src.services.api.dependencies import (
     get_auth_principal,
     get_auth_scopes,
@@ -124,6 +126,23 @@ from src.services.api.routes.explore import explore_router
 
 retrieve_router = APIRouter(prefix="/retrieve", tags=["retrieve"])
 retrieve_router.include_router(explore_router)
+
+
+class PublishedRevisionResponse(BaseModel):
+    brain_id: str
+    revision: int
+    etag: str
+
+
+@retrieve_router.get("/revision", response_model=PublishedRevisionResponse)
+def get_revision(brain_id: str = Depends(get_brain_id)):
+    """Return the published read revision used as a cache watermark / ETag."""
+    revision = get_published_revision(brain_id)
+    return PublishedRevisionResponse(
+        brain_id=brain_id,
+        revision=revision,
+        etag=format_etag(revision),
+    )
 
 
 @retrieve_router.get("/recall", response_model=RecallResult)

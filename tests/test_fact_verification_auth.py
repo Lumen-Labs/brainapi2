@@ -798,10 +798,10 @@ class SystemUsageContextActorTests(unittest.TestCase):
         client = NetworkXGraphClient.__new__(NetworkXGraphClient)
         store = PostgreSQLGraphStore.__new__(PostgreSQLGraphStore)
         store._brains = {}
-        store._brains_lock = __import__("threading").RLock()
+        store._brain_locks = {}
+        store._brain_locks_guard = __import__("threading").Lock()
         store._schema_ready = set()
         store._search_ready_brains = set()
-        store._schema_lock = __import__("threading").RLock()
         store._persist_node = MagicMock()
         store._persist_relationship = MagicMock()
         store.ensure_database = lambda brain_id: store._brains.setdefault(

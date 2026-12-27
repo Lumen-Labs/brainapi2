@@ -1,6 +1,7 @@
 import os
 import sys
 import unittest
+from unittest.mock import Mock
 
 ENV_DEFAULTS = {
     "BRAINPAT_TOKEN": "test-token",
@@ -82,6 +83,44 @@ class NetworkXEventCentricTests(unittest.TestCase):
         client = object.__new__(NetworkXGraphClient)
         client._store = _FakeStore(_build_brain())
         return client
+
+    def test_hub_bridge_refresh_and_rebuild_skip_identity_placeholder(self):
+        valid = [("event-a", "event-b", "known", "Known", 1.0)]
+        for placeholder_is_event in (False, True):
+            with self.subTest(placeholder_is_event=placeholder_is_event):
+                brain = _BrainGraph("test-brain")
+                for event in ("event-a", "event-b"):
+                    brain.graph.add_node(event, labels=["Event"])
+                brain.graph.add_node("known", name="Known", labels=["Person"])
+                placeholder = "IDENTITY_PLACEHOLDER"
+                brain.graph.add_node(
+                    placeholder, labels=["Event" if placeholder_is_event else "Person"]
+                )
+                for event in ("event-a", "event-b"):
+                    brain.graph.add_edge("known", event, rel_type="MADE")
+                    if not placeholder_is_event:
+                        brain.graph.add_edge(placeholder, event, rel_type="MADE")
+                if placeholder_is_event:
+                    brain.graph.add_edge("known", placeholder, rel_type="MADE")
+                client = self._client()
+                client._store = Mock(wraps=_FakeStore(brain))
+                client._store.delete_hub_bridges_for_entities = Mock(return_value=0)
+                client._store.upsert_hub_bridges = Mock(return_value=1)
+                client._store.replace_hub_bridges = Mock(return_value=1)
+
+                self.assertEqual(
+                    client.refresh_hub_bridges_for_entities(
+                        "test-brain", ["known", placeholder]
+                    ),
+                    1,
+                )
+                client._store.upsert_hub_bridges.assert_called_once_with(
+                    "test-brain", valid
+                )
+                self.assertEqual(client.rebuild_hub_bridge_index("test-brain"), 1)
+                client._store.replace_hub_bridges.assert_called_once_with(
+                    "test-brain", valid
+                )
 
     def test_event_path_records_helper_exists(self):
         self.assertTrue(hasattr(NetworkXGraphClient, "_event_path_records"))

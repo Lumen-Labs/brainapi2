@@ -1,10 +1,26 @@
 """Public progress for independent text documents sharing one publication."""
 
 
+
+BATCH_ACTIVE = {"batch_staging", "batch_publishing", "batch_publish_partial"}
+
+
+def ingest_phase(run):
+    state = run["status"]
+    return state.removeprefix("batch_") if state in BATCH_ACTIVE else state
+
+
+def active_status(run, phase):
+    candidate = f"batch_{phase}"
+    if run.get("resolve_mode") == "batch" and candidate in BATCH_ACTIVE:
+        return candidate
+    return phase
+
+
 def public_items(run):
     from src.core.saving.effective_dates import REVISION_HINT
 
-    status = run["status"]
+    status = ingest_phase(run)
 
     def item_state(unit):
         state = unit["state"]

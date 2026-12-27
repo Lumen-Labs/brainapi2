@@ -227,7 +227,41 @@ async def search(request: SearchRequestBody) -> SearchResponse:
     return response
 
 
+def _evidence_hits(request: SearchRequestBody) -> SearchResponse:
+    from src.core.search.evidence import rank_evidence, search_terms
+
+    fetch = getattr(data_adapter.data, "search_evidence", None)
+    if config.data_db != "postgresql" or not callable(fetch):
+        raise HTTPException(
+            status_code=422,
+            detail=[{
+                "loc": ["body", "mode"],
+                "type": "value_error",
+                "msg": "Evidence search requires PostgreSQL.",
+            }],
+        )
+    with profile_stage("search.evidence.candidates"):
+        rows = fetch(search_terms(request.query), request.brain_id)
+    with profile_stage("search.evidence.rank", chunks=len(rows)):
+        ranked = rank_evidence(request.query, rows, request.k)
+    return SearchResponse(
+        hits=[
+            SearchHit(
+                id=chunk_id,
+                channel=PASSAGES_CHANNEL,
+                score=score,
+                scores=SearchHitScores(rerank=score),
+                snippet=snippet,
+            )
+            for chunk_id, score, snippet in ranked
+        ]
+    )
+
+
 async def _search(request: SearchRequestBody) -> SearchResponse:
+    if request.mode == "evidence":
+        return await asyncio.to_thread(_evidence_hits, request)
+
     from src.core.saving.source_passages import screen_passage_hits
     from src.core.saving.validity import InvalidAsOf, optional_instant
 

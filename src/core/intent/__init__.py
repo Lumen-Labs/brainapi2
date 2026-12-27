@@ -8,7 +8,13 @@ from src.core.intent.models import (
     RememberResult,
     RecallResult,
 )
-from src.core.intent.service import check_claim, correct_fact, recall_facts, remember_fact
+from src.core.intent.service import (
+    CorrectRefused,
+    check_claim,
+    correct_fact,
+    recall_facts,
+    remember_fact,
+)
 
 __all__ = [
     "BrainResolutionError",
@@ -19,6 +25,7 @@ __all__ = [
     "IntentFact",
     "RememberResult",
     "RecallResult",
+    "CorrectRefused",
     "check_claim",
     "correct_fact",
     "recall_facts",

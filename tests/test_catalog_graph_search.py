@@ -81,6 +81,7 @@ class CatalogGraphSearchUnitTests(unittest.TestCase):
         meta = embeddings.embed_text.return_value.metadata
         self.assertEqual(meta["uuid"], "sofa-1")
         self.assertEqual(meta["name"], "sofa")
+        self.assertEqual(embeddings.embed_text.return_value.id, "node:sofa-1")
         memory = ScoutEntity(type="PERSON", name="Ada", uuid="p1")
         manager.process_node_vectors(memory, "searchbenchsmoke")
         embeddings.embed_text.assert_called_with("Ada")

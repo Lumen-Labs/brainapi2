@@ -272,6 +272,15 @@ curl -X POST http://localhost:8000/retrieve/context \
 #    (optional: graph_session_ids, topics, paths; tune with max_facts / max_passages)
 ```
 
+To shorten the text you give a model, send `"context_format": "compact"` in the
+POST body. It selects verbatim evidence spans from the same retrieved pool, with
+repeated paragraphs removed and compact facts first. Set `"token_budget": 3000`
+(default in compact mode, range 1–32768, measured in `cl100k_base` tokens).
+Set `"compact_query_expansion": false` to disable the local ranking heuristics.
+Whole evidence units that do not fit can be omitted. `source_passages`,
+`triples`, `historical_context` and no-match semantics are unchanged. Existing
+clients receive the same full format unless they opt in.
+
 **Check if an entity exists:**
 
 ```sh
@@ -419,6 +428,7 @@ print(result.triples)        # the graph path used to derive it
 | ---------------------- | ------------------------------------------------------------------------------------------------ |
 | 🖥️ Local CLI (TUI)     | [`tui/README.md`](tui/README.md) — `npm install -g brainapi-tui`                                 |
 | 📖 Documentation       | [brainapi.lumen-labs.ai/docs/v2](https://brainapi.lumen-labs.ai/docs/v2)                         |
+| 📚 Self-host guide     | [`docs/self-host.md`](docs/self-host.md) — includes read-replica env vars and snapshot commands   |
 | ⚡ Quick Start Guide   | [brainapi.lumen-labs.ai/docs/v2](https://brainapi.lumen-labs.ai/docs/v2)                         |
 | 🔌 Plugin Registry     | [registry.brain-api.dev/app](https://registry.brain-api.dev/app)                                 |
 | 🛠️ Context API         | [brainapi.lumen-labs.ai/docs/v2/retrieval/context](https://brainapi.lumen-labs.ai/docs/v2/retrieval/context) |

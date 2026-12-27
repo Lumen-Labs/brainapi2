@@ -144,11 +144,11 @@ class OkapiBm25Tests(unittest.TestCase):
         store = PostgreSQLGraphStore.__new__(PostgreSQLGraphStore)
         store._schema_ready = {"brain-a"}
         store._search_ready_brains = set()
-        store._schema_lock = MagicMock()
+        store._brain_lock = MagicMock()
         with patch.object(pgdata.config, "search_enabled", False):
             store._ensure_brain_schema("brain-a")
         self.assertEqual(store._search_ready_brains, set())
-        store._schema_lock.assert_not_called()
+        store._brain_lock.assert_not_called()
 
     def test_search_schema_skipped_when_search_disabled(self):
         client = pgdata.PostgreSQLDataClient.__new__(pgdata.PostgreSQLDataClient)
