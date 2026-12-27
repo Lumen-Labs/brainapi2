@@ -50,6 +50,7 @@ class BrainMiddleware(BaseHTTPMiddleware):
         "/ready",
         "/openapi.json",
         "/meta/login-info",
+        "/system/imports",
     }
 
     async def dispatch(self, request: Request, call_next):

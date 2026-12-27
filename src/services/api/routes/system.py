@@ -24,6 +24,7 @@ from src.services.api.constants.responses import (
     ConflictKeyBackfillAcceptedResponse,
 )
 from src.services.api.errors import error_response
+from src.services.api.routes.backups import backups_router
 from src.services.brain_lifecycle import (
     BrainCleanupError,
     BrainLifecycleBusyError,
@@ -162,23 +163,4 @@ async def backfill_conflict_keys(brain_id: str):
     return await start_conflict_key_backfill_controller(brain_id)
 
 
-@system_router.post(
-    path="/brains/{brain_id}/create-backup", include_in_schema=False
-)  # TODO
-async def create_backup(brain_id: str, request: Request):
-    """
-    Creates a backup of the brain and returns a task ID
-    """
-    return _not_implemented(request, brain_id, "create-backup")
-
-
-def _not_implemented(request: Request, brain_id: str, operation: str):
-    return error_response(
-        request,
-        status_code=501,
-        detail="Not implemented",
-        code="not_implemented",
-        message=f"Brain {operation} is not implemented.",
-        resolution="Use the profile-aware deploy backup tooling where applicable.",
-        extra={"brain_id": brain_id, "operation": operation},
-    )
+system_router.include_router(backups_router)
