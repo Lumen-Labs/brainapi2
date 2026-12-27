@@ -155,7 +155,7 @@ def test_lock_brains_acquires_in_sorted_order_and_releases_in_reverse():
             events.append(f"release:{self.key}")
 
     class Redis:
-        def lock(self, key: str, timeout: int | None = None, blocking_timeout: int | None = None):
+        def lock(self, key: str, timeout: int | None = None, blocking_timeout: int | None = None, thread_local: bool = True):
             return Lock(key)
 
     lifecycle._cache.client = Redis()
@@ -176,7 +176,7 @@ def test_delete_unlocked_clears_backends_without_taking_the_lock():
     lifecycle, data = service(events)
 
     class Redis:
-        def lock(self, key: str, timeout: int | None = None, blocking_timeout: int | None = None):
+        def lock(self, key: str, timeout: int | None = None, blocking_timeout: int | None = None, thread_local: bool = True):
             events.append(f"lock:{key}")
             raise AssertionError("delete_unlocked must not take the lifecycle lock")
 
