@@ -4584,4 +4584,57 @@ class Neo4jClient(GraphClient):
         return rows, int(total)
 
 
+    def page_nodes(self, brain_id: str, *, limit: int, offset: int) -> list[Node]:
+        if limit <= 0:
+            return []
+        result = self._run_query(
+            """
+            MATCH (n)
+            WHERE n.uuid IS NOT NULL
+            RETURN n.uuid AS uuid, n.name AS name, labels(n) AS labels,
+                   n.description AS description, n.happened_at AS happened_at,
+                   n.polarity AS polarity, n.last_updated AS last_updated,
+                   n.observations AS observations, n.metadata AS metadata,
+                   properties(n) AS properties
+            ORDER BY n.uuid
+            SKIP $offset LIMIT $limit
+            """,
+            brain_id,
+            {"offset": offset, "limit": limit},
+        )
+        return [self._node_from_stored_fields(record) for record in result.records]
+
+    def page_relationships(self, brain_id: str, *, limit: int, offset: int) -> list[dict]:
+        from src.lib.graph_records import relationship_from_parts
+
+        if limit <= 0:
+            return []
+        result = self._run_query(
+            """
+            MATCH (a)-[r]->(b)
+            RETURN r.uuid AS uuid, type(r) AS name, a.uuid AS source_uuid,
+                   b.uuid AS target_uuid, r.description AS description,
+                   r.flow_key AS flow_key, properties(r) AS properties
+            ORDER BY r.uuid
+            SKIP $offset LIMIT $limit
+            """,
+            brain_id,
+            {"offset": offset, "limit": limit},
+        )
+        relationships = []
+        for record in result.records:
+            relationships.append(
+                relationship_from_parts(
+                    uuid=record["uuid"],
+                    name=record["name"],
+                    source_uuid=record["source_uuid"],
+                    target_uuid=record["target_uuid"],
+                    description=record["description"],
+                    flow_key=record["flow_key"],
+                    properties=dict(record["properties"] or {}),
+                )
+            )
+        return relationships
+
+
 _neo4j_client = Neo4jClient()

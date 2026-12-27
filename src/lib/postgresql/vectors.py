@@ -700,6 +700,58 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
         return results, total
 
 
+    def page_vectors(
+        self, store: str, brain_id: str, *, limit: int, offset: int
+    ) -> list[Vector]:
+        if store not in EMBEDDING_STORES_SIZES or limit <= 0:
+            return []
+        table = self._store_table(store)
+        with self._connection(brain_id) as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute("SELECT to_regclass(%s) AS rel", (table,))
+                found = cur.fetchone()
+                if not found or not found["rel"]:
+                    return []
+                cur.execute(
+                    f"""
+                    SELECT id, uuid, embeddings, metadata
+                    FROM {table}
+                    ORDER BY uuid
+                    LIMIT %s OFFSET %s
+                    """,
+                    (limit, offset),
+                )
+                rows = cur.fetchall()
+        results: list[Vector] = []
+        for row in rows:
+            embeddings = row["embeddings"]
+            if embeddings is not None and not isinstance(embeddings, list):
+                embeddings = list(embeddings)
+            metadata = dict(row["metadata"] or {})
+            if row.get("uuid") and not metadata.get("uuid"):
+                metadata["uuid"] = str(row["uuid"])
+            results.append(
+                Vector(
+                    id=str(row["uuid"] or row["id"]),
+                    embeddings=embeddings,
+                    metadata=metadata,
+                )
+            )
+        return results
+
+    def vector_dimension(self, store: str, brain_id: str) -> Optional[int]:
+        if store not in EMBEDDING_STORES_SIZES:
+            return None
+        table = self._store_table(store)
+        with self._connection(brain_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT to_regclass(%s)", (table,))
+                found = cur.fetchone()
+                if not found or not found[0]:
+                    return None
+                return _table_vector_dimension(cur, table)
+
+
 _postgresql_vector_store_client: Optional[PostgreSQLVectorStoreClient] = None
 
 

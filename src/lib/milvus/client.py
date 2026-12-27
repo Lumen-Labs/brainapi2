@@ -538,5 +538,63 @@ class MilvusClient(VectorStoreClient):
             )
         return results, total
 
+    def page_vectors(
+        self, store: str, brain_id: str, *, limit: int, offset: int
+    ) -> list[Vector]:
+        if store not in EMBEDDING_STORES_SIZES or limit <= 0:
+            return []
+        client = self._get_client(brain_id)
+        if not client.has_collection(store):
+            return []
+        try:
+            client.load_collection(store)
+        except Exception:
+            pass
+        rows = client.query(
+            collection_name=store,
+            filter="id >= 0",
+            output_fields=["embeddings", "uuid", "$meta"],
+            limit=limit,
+            offset=offset,
+        )
+        ordered = sorted(rows or [], key=lambda row: str(row.get("uuid") or ""))
+        results: list[Vector] = []
+        for row in ordered:
+            metadata = {
+                key: value
+                for key, value in row.items()
+                if key not in {"id", "embeddings", "distance", "uuid"}
+            }
+            embeddings = row.get("embeddings")
+            if embeddings is not None and not isinstance(embeddings, list):
+                embeddings = list(embeddings)
+            row_uuid = row.get("uuid")
+            if row_uuid and not metadata.get("uuid"):
+                metadata["uuid"] = str(row_uuid)
+            results.append(
+                Vector(
+                    id=str(row_uuid or row.get("id") or ""),
+                    embeddings=embeddings,
+                    metadata=metadata,
+                )
+            )
+        return results
+
+    def vector_dimension(self, store: str, brain_id: str) -> int | None:
+        if store not in EMBEDDING_STORES_SIZES:
+            return None
+        client = self._get_client(brain_id)
+        if not client.has_collection(store):
+            return None
+        info = client.describe_collection(store)
+        for field in info.get("fields") or []:
+            if field.get("name") != "embeddings":
+                continue
+            params = field.get("params") or {}
+            dim = params.get("dim") or field.get("dim")
+            if dim:
+                return int(dim)
+        return EMBEDDING_STORES_SIZES[store]
+
 
 _milvus_client = MilvusClient()

@@ -1063,6 +1063,27 @@ class MongoClient(DataClient):
         )
         return result.deleted_count > 0
 
+    def _page_collection(self, name: str, brain_id: str, model, limit: int, offset: int):
+        if limit <= 0:
+            return []
+        collection = self.get_collection(name, database=brain_id)
+        cursor = collection.find({}, {"_id": 0}).sort("id", 1).skip(offset).limit(limit)
+        return [model.model_validate(document) for document in cursor]
+
+    def page_text_chunks(self, brain_id: str, *, limit: int, offset: int) -> list[TextChunk]:
+        return self._page_collection("text_chunks", brain_id, TextChunk, limit, offset)
+
+    def page_observations(self, brain_id: str, *, limit: int, offset: int) -> list[Observation]:
+        return self._page_collection("observations", brain_id, Observation, limit, offset)
+
+    def page_structured_data(
+        self, brain_id: str, *, limit: int, offset: int
+    ) -> list[StructuredData]:
+        return self._page_collection("structured_data", brain_id, StructuredData, limit, offset)
+
+    def page_changelogs(self, brain_id: str, *, limit: int, offset: int) -> list[KGChanges]:
+        return self._page_collection("kg_changes", brain_id, KGChanges, limit, offset)
+
 
 def _public_source_sync_document(row: dict) -> dict:
     payload = dict(row)

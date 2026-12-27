@@ -1557,3 +1557,75 @@ class PostgreSQLGraphStore:
                 cur.execute("SELECT COUNT(*) FROM kg_topic_sessions")
                 row = cur.fetchone()
         return int(row[0] if row else 0)
+
+    def page_nodes(self, brain_id: str, *, limit: int, offset: int) -> list:
+        from src.lib.graph_records import node_from_parts
+
+        if limit <= 0:
+            return []
+        self._ensure_brain_schema(brain_id)
+        with self._connection(brain_id) as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT uuid, data
+                    FROM kg_nodes
+                    ORDER BY uuid
+                    LIMIT %s OFFSET %s
+                    """,
+                    (limit, offset),
+                )
+                rows = cur.fetchall()
+        nodes = []
+        for row in rows:
+            data = row["data"]
+            if isinstance(data, str):
+                data = json.loads(data)
+            data = dict(data or {})
+            nodes.append(
+                node_from_parts(
+                    uuid=row["uuid"],
+                    name=data.get("name"),
+                    labels=data.get("labels"),
+                    description=data.get("description"),
+                    happened_at=data.get("happened_at"),
+                    properties=data,
+                )
+            )
+        return nodes
+
+    def page_relationships(self, brain_id: str, *, limit: int, offset: int) -> list[dict]:
+        from src.lib.graph_records import relationship_from_parts
+
+        if limit <= 0:
+            return []
+        self._ensure_brain_schema(brain_id)
+        with self._connection(brain_id) as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT uuid, rel_type, source_uuid, target_uuid, data
+                    FROM kg_relationships
+                    ORDER BY uuid
+                    LIMIT %s OFFSET %s
+                    """,
+                    (limit, offset),
+                )
+                rows = cur.fetchall()
+        relationships = []
+        for row in rows:
+            data = row["data"]
+            if isinstance(data, str):
+                data = json.loads(data)
+            relationships.append(
+                relationship_from_parts(
+                    uuid=row["uuid"],
+                    name=row["rel_type"],
+                    source_uuid=row["source_uuid"],
+                    target_uuid=row["target_uuid"],
+                    description=(data or {}).get("description") if isinstance(data, dict) else None,
+                    flow_key=(data or {}).get("flow_key") if isinstance(data, dict) else None,
+                    properties=data if isinstance(data, dict) else {},
+                )
+            )
+        return relationships

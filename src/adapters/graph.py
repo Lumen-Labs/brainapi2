@@ -1286,5 +1286,13 @@ class GraphAdapter:
             return []
         return list(listing(brain_id) or [])
 
+    def page_nodes(self, brain_id: str = "default", *, limit: int = 500, offset: int = 0) -> list:
+        return self.graph.page_nodes(brain_id, limit=limit, offset=offset)
+
+    def page_relationships(
+        self, brain_id: str = "default", *, limit: int = 500, offset: int = 0
+    ) -> list:
+        return self.graph.page_relationships(brain_id, limit=limit, offset=offset)
+
 
 _graph_adapter = GraphAdapter()
