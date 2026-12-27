@@ -530,3 +530,15 @@ class DataAdapter:
         if not callable(setter):
             return
         setter(brain_id, cursor)
+
+    def page_text_chunks(self, brain_id: str, *, limit: int, offset: int):
+        return self.data.page_text_chunks(brain_id, limit=limit, offset=offset)
+
+    def page_observations(self, brain_id: str, *, limit: int, offset: int):
+        return self.data.page_observations(brain_id, limit=limit, offset=offset)
+
+    def page_structured_data(self, brain_id: str, *, limit: int, offset: int):
+        return self.data.page_structured_data(brain_id, limit=limit, offset=offset)
+
+    def page_changelogs(self, brain_id: str, *, limit: int, offset: int):
+        return self.data.page_changelogs(brain_id, limit=limit, offset=offset)

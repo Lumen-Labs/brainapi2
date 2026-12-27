@@ -39,6 +39,8 @@ except ModuleNotFoundError:
     class RetryError(Exception):
         pass
 
+from typing import Optional
+
 from src.adapters.interfaces.embeddings import EmbeddingsClient, VectorStoreClient
 from src.constants.embeddings import Vector
 try:
@@ -352,6 +354,17 @@ class VectorStoreAdapter:
         return self.vector_store.list_vectors(
             store, brain_id, limit, skip, include_embeddings
         )
+
+    def page_vectors(
+        self, store: str, brain_id: str = "default", *, limit: int = 500, offset: int = 0
+    ) -> list[Vector]:
+        return self.vector_store.page_vectors(store, brain_id, limit=limit, offset=offset)
+
+    def vector_dimension(self, store: str, brain_id: str = "default") -> Optional[int]:
+        method = getattr(self.vector_store, "vector_dimension", None)
+        if method is None:
+            return None
+        return method(store, brain_id)
 
 
 _embeddings_adapter = EmbeddingsAdapter()

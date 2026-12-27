@@ -552,6 +552,12 @@ class RetrieveNeighborsWithIdentificationParamsRequestBody(BaseModel):
     )
 
 
+class MergeBrainsRequest(BaseModel):
+    brain_a: str
+    brain_b: str
+    output_brain_id: str
+
+
 class CreateBrainRequest(BaseModel):
     """
     Request body for the create brain endpoint.
