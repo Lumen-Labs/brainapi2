@@ -31,6 +31,7 @@ def test_cancel_staged_run_with_durable_mongo_storage(mode, monkeypatch, tmp_pat
     database = client[brain]
     monkeypatch.setenv("INGEST_PUBLICATION_LOCK_DIR", str(tmp_path))
     monkeypatch.setattr(ingest_cancellation, "_runs", lambda _: database.ingest_runs)
+    monkeypatch.setattr(ingest_cancellation, "_graph_touches", lambda _: database.ingest_graph_touches)
     monkeypatch.setattr(ingest_access_gate, "_gates", lambda _: database.ingest_access_gates)
     monkeypatch.setattr(ingest_staged_output, "collection", lambda *_: database.ingest_staged_outputs)
     monkeypatch.setattr(ingest_staged_input, "collection", lambda *_: database.ingest_staged_inputs)
@@ -52,6 +53,7 @@ def test_cancel_staged_run_with_durable_mongo_storage(mode, monkeypatch, tmp_pat
     api = TestClient(app, headers={"X-Brain-ID": brain})
     other = f"{brain}_other"
     monkeypatch.setattr(ingest_cancellation, "_runs", lambda key: client[key].ingest_runs)
+    monkeypatch.setattr(ingest_cancellation, "_graph_touches", lambda key: client[key].ingest_graph_touches)
 
     class DataClient:
         def get_collection(self, name, database):
@@ -129,6 +131,7 @@ def test_large_docling_file_uses_durable_input_and_discards_it_on_cancel(monkeyp
     monkeypatch.setattr(ingest.config, "ocr_mode", "docling")
     monkeypatch.setattr(ingest, "set_ingestion_task_status", Mock())
     monkeypatch.setattr(ingest_cancellation, "_runs", lambda _: database.ingest_runs)
+    monkeypatch.setattr(ingest_cancellation, "_graph_touches", lambda _: database.ingest_graph_touches)
     monkeypatch.setattr(ingest_access_gate, "_gates", lambda _: database.ingest_access_gates)
     monkeypatch.setattr(ingest_staged_output, "collection", lambda *_: database.ingest_staged_outputs)
     monkeypatch.setattr(ingest_staged_input, "collection", lambda *_: database.ingest_staged_inputs)
@@ -190,6 +193,7 @@ def test_text_batch_pat_to_one_publication_and_retry_subset(monkeypatch, tmp_pat
     monkeypatch.setenv("STAGED_INGESTION_ENABLED", "1")
     monkeypatch.delenv("STAGED_ENRICHMENT_ENABLED", raising=False)
     monkeypatch.setattr(ingest_cancellation, "_runs", lambda key: client[key].ingest_runs)
+    monkeypatch.setattr(ingest_cancellation, "_graph_touches", lambda key: client[key].ingest_graph_touches)
     monkeypatch.setattr(ingest_access_gate, "_gates", lambda key: client[key].ingest_access_gates)
     monkeypatch.setattr(ingest_staged_output, "collection", lambda key, name: client[key][name])
     monkeypatch.setattr(ingest_staged_input, "collection", lambda key, name: client[key][name])

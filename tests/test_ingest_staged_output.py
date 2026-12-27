@@ -5,6 +5,8 @@ import pytest
 
 from src.core.saving import ingest_staged_output as staged
 
+pytestmark = pytest.mark.usefixtures("memory_graph_touches")
+
 
 def test_identical_output_survives_store_normalization(monkeypatch):
     from datetime import datetime

@@ -1221,6 +1221,7 @@ def publish_staged_run(brain_id, root_id, acquire_gate, data_client, vector_clie
 
     with acquire_gate(brain_id, root_id):
         identity_checkpoint()
+        ingest_staging.move_graph_touches(brain_id, root_id)
         prior_incomplete = _collect_prior_conflict_touches(
             brain_id, root_id, fact_ids, subject_uuids
         )
@@ -1234,6 +1235,7 @@ def publish_staged_run(brain_id, root_id, acquire_gate, data_client, vector_clie
         if finished is None:
             return
         discard_outputs(brain_id, root_id)
+        ingest_staging.discard_graph_touches(brain_id, root_id)
         ingest_staging.mark_cleanup_complete(brain_id, root_id)
         _request_site_sync_finalize(brain_id, root_id)
         if prior_incomplete:

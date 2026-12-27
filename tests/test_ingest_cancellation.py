@@ -7,6 +7,8 @@ from celery.exceptions import Ignore
 
 from src.core.saving import ingest_cancellation as cancellation
 
+pytestmark = pytest.mark.usefixtures("memory_graph_touches")
+
 
 @pytest.fixture
 def run(monkeypatch):

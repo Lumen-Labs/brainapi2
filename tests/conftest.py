@@ -72,3 +72,36 @@ def _restore_retrieval_globals_after_test():
         module._retrieve_passages = passage_retriever
     if extractor is not None and extract_elements is not None:
         extractor.extract_elements = extract_elements
+
+
+class _MemoryGraphTouches:
+    def __init__(self):
+        self.documents = {}
+
+    def find_one(self, query):
+        return self.documents.get(query["_id"])
+
+    def find(self, query):
+        return [
+            row for row in self.documents.values()
+            if all(row.get(key) == value for key, value in query.items())
+        ]
+
+    def update_one(self, query, update, upsert=False):
+        if upsert:
+            self.documents.setdefault(query["_id"], {**query, **update["$setOnInsert"]})
+
+    def delete_many(self, query):
+        for row in self.find(query):
+            del self.documents[row["_id"]]
+
+
+@pytest.fixture
+def memory_graph_touches(monkeypatch):
+    from collections import defaultdict
+
+    from src.core.saving import ingest_cancellation
+
+    stores = defaultdict(_MemoryGraphTouches)
+    monkeypatch.setattr(ingest_cancellation, "_graph_touches", lambda brain_id: stores[brain_id])
+    return stores

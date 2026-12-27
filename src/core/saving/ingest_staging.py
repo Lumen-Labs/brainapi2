@@ -688,32 +688,61 @@ def finish_publish_rollback(brain_id, root_id):
     )
 
 
+def _save_graph_touch(store, root_id, operation_id, touches):
+    store.update_one(
+        {"_id": f"{root_id}:{operation_id}"},
+        {"$setOnInsert": {
+            "import_id": root_id, "operation_id": operation_id, "touches": touches,
+        }},
+        upsert=True,
+    )
+
+
 def graph_touch(brain_id, root_id, operation_id):
+    row = ingest_cancellation._graph_touches(brain_id).find_one({"_id": f"{root_id}:{operation_id}"})
+    if row is not None:
+        return row["touches"]
     run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
-    if not run:
-        return None
-    return (run.get("graph_touches") or {}).get(operation_id)
+    return ((run or {}).get("graph_touches") or {}).get(operation_id)
 
 
 def graph_touches(brain_id, root_id):
     run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
-    if not run:
-        return {}
-    return dict(run.get("graph_touches") or {})
+    ledger = dict((run or {}).get("graph_touches") or {})
+    for row in ingest_cancellation._graph_touches(brain_id).find({"import_id": root_id}):
+        ledger[row["operation_id"]] = row["touches"]
+    return ledger
 
 
 def record_graph_touch(brain_id, root_id, operation_id, touches):
     """Persist created/reused markers before a graph MERGE is applied."""
-    def transition(run):
-        if ingest_phase(run) not in {"publishing", "publish_partial"}:
-            return None
-        ledger = dict(run.get("graph_touches") or {})
-        if operation_id in ledger:
-            return None
-        ledger[operation_id] = touches
-        return {"graph_touches": ledger}
+    run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
+    if not run or ingest_phase(run) not in {"publishing", "publish_partial"}:
+        return
+    if operation_id in (run.get("graph_touches") or {}):
+        return
+    _save_graph_touch(
+        ingest_cancellation._graph_touches(brain_id), root_id, operation_id, touches
+    )
 
-    return ingest_cancellation._change(brain_id, root_id, transition)
+
+def move_graph_touches(brain_id, root_id):
+    run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
+    ledger = (run or {}).get("graph_touches")
+    if not ledger:
+        return
+    store = ingest_cancellation._graph_touches(brain_id)
+    for operation_id, touches in ledger.items():
+        _save_graph_touch(store, root_id, operation_id, touches)
+    ingest_cancellation._change(
+        brain_id, root_id,
+        lambda current: {"graph_touches": {}} if current.get("graph_touches") == ledger else None,
+    )
+    log.info("Moved %s graph markers out of ingest run %s", len(ledger), root_id)
+
+
+def discard_graph_touches(brain_id, root_id):
+    ingest_cancellation._graph_touches(brain_id).delete_many({"import_id": root_id})
 
 
 def rollback_done_ids(brain_id, root_id):
