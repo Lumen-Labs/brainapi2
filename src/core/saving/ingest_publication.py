@@ -7,7 +7,11 @@ from src.constants.data import Observation, StructuredData, TextChunk
 from src.constants.embeddings import Vector
 from src.constants.kg import Node, Predicate
 from src.core.saving import ingest_cancellation, ingest_staging
-from src.core.saving.ingest_staged_output import discard_outputs, load_output
+from src.core.saving.ingest_staged_output import (
+    discard_outputs,
+    load_output,
+    replace_output_operations,
+)
 from src.core.saving.ingest_staging import (
     abort_publish_rollback,
     advance_publication,
@@ -127,6 +131,39 @@ def rollback_data_operation(client, brain_id, operation):
         _rollback_postgres_data(client, brain_id, _DATA_TABLES[name], records)
         return
     raise ValueError("Staged data rollback requires a collection or SQL data client")
+
+
+def assign_publication_ids(operation_id, operations):
+    from src.core.saving.identity import publication_item_id
+
+    assigned = []
+    item_index = 0
+    for operation in operations:
+        if not isinstance(operation, dict):
+            assigned.append(operation)
+            continue
+        args = dict(operation.get("args") or {})
+        if operation.get("adapter") == "vector" and operation.get("method") == "add_vectors":
+            vectors = []
+            for vector in args.get("vectors") or []:
+                vector = dict(vector)
+                vector["id"] = publication_item_id("vector", operation_id, item_index)
+                item_index += 1
+                vectors.append(vector)
+            args["vectors"] = vectors
+            operation = {**operation, "args": args}
+        elif operation.get("adapter") == "graph" and operation.get("method") == "add_nodes":
+            nodes = []
+            for node in args.get("nodes") or []:
+                node = dict(node)
+                if not node.get("uuid"):
+                    node["uuid"] = publication_item_id("node", operation_id, item_index)
+                item_index += 1
+                nodes.append(node)
+            args["nodes"] = nodes
+            operation = {**operation, "args": args}
+        assigned.append(operation)
+    return assigned
 
 
 def replay_vector_operation(client, brain_id, operation):
@@ -380,7 +417,13 @@ def replay_graph_operation(client, brain_id, operation, *, record_touch=None):
             client.rebuild_hub_bridge_index(brain_id)
         else:
             refresh(brain_id, args["entity_uuids"])
-    elif method in {"rebuild_hub_bridge_index", "rebuild_topic_index"}:
+    elif method == "rebuild_topic_index":
+        rebuild = getattr(client, method, None)
+        if rebuild is not None:
+            from src.core.saving.topic_index_debounce import schedule_topic_index_rebuild
+
+            schedule_topic_index_rebuild(brain_id, rebuild)
+    elif method == "rebuild_hub_bridge_index":
         rebuild = getattr(client, method, None)
         if rebuild is not None:
             rebuild(brain_id)
@@ -604,15 +647,346 @@ def _starts_with_revision_check(operations):
                 and operations[0].get("adapter") == "revision")
 
 
+def _graph_client_can_resolve(graph_client):
+    return graph_client is not None and callable(
+        getattr(type(graph_client), "get_by_identification_params", None)
+    )
+
+
+def _identity_key(node):
+    labels = tuple(
+        sorted(str(label).strip().lower() for label in (node.get("labels") or []) if label)
+    )
+    happened = ""
+    if "event" in labels:
+        happened = str(node.get("happened_at") or "")
+    return ((node.get("name") or "").strip().lower(), labels, happened)
+
+
+def _predicate_amount(predicate):
+    if not isinstance(predicate, dict):
+        return getattr(predicate, "amount", None)
+    if predicate.get("amount") is not None:
+        return predicate.get("amount")
+    return (predicate.get("properties") or {}).get("amount")
+
+
+def _open_relationship_uuid(graph_client, brain_id, subject_uuid, tip_uuid, predicate):
+    getter = getattr(graph_client, "get_neighbors", None)
+    if not callable(getter) or not subject_uuid or not tip_uuid:
+        return None
+    try:
+        neighbors = getter([subject_uuid], brain_id=brain_id) or {}
+    except Exception:
+        return None
+    from src.core.saving.numeric_literals import amounts_differ
+    from src.core.saving.validity import is_valid_at
+
+    name = (predicate.get("name") or "").strip().upper()
+    flow = predicate.get("flow_key")
+    amount = _predicate_amount(predicate)
+    for existing, neighbor in neighbors.get(subject_uuid) or []:
+        if (getattr(existing, "direction", None) or "").strip().lower() != "out":
+            continue
+        if getattr(neighbor, "uuid", None) != tip_uuid:
+            continue
+        if (getattr(existing, "name", None) or "").strip().upper() != name:
+            continue
+        existing_flow = getattr(existing, "flow_key", None)
+        if flow and existing_flow and flow != existing_flow:
+            continue
+        if amounts_differ(_predicate_amount(existing), amount):
+            continue
+        props = getattr(existing, "properties", None) or {}
+        if is_valid_at(props, None, deprecated=bool(getattr(existing, "deprecated", False))):
+            return getattr(existing, "uuid", None)
+    return None
+
+
+def _supersession_updates(graph_client, brain_id, args, already_closed):
+    getter = getattr(graph_client, "get_neighbors", None)
+    subject = args.get("subject") or {}
+    target = args.get("to_object") or {}
+    predicate = args.get("predicate") or {}
+    if not callable(getter) or not subject.get("uuid"):
+        return []
+    try:
+        neighbors = getter([subject["uuid"]], brain_id=brain_id) or {}
+    except Exception:
+        return []
+    from src.core.saving.numeric_literals import amounts_differ
+    from src.core.saving.validity import close_validity, format_instant, parse_instant, utc_now
+    from src.core.saving.validity_cardinality import should_close_outgoing_edge
+
+    name = (predicate.get("name") or "").strip().upper()
+    incoming_amount = _predicate_amount(predicate)
+    props = predicate.get("properties") or {}
+    valid_at = props.get("valid_at") or props.get("source_timestamp") or props.get("valid_from")
+    incoming_key = str(props.get("source_key") or "").strip()
+    updates = []
+    for existing, neighbor in neighbors.get(subject["uuid"]) or []:
+        existing_uuid = getattr(existing, "uuid", None)
+        if not existing_uuid or existing_uuid in already_closed:
+            continue
+        if (getattr(existing, "direction", None) or "").strip().lower() != "out":
+            continue
+        if (getattr(existing, "name", None) or "").strip().upper() != name:
+            continue
+        existing_props = getattr(existing, "properties", None) or {}
+        if amounts_differ(_predicate_amount(existing), incoming_amount):
+            continue
+        if getattr(neighbor, "uuid", None) == target.get("uuid"):
+            continue
+        if existing_uuid == predicate.get("uuid"):
+            continue
+        if existing_props.get("invalid_at") or existing_props.get("valid_to"):
+            continue
+        if not should_close_outgoing_edge(
+            relationship_name=predicate.get("name"),
+            existing_properties=existing_props,
+            incoming_source_key=incoming_key or None,
+            require_same_source=True,
+        ):
+            continue
+        closed_at = valid_at or format_instant(utc_now())
+        closed = close_validity(
+            existing_props,
+            closed_at=closed_at,
+            superseded_by=predicate.get("uuid"),
+            reason="single-valued predicate replaced",
+        )
+        already_closed.add(existing_uuid)
+        updates.append({
+            "adapter": "graph",
+            "method": "update_properties",
+            "args": {
+                "uuid": existing_uuid,
+                "updating": "relationship",
+                "new_properties": {
+                    "invalid_at": closed.get("invalid_at") or closed_at,
+                    "deprecated": True,
+                    "valid_to": closed.get("valid_to")
+                    or format_instant(parse_instant(closed_at) or utc_now()),
+                    "superseded_by": closed.get("superseded_by") or predicate.get("uuid"),
+                    "retired_reason": closed.get("retired_reason")
+                    or "single-valued predicate replaced",
+                },
+                "properties_to_remove": [],
+                "expected_open": True,
+            },
+        })
+    return updates
+
+
+def resolve_operations_at_publish(brain_id, operations, graph_client):
+    """Rewrite staged node identities against the graph already published."""
+    if not _graph_client_can_resolve(graph_client):
+        return operations
+    if not operations or not all(isinstance(operation, dict) for operation in operations):
+        return operations
+    from src.constants.kg import IdentificationParams
+    from src.core.saving.identity import stable_relationship_id
+
+    remap = {}
+    seen = {}
+    already_closed = {
+        str((operation.get("args") or {}).get("uuid"))
+        for operation in operations
+        if operation.get("adapter") == "graph"
+        and operation.get("method") == "update_properties"
+        and (operation.get("args") or {}).get("updating") == "relationship"
+    }
+
+    def canonical(node):
+        if not isinstance(node, dict):
+            return node
+        name = node.get("name")
+        labels = node.get("labels") or []
+        happened_at = node.get("happened_at")
+        label_set = {str(label).strip().lower() for label in labels}
+        existing = None
+        if name and labels:
+            try:
+                existing = graph_client.get_by_identification_params(
+                    IdentificationParams(name=name, entity_types=list(labels)),
+                    brain_id=brain_id,
+                    entity_types=list(labels),
+                )
+            except Exception:
+                existing = None
+        if existing and getattr(existing, "uuid", None):
+            if "event" in label_set:
+                existing_date = getattr(existing, "happened_at", None)
+                if happened_at and existing_date and str(happened_at) != str(existing_date):
+                    existing = None
+            if existing is not None:
+                remap[str(node.get("uuid"))] = existing.uuid
+                seen[_identity_key(node)] = existing.uuid
+                node = dict(node)
+                node["uuid"] = existing.uuid
+                return node
+        key = _identity_key(node) if name and labels else None
+        if key and key in seen:
+            remap[str(node.get("uuid"))] = seen[key]
+            node = dict(node)
+            node["uuid"] = seen[key]
+            return node
+        node_uuid = str(node.get("uuid") or "")
+        if node_uuid in remap:
+            node = dict(node)
+            node["uuid"] = remap[node_uuid]
+            return node
+        if key and node_uuid:
+            seen[key] = node_uuid
+        return node
+
+    rewritten = []
+    for operation in operations:
+        if operation.get("adapter") == "graph":
+            args = dict(operation.get("args") or {})
+            if operation.get("method") == "add_nodes":
+                args["nodes"] = [canonical(node) for node in args.get("nodes") or []]
+            elif operation.get("method") in {"add_relationship", "deprecate_relationship"}:
+                args["subject"] = canonical(args.get("subject"))
+                args["to_object"] = canonical(args.get("to_object"))
+                predicate = dict(args.get("predicate") or {})
+                subject = args.get("subject") or {}
+                target = args.get("to_object") or {}
+                endpoints_changed = (
+                    str((operation.get("args") or {}).get("subject", {}).get("uuid"))
+                    != str(subject.get("uuid"))
+                    or str((operation.get("args") or {}).get("to_object", {}).get("uuid"))
+                    != str(target.get("uuid"))
+                )
+                if (
+                    endpoints_changed
+                    and subject.get("uuid")
+                    and target.get("uuid")
+                    and predicate.get("name")
+                ):
+                    predicate["uuid"] = stable_relationship_id(
+                        subject["uuid"],
+                        predicate.get("name"),
+                        target["uuid"],
+                        predicate.get("flow_key"),
+                        predicate.get("amount"),
+                    )
+                if operation.get("method") == "add_relationship":
+                    open_uuid = _open_relationship_uuid(
+                        graph_client,
+                        brain_id,
+                        subject.get("uuid"),
+                        target.get("uuid"),
+                        predicate,
+                    )
+                    if open_uuid:
+                        predicate["uuid"] = open_uuid
+                    args["predicate"] = predicate
+                    rewritten.extend(
+                        _supersession_updates(
+                            graph_client, brain_id, {**args, "predicate": predicate}, already_closed
+                        )
+                    )
+                args["predicate"] = predicate
+            operation = {**operation, "args": args}
+        elif operation.get("adapter") == "vector":
+            args = dict(operation.get("args") or {})
+            vectors = []
+            for vector in args.get("vectors") or []:
+                vector = dict(vector)
+                metadata = dict(vector.get("metadata") or {})
+                if str(metadata.get("uuid") or "") in remap:
+                    metadata["uuid"] = remap[str(metadata.get("uuid"))]
+                node_ids = []
+                for node_id in metadata.get("node_ids") or []:
+                    node_ids.append(remap.get(str(node_id), node_id))
+                if node_ids:
+                    metadata["node_ids"] = node_ids
+                vector["metadata"] = metadata
+                vectors.append(vector)
+            args["vectors"] = vectors
+            operation = {**operation, "args": args}
+        rewritten.append(operation)
+    return rewritten
+
+
+def _unit_node_uuids(operations):
+    found = []
+    for operation in operations:
+        if not isinstance(operation, dict) or operation.get("adapter") != "graph":
+            continue
+        args = operation.get("args") or {}
+        if operation.get("method") == "add_nodes":
+            for node in args.get("nodes") or []:
+                if node.get("uuid"):
+                    found.append(node["uuid"])
+        for key in ("subject", "to_object"):
+            node = args.get(key) or {}
+            if isinstance(node, dict) and node.get("uuid"):
+                found.append(node["uuid"])
+    return found
+
+
+def _replay_unit_writes(
+    brain_id, unit, operations, replay_operation, graph_client, start_index=0
+):
+    from contextlib import nullcontext
+
+    prefetch = getattr(type(graph_client), "prefetch_unit", None) if graph_client is not None else None
+    if callable(prefetch):
+        graph_client.prefetch_unit(brain_id, _unit_node_uuids(operations))
+    batch = getattr(type(graph_client), "batch_writes", None) if graph_client is not None else None
+    context = graph_client.batch_writes(brain_id) if callable(batch) else nullcontext()
+    pending_vectors = {}
+    with context:
+        for offset, operation in enumerate(operations):
+            index = start_index + offset
+            if (
+                isinstance(operation, dict)
+                and operation.get("adapter") == "vector"
+                and operation.get("method") == "add_vectors"
+            ):
+                store = (operation.get("args") or {}).get("store")
+                pending_vectors.setdefault(store, []).append((index, operation))
+                continue
+            if pending_vectors:
+                _flush_vector_batches(brain_id, unit, pending_vectors, replay_operation)
+                pending_vectors = {}
+            replay_operation(brain_id, f'{unit["operation_id"]}:{index}', operation)
+        if pending_vectors:
+            _flush_vector_batches(brain_id, unit, pending_vectors, replay_operation)
+
+
+def _flush_vector_batches(brain_id, unit, pending_vectors, replay_operation):
+    for store, items in pending_vectors.items():
+        vectors = []
+        for _index, operation in items:
+            vectors.extend((operation.get("args") or {}).get("vectors") or [])
+        replay_operation(
+            brain_id,
+            f'{unit["operation_id"]}:vectors:{store}',
+            {
+                "adapter": "vector",
+                "method": "add_vectors",
+                "args": {"vectors": vectors, "store": store},
+            },
+        )
+
+
 def publish_next_unit(brain_id, root_id, replay_operation):
     """Advance the cursor only after all replay handlers report durable success."""
     unit = next_publication_unit(brain_id, root_id)
     if unit is None:
         return False
     operations = load_output(brain_id, root_id, unit["output_ref"])
+    graph_client = getattr(replay_operation, "graph_client", None)
+    resolved = resolve_operations_at_publish(brain_id, operations, graph_client)
+    resolved = assign_publication_ids(unit["operation_id"], resolved)
+    if resolved != operations:
+        replace_output_operations(brain_id, root_id, unit["output_ref"], resolved)
+    operations = resolved
     if not _starts_with_revision_check(operations):
-        for index, operation in enumerate(operations):
-            replay_operation(brain_id, f'{unit["operation_id"]}:{index}', operation)
+        _replay_unit_writes(brain_id, unit, operations, replay_operation, graph_client)
         advance_publication(brain_id, root_id, unit["cursor"])
         return True
 
@@ -634,9 +1008,14 @@ def publish_next_unit(brain_id, root_id, replay_operation):
                 brain_id, f'{unit["operation_id"]}:0', {**marker, "unit": unit},
             )
             if outcome == "approved":
-                for index, operation in enumerate(operations[1:], 1):
-                    source_revision_checkpoint()
-                    replay_operation(brain_id, f'{unit["operation_id"]}:{index}', operation)
+                _replay_unit_writes(
+                    brain_id,
+                    unit,
+                    operations[1:],
+                    replay_operation,
+                    graph_client,
+                    start_index=1,
+                )
             source_revision_checkpoint()
             advance_publication(brain_id, root_id, unit["cursor"])
     except SourceRevisionLockUnavailable as exc:
@@ -744,6 +1123,8 @@ def publish_staged_run(brain_id, root_id, acquire_gate, data_client, vector_clie
             )
         else:
             raise ValueError(f"Unsupported staged operation {operation_id}")
+
+    replay.graph_client = graph_client
 
     with acquire_gate(brain_id, root_id):
         prior_incomplete = _collect_prior_conflict_touches(

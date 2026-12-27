@@ -226,6 +226,18 @@ def test_text_batch_pat_to_one_publication_and_retry_subset(monkeypatch, tmp_pat
     def enqueue(args, task_id, headers):
         deliveries.append((args, task_id, headers))
     monkeypatch.setattr(ingestion.ingest_data, "apply_async", enqueue)
+
+    def enqueue_reference(name, kwargs=None, task_id=None, headers=None, **_ignored):
+        from src.core.saving.ingest_worker import _load_staged_message
+
+        message = _load_staged_message(kwargs["brain_id"], kwargs["root_id"], kwargs["unit_id"])
+        payload = {**message["payload"], "brain_id": kwargs["brain_id"]}
+        deliveries.append(([payload], task_id, headers))
+
+    monkeypatch.setattr(
+        "src.workers.app.ingestion_app.send_task",
+        enqueue_reference,
+    )
     real_gate = ingest_access_gate.publication_gate
     publications = []
     @contextmanager

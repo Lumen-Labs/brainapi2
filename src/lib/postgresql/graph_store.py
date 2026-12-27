@@ -8,6 +8,7 @@ Author: Christian Nonis <alch.infoemail@gmail.com>
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
 import json
 import re
 import threading
@@ -88,6 +89,7 @@ class _BrainGraph:
     def __init__(self, brain_id: str):
         self.brain_id = brain_id
         self.graph = nx.MultiDiGraph()
+        self.version = 0
 
     def node_data(self, uuid: str) -> dict:
         return dict(self.graph.nodes[uuid])
@@ -214,6 +216,12 @@ class PostgreSQLGraphStore:
     );
     CREATE INDEX IF NOT EXISTS idx_kg_topic_sessions_session
         ON kg_topic_sessions(session_id);
+    CREATE TABLE IF NOT EXISTS kg_graph_meta (
+        id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+        version BIGINT NOT NULL DEFAULT 0
+    );
+    INSERT INTO kg_graph_meta (id, version) VALUES (1, 0)
+        ON CONFLICT (id) DO NOTHING;
     """
 
     _SEARCH_DOCUMENT_SQL = (
@@ -246,6 +254,7 @@ class PostgreSQLGraphStore:
         self._search_ready_brains: set[str] = set()
         self._schema_lock = threading.RLock()
         self._brains_lock = threading.RLock()
+        self._write_local = threading.local()
 
     def _ensure_brain_schema(self, brain_id: str) -> None:
         last_exc: Exception | None = None
@@ -295,9 +304,117 @@ class PostgreSQLGraphStore:
 
     @contextmanager
     def _connection(self, brain_id: str):
+        local = getattr(self, "_write_local", None)
+        batch = getattr(local, "batch", None) if local is not None else None
+        if batch is not None and batch.get("brain_id") == brain_id:
+            yield batch["conn"]
+            return
         self._ensure_brain_schema(brain_id)
         with borrow(get_brain_pool(brain_id)) as conn:
             yield conn
+
+    @staticmethod
+    def _advisory_key(brain_id: str) -> int:
+        digest = hashlib.sha256(brain_id.encode()).digest()
+        return int.from_bytes(digest[:8], "big") % (2**63)
+
+    def _graph_version(self, brain_id: str) -> int:
+        with self._connection(brain_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT version FROM kg_graph_meta WHERE id = 1")
+                row = cur.fetchone()
+        return int(row[0]) if row else 0
+
+    def _bump_graph_version(self, brain_id: str) -> int:
+        if getattr(self, "_write_local", None) is None:
+            return 0
+        with self._connection(brain_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE kg_graph_meta
+                    SET version = version + 1
+                    WHERE id = 1
+                    RETURNING version
+                    """
+                )
+                row = cur.fetchone()
+            if not self._in_batch(brain_id):
+                conn.commit()
+        version = int(row[0]) if row else 0
+        cached = self._brains.get(brain_id)
+        if cached is not None:
+            cached.version = version
+        return version
+
+    def _in_batch(self, brain_id: str) -> bool:
+        local = getattr(self, "_write_local", None)
+        if local is None:
+            return False
+        batch = getattr(local, "batch", None)
+        return batch is not None and batch.get("brain_id") == brain_id
+
+    @contextmanager
+    def _write_scope(self, brain_id: str):
+        from src.core.saving.ingest_access_gate import assert_publication_fence
+
+        assert_publication_fence(brain_id)
+        if getattr(self, "_write_local", None) is None or self._in_batch(brain_id):
+            yield
+            return
+        self.write_round_trips = getattr(self, "write_round_trips", 0) + 1
+        self._ensure_brain_schema(brain_id)
+        with borrow(get_brain_pool(brain_id)) as conn:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock(%s)",
+                        (self._advisory_key(brain_id),),
+                    )
+                self._write_local.batch = {
+                    "conn": conn,
+                    "brain_id": brain_id,
+                    "owned": True,
+                }
+                yield
+                conn.commit()
+            except Exception:
+                rollback_quietly(conn)
+                self.invalidate_brain(brain_id)
+                raise
+            finally:
+                self._write_local.batch = None
+
+    @contextmanager
+    def batch_writes(self, brain_id: str):
+        if self._in_batch(brain_id):
+            yield
+            return
+        self.write_round_trips = getattr(self, "write_round_trips", 0) + 1
+        self._ensure_brain_schema(brain_id)
+        with borrow(get_brain_pool(brain_id)) as conn:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock(%s)",
+                        (self._advisory_key(brain_id),),
+                    )
+                self._write_local.batch = {
+                    "conn": conn,
+                    "brain_id": brain_id,
+                    "owned": True,
+                }
+                with self._brains_lock:
+                    self._refresh_brain_locked(brain_id)
+                yield
+                self._bump_graph_version(brain_id)
+                conn.commit()
+            except Exception:
+                rollback_quietly(conn)
+                self.invalidate_brain(brain_id)
+                raise
+            finally:
+                self._write_local.batch = None
 
     def _ensure_brain_row(self, brain_id: str) -> None:
         self._ensure_brain_schema(brain_id)
@@ -421,6 +538,16 @@ class PostgreSQLGraphStore:
     def get_brain(self, brain_id: str) -> _BrainGraph:
         return self._load_brain(brain_id)
 
+    def prefetch_unit(self, brain_id: str, node_uuids: list[str] | None = None) -> None:
+        self._ensure_brain_schema(brain_id)
+        with self._brains_lock:
+            brain = self._ensure_brain_in_memory_locked(brain_id)
+        if not node_uuids:
+            return
+        for node_uuid in node_uuids:
+            if node_uuid in brain.graph:
+                list(brain.graph.edges(node_uuid, data=True))
+
     def invalidate_brain(self, brain_id: str) -> None:
         with self._brains_lock:
             self._brains.pop(brain_id, None)
@@ -452,31 +579,28 @@ class PostgreSQLGraphStore:
         raise RuntimeError("graph counts retry exhausted")
 
     def _load_brain(self, brain_id: str) -> _BrainGraph:
-        """Read path: refresh from Postgres when another process wrote data."""
+        """Read path: refresh from Postgres when the graph version changed."""
         with self._brains_lock:
-            cached = self._brains.get(brain_id)
-            cached_counts = (
-                (cached.graph.number_of_nodes(), cached.graph.number_of_edges())
-                if cached is not None
-                else None
-            )
+            return self._refresh_brain_locked(brain_id)
 
-        if cached is not None and cached_counts is not None:
+    def _refresh_brain_locked(self, brain_id: str) -> _BrainGraph:
+        cached = self._brains.get(brain_id)
+        if cached is not None:
             try:
-                if self._db_graph_counts(brain_id) == cached_counts:
+                if self._graph_version(brain_id) == cached.version:
                     return cached
             except Exception:
                 pass
-
-        with self._brains_lock:
-            return self._reload_brain_locked(brain_id)
+        return self._reload_brain_locked(brain_id)
 
     def _ensure_brain_in_memory_locked(self, brain_id: str) -> _BrainGraph:
-        """Write path: reuse the in-process graph; load from DB only if missing."""
-        cached = self._brains.get(brain_id)
-        if cached is not None:
-            return cached
-        return self._reload_brain_locked(brain_id)
+        """Write path: refresh when another writer changed the graph version."""
+        if not hasattr(self, "_schema_ready"):
+            cached = self._brains.get(brain_id)
+            if cached is not None:
+                return cached
+            return self._reload_brain_locked(brain_id)
+        return self._refresh_brain_locked(brain_id)
 
     def _reload_brain_locked(self, brain_id: str) -> _BrainGraph:
         last_exc: Exception | None = None
@@ -528,6 +652,10 @@ class PostgreSQLGraphStore:
                 raise
         if brain.graph.number_of_edges() == 0:
             self._hydrate_relationships_from_vectors(brain_id, brain)
+        try:
+            brain.version = self._graph_version(brain_id)
+        except Exception:
+            brain.version = 0
         self._brains[brain_id] = brain
         return brain
 
@@ -596,7 +724,8 @@ class PostgreSQLGraphStore:
                     """,
                     (uuid, json.dumps(payload, default=str)),
                 )
-            conn.commit()
+            if not self._in_batch(brain_id):
+                conn.commit()
 
     def _persist_relationship(
         self,
@@ -631,7 +760,8 @@ class PostgreSQLGraphStore:
                         json.dumps(payload, default=str),
                     ),
                 )
-            conn.commit()
+            if not self._in_batch(brain_id):
+                conn.commit()
 
     def _delete_node(self, brain_id: str, uuid: str) -> None:
         brain = self._load_brain(brain_id)
@@ -647,7 +777,8 @@ class PostgreSQLGraphStore:
                     "DELETE FROM kg_nodes WHERE uuid = %s",
                     (uuid,),
                 )
-            conn.commit()
+            if not self._in_batch(brain_id):
+                conn.commit()
 
     def _delete_relationship(self, brain_id: str, rel_uuid: str) -> None:
         brain = self._load_brain(brain_id)
@@ -660,7 +791,8 @@ class PostgreSQLGraphStore:
                     "DELETE FROM kg_relationships WHERE uuid = %s",
                     (rel_uuid,),
                 )
-            conn.commit()
+            if not self._in_batch(brain_id):
+                conn.commit()
 
     def ensure_database(self, database: str) -> None:
         self._ensure_brain_row(database)
@@ -717,12 +849,14 @@ class PostgreSQLGraphStore:
         identification: dict[str, Any],
         properties: dict[str, Any],
     ) -> str:
-        with self._brains_lock:
-            brain = self._ensure_brain_in_memory_locked(brain_id)
-            merged_props = {**identification, **properties}
-            node_uuid = brain.upsert_node(labels, identification, merged_props)
-            payload = dict(brain.node_data(node_uuid))
-        self._persist_node(brain_id, node_uuid, payload)
+        with self._write_scope(brain_id):
+            with self._brains_lock:
+                brain = self._ensure_brain_in_memory_locked(brain_id)
+                merged_props = {**identification, **properties}
+                node_uuid = brain.upsert_node(labels, identification, merged_props)
+                payload = dict(brain.node_data(node_uuid))
+            self._persist_node(brain_id, node_uuid, payload)
+            self._bump_graph_version(brain_id)
         return node_uuid
 
     def _ensure_relationship_endpoint(
@@ -756,51 +890,53 @@ class PostgreSQLGraphStore:
         object_uuid: Optional[str] = None,
     ) -> Optional[tuple[dict, dict]]:
         pending_nodes: list[tuple[str, dict]] = []
-        with self._brains_lock:
-            brain = self._ensure_brain_in_memory_locked(brain_id)
-            source_uuid, source_payload = self._ensure_relationship_endpoint(
-                brain, subject_labels, subject_name, subject_uuid
-            )
-            target_uuid, target_payload = self._ensure_relationship_endpoint(
-                brain, object_labels, object_name, object_uuid
-            )
-            if source_payload is not None and source_uuid:
-                pending_nodes.append((source_uuid, source_payload))
-            if target_payload is not None and target_uuid:
-                pending_nodes.append((target_uuid, target_payload))
-            if not source_uuid or not target_uuid:
-                raise GraphDatabaseError(
-                    "Cannot persist relationship "
-                    f"{rel_type!r}: missing endpoint nodes "
-                    f"(subject_uuid={subject_uuid!r}, object_uuid={object_uuid!r}, "
-                    f"subject_name={subject_name!r}, object_name={object_name!r})"
+        with self._write_scope(brain_id):
+            with self._brains_lock:
+                brain = self._ensure_brain_in_memory_locked(brain_id)
+                source_uuid, source_payload = self._ensure_relationship_endpoint(
+                    brain, subject_labels, subject_name, subject_uuid
                 )
-            props = dict(rel_props)
-            props["rel_type"] = rel_type
-            rel_uuid = props.get("uuid") or f"{source_uuid}-{rel_type}-{target_uuid}"
-            props["uuid"] = rel_uuid
-            if brain.graph.has_edge(source_uuid, target_uuid, key=rel_uuid):
-                existing = dict(
-                    brain.graph.get_edge_data(source_uuid, target_uuid, key=rel_uuid)
+                target_uuid, target_payload = self._ensure_relationship_endpoint(
+                    brain, object_labels, object_name, object_uuid
                 )
-                existing.update(props)
-                props = existing
-                props["uuid"] = rel_uuid
+                if source_payload is not None and source_uuid:
+                    pending_nodes.append((source_uuid, source_payload))
+                if target_payload is not None and target_uuid:
+                    pending_nodes.append((target_uuid, target_payload))
+                if not source_uuid or not target_uuid:
+                    raise GraphDatabaseError(
+                        "Cannot persist relationship "
+                        f"{rel_type!r}: missing endpoint nodes "
+                        f"(subject_uuid={subject_uuid!r}, object_uuid={object_uuid!r}, "
+                        f"subject_name={subject_name!r}, object_name={object_name!r})"
+                    )
+                props = dict(rel_props)
                 props["rel_type"] = rel_type
-            brain.graph.add_edge(source_uuid, target_uuid, key=rel_uuid, **props)
-            source_data = dict(brain.node_data(source_uuid))
-            target_data = dict(brain.node_data(target_uuid))
-            rel_payload = (
-                rel_uuid,
-                rel_type,
-                source_uuid,
-                target_uuid,
-                dict(props),
-            )
+                rel_uuid = props.get("uuid") or f"{source_uuid}-{rel_type}-{target_uuid}"
+                props["uuid"] = rel_uuid
+                if brain.graph.has_edge(source_uuid, target_uuid, key=rel_uuid):
+                    existing = dict(
+                        brain.graph.get_edge_data(source_uuid, target_uuid, key=rel_uuid)
+                    )
+                    existing.update(props)
+                    props = existing
+                    props["uuid"] = rel_uuid
+                    props["rel_type"] = rel_type
+                brain.graph.add_edge(source_uuid, target_uuid, key=rel_uuid, **props)
+                source_data = dict(brain.node_data(source_uuid))
+                target_data = dict(brain.node_data(target_uuid))
+                rel_payload = (
+                    rel_uuid,
+                    rel_type,
+                    source_uuid,
+                    target_uuid,
+                    dict(props),
+                )
 
-        for node_id, payload in pending_nodes:
-            self._persist_node(brain_id, node_id, payload)
-        self._persist_relationship(brain_id, *rel_payload)
+            for node_id, payload in pending_nodes:
+                self._persist_node(brain_id, node_id, payload)
+            self._persist_relationship(brain_id, *rel_payload)
+            self._bump_graph_version(brain_id)
         return source_data, target_data
 
     def resolve_node_by_name_labels(
@@ -860,7 +996,7 @@ class PostgreSQLGraphStore:
         from src.core.verification.facts import serialize_history_entry
 
         appended = serialize_history_entry(history_entry)
-        with self._brains_lock:
+        with self._write_scope(brain_id), self._brains_lock:
             brain = self._ensure_brain_in_memory_locked(brain_id)
             if is_relationship:
                 for source, target, key, data in brain.graph.edges(keys=True, data=True):
@@ -872,6 +1008,7 @@ class PostgreSQLGraphStore:
                     self._persist_relationship(
                         brain_id, key, data.get("rel_type"), source, target, data
                     )
+                    self._bump_graph_version(brain_id)
                     return {
                         "rel_type": data.get("rel_type"),
                         "rel_description": data.get("description"),
@@ -883,6 +1020,7 @@ class PostgreSQLGraphStore:
             data = brain.graph.nodes[entity_uuid]
             self._apply_property_update(data, new_properties, properties_to_remove, appended)
             self._persist_node(brain_id, entity_uuid, dict(data))
+            self._bump_graph_version(brain_id)
             return self.node_to_record(brain, entity_uuid)
 
     def _apply_property_update(
@@ -930,7 +1068,9 @@ class PostgreSQLGraphStore:
                     }
                 }
             )
-            self._delete_node(brain_id, node_uuid)
+            with self._write_scope(brain_id):
+                self._delete_node(brain_id, node_uuid)
+                self._bump_graph_version(brain_id)
         return records
 
     def delete_relationships_by_uuids(self, brain_id: str, rel_uuids: list[str]) -> list[dict]:
@@ -944,7 +1084,9 @@ class PostgreSQLGraphStore:
                 record.update(self.relationship_to_record(brain, source, target, key, source))
                 record.update(self.node_to_record(brain, target, "m"))
                 records.append(record)
-                self._delete_relationship(brain_id, key)
+                with self._write_scope(brain_id):
+                    self._delete_relationship(brain_id, key)
+                    self._bump_graph_version(brain_id)
         return records
 
     def list_labels(self, brain: _BrainGraph) -> list[str]:

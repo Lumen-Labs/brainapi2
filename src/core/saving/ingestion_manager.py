@@ -21,6 +21,7 @@ from src.core.saving.identity import (
     stable_node_id,
     stable_relationship_id,
     stable_uuid,
+    stable_vector_id,
 )
 from src.core.search.catalog_graph import node_embed_text
 
@@ -67,6 +68,32 @@ class IngestionManager:
             self._text_embed_cache[text] = list(vector.embeddings)
         return vector
 
+    def prefetch_embeddings(self, texts: list[str]) -> None:
+        unique = []
+        seen = set()
+        for text in texts:
+            key = (text or "").strip()
+            if not key or key in seen or key in self._text_embed_cache:
+                continue
+            seen.add(key)
+            unique.append(key)
+        if not unique:
+            return
+        embed_texts = getattr(self.embeddings, "embed_texts", None)
+        if not callable(embed_texts):
+            for text in unique:
+                self._embed_text_cached(text)
+            return
+        vectors = embed_texts(unique)
+        for text, vector in zip(unique, vectors):
+            if vector and vector.embeddings:
+                self._text_embed_cache[text] = list(vector.embeddings)
+
+    def store_vectors(self, vectors: list[Vector], store: str, brain_id: str) -> list[str]:
+        if not vectors:
+            return []
+        return self.vector_store.add_vectors(vectors, store=store, brain_id=brain_id)
+
     def process_node_vectors(self, node_data: ScoutEntity, brain_id):
         """
         Process and store an embedding for the given node and cache its vector id.
@@ -94,6 +121,7 @@ class IngestionManager:
             label = str(item).strip()
             if label and label not in labels:
                 labels.append(label)
+        v_sub.id = stable_vector_id("nodes", node_data.uuid)
         v_sub.metadata = {
             "labels": labels,
             "name": node_data.name,
@@ -143,6 +171,7 @@ class IngestionManager:
         text_to_embed = (rel_data.description or "").strip() or rel_data.name
         if text_to_embed:
             v_rel = self._embed_text_cached(text_to_embed)
+            v_rel.id = stable_vector_id("relationships", rel_data.uuid)
             v_rel.metadata = {
                 **(self.metadata or {}),
                 "uuid": rel_data.uuid,

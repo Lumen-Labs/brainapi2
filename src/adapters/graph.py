@@ -174,6 +174,19 @@ class GraphAdapter:
             print(f"Error executing graph operation: {e} - {operation}")
             return f"Error executing graph operation: {e}.{hint}"
 
+    def batch_writes(self, brain_id: str = "default"):
+        batch = getattr(self.graph, "batch_writes", None)
+        if callable(batch):
+            return batch(brain_id)
+        from contextlib import nullcontext
+
+        return nullcontext()
+
+    def prefetch_unit(self, brain_id: str, node_uuids: list[str] | None = None) -> None:
+        prefetch = getattr(self.graph, "prefetch_unit", None)
+        if callable(prefetch):
+            prefetch(brain_id, node_uuids)
+
     def add_nodes(
         self,
         nodes: list[Node],
@@ -1247,7 +1260,9 @@ class GraphAdapter:
         rebuild = getattr(self.graph, "rebuild_topic_index", None)
         if rebuild is None:
             return 0
-        return int(rebuild(brain_id) or 0)
+        from src.core.saving.topic_index_debounce import schedule_topic_index_rebuild
+
+        return schedule_topic_index_rebuild(brain_id, rebuild)
 
     def list_topic_memberships(self, brain_id: str = "default") -> list:
         listing = getattr(self.graph, "list_topic_memberships", None)

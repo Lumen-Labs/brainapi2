@@ -8,6 +8,7 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 -----
 """
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 import json
@@ -569,9 +570,122 @@ class Neo4jClient(GraphClient):
             if failure is not None:
                 self._record_validity_index_failure(database, rel_type, failure)
 
+    def audit_duplicate_uuids(self, database: str) -> dict[str, list[dict[str, Any]]]:
+        database = require_database_name(database)
+        duplicates = {"nodes": [], "relationships": []}
+        queries = {
+            "nodes": (
+                "MATCH (n) WHERE n.uuid IS NOT NULL "
+                "WITH n.uuid AS uuid, count(*) AS copies "
+                "WHERE copies > 1 RETURN uuid, copies"
+            ),
+            "relationships": (
+                "MATCH ()-[r]->() WHERE r.uuid IS NOT NULL "
+                "WITH r.uuid AS uuid, count(*) AS copies "
+                "WHERE copies > 1 RETURN uuid, copies"
+            ),
+        }
+        for kind, query in queries.items():
+            try:
+                result = self.driver.execute_query(query, database_=database)
+            except Exception:
+                logger.exception("Neo4j uuid audit failed database=%s kind=%s", database, kind)
+                continue
+            for record in getattr(result, "records", None) or []:
+                getter = getattr(record, "get", None)
+                if not callable(getter):
+                    continue
+                duplicates[kind].append({
+                    "uuid": getter("uuid"),
+                    "copies": getter("copies"),
+                })
+        return duplicates
+
+    def _ensure_uuid_constraints(self, database: str) -> None:
+        database = require_database_name(database)
+        duplicates = self.audit_duplicate_uuids(database)
+        labels = self._node_labels(database) or []
+        rel_types = self._relationship_types(database) or []
+        for label in labels:
+            try:
+                quoted = quote_identifier(clean_label(label), kind="label")
+            except InvalidCypherIdentifier:
+                continue
+            index_name = quote_identifier("node_" + clean_label(label)[:80] + "_uuid")
+            try:
+                self.driver.execute_query(
+                    "CREATE RANGE INDEX "
+                    + index_name
+                    + " IF NOT EXISTS FOR (n:"
+                    + quoted
+                    + ") ON (n.uuid)",
+                    database_=database,
+                )
+            except Exception:
+                logger.exception("Neo4j uuid index failed database=%s label=%s", database, label)
+            if duplicates["nodes"]:
+                continue
+            constraint = quote_identifier("node_" + clean_label(label)[:80] + "_uuid_unique")
+            try:
+                self.driver.execute_query(
+                    "CREATE CONSTRAINT "
+                    + constraint
+                    + " IF NOT EXISTS FOR (n:"
+                    + quoted
+                    + ") REQUIRE n.uuid IS UNIQUE",
+                    database_=database,
+                )
+            except Exception:
+                logger.exception(
+                    "Neo4j uuid constraint failed database=%s label=%s", database, label
+                )
+        for rel_type in rel_types:
+            try:
+                quoted_type = quote_rel_type(rel_type)
+            except InvalidCypherIdentifier:
+                continue
+            index_name = quote_identifier("rel_" + clean_label(rel_type)[:80] + "_uuid")
+            try:
+                self.driver.execute_query(
+                    "CREATE RANGE INDEX "
+                    + index_name
+                    + " IF NOT EXISTS FOR ()-[r:"
+                    + quoted_type
+                    + "]-() ON (r.uuid)",
+                    database_=database,
+                )
+            except Exception:
+                logger.exception(
+                    "Neo4j uuid index failed database=%s type=%s", database, rel_type
+                )
+            if duplicates["relationships"]:
+                continue
+            constraint = quote_identifier("rel_" + clean_label(rel_type)[:80] + "_uuid_unique")
+            try:
+                self.driver.execute_query(
+                    "CREATE CONSTRAINT "
+                    + constraint
+                    + " IF NOT EXISTS FOR ()-[r:"
+                    + quoted_type
+                    + "]-() REQUIRE r.uuid IS UNIQUE",
+                    database_=database,
+                )
+            except Exception:
+                logger.exception(
+                    "Neo4j uuid constraint failed database=%s type=%s", database, rel_type
+                )
+        if duplicates["nodes"] or duplicates["relationships"]:
+            logger.warning(
+                "Neo4j uuid duplicates left unchanged database=%s nodes=%s relationships=%s",
+                database,
+                duplicates["nodes"],
+                duplicates["relationships"],
+            )
+
     def _ensure_graph_indexes(self, database: str) -> None:
         self._ensure_validity_indexes(database)
         self._ensure_conflict_key_indexes(database)
+        self._ensure_uuid_constraints(database)
 
     def _node_labels(self, database: str) -> list[str] | None:
         try:
@@ -1380,6 +1494,35 @@ class Neo4jClient(GraphClient):
                 )
 
             labels_expression = self._quoted_labels(node.labels)
+            batch = getattr(self, "_write_batch", None)
+            if batch is not None and getattr(batch, "active", False):
+                if getattr(batch, "nodes", None) is None:
+                    batch.nodes = []
+                batch.nodes.append({
+                    "uuid": node.uuid,
+                    "name": node.name,
+                    "labels": clean_label_names,
+                    "labels_expression": labels_expression,
+                    "props": regular_props,
+                    "description": description_value,
+                    "list_props": list_props,
+                })
+                for label in clean_label_names:
+                    self._note_written_node_label(brain_id, label)
+                added_nodes.append(
+                    Node(
+                        uuid=node.uuid,
+                        labels=node.labels,
+                        name=node.name,
+                        description=node.description,
+                        properties={
+                            **(node.properties or {}),
+                            **original_type_properties(node.labels),
+                        },
+                        metadata={**(node.metadata or {}), **(metadata or {})},
+                    )
+                )
+                continue
             cypher_query = (
                 "MERGE (n:" + labels_expression + " {uuid: $uuid})\n"
                 "SET " + ", ".join(assignments) + "\n"
@@ -1415,6 +1558,97 @@ class Neo4jClient(GraphClient):
         if not added_nodes and last_invalid is not None:
             raise last_invalid
         return added_nodes
+
+    _REL_UNWIND_CHUNK = 500
+    _NODE_UNWIND_CHUNK = 500
+
+    def batch_writes(self, brain_id: str):
+        @contextmanager
+        def _batch():
+            if getattr(self, "_write_batch", None) is None:
+                self._write_batch = threading.local()
+            batch = self._write_batch
+            if getattr(batch, "active", False):
+                yield
+                return
+            batch.active = True
+            batch.brain_id = brain_id
+            batch.nodes = []
+            batch.groups = {}
+            try:
+                yield
+                self._flush_node_batch()
+                self._flush_rel_batch()
+            finally:
+                batch.active = False
+                batch.nodes = None
+                batch.groups = None
+                batch.brain_id = None
+
+        return _batch()
+
+    def _flush_node_batch(self) -> int:
+        batch = getattr(self, "_write_batch", None)
+        rows = getattr(batch, "nodes", None) if batch is not None else None
+        brain_id = getattr(batch, "brain_id", None) if batch is not None else None
+        if not rows or not brain_id:
+            return 0
+        self.ensure_database(brain_id)
+        chunk = max(1, int(self._NODE_UNWIND_CHUNK))
+        written = 0
+        grouped = {}
+        for row in rows:
+            grouped.setdefault(row["labels_expression"], []).append(row)
+        desc = static_property_key("description")
+        for labels_expression, group in grouped.items():
+            query = (
+                "UNWIND $rows AS row\n"
+                "MERGE (n:" + labels_expression + " {uuid: row.uuid})\n"
+                "SET n += row.props\n"
+                "SET n." + desc + " = CASE "
+                "WHEN n." + desc + " IS NULL OR n." + desc + " = '' THEN row.description "
+                "WHEN row.description IS NULL OR row.description = '' THEN n." + desc + " "
+                "WHEN toLower(n." + desc + ") CONTAINS toLower(row.description) THEN n." + desc + " "
+                "WHEN toLower(row.description) CONTAINS toLower(n." + desc + ") THEN row.description "
+                "ELSE n." + desc + " + ' | ' + row.description END\n"
+                "RETURN n"
+            )
+            for offset in range(0, len(group), chunk):
+                slice_rows = group[offset : offset + chunk]
+                self._run_query(
+                    query, brain_id, {"rows": slice_rows}, retry=True, ensure=False
+                )
+                written += len(slice_rows)
+        return written
+
+    def _flush_rel_batch(self) -> int:
+        batch = getattr(self, "_write_batch", None)
+        groups = getattr(batch, "groups", None) if batch is not None else None
+        brain_id = getattr(batch, "brain_id", None) if batch is not None else None
+        if not groups or not brain_id:
+            return 0
+        self.ensure_database(brain_id)
+        chunk = max(1, int(self._REL_UNWIND_CHUNK))
+        written = 0
+        for rel_type, rows in groups.items():
+            query = (
+                "UNWIND $rows AS row\n"
+                "MATCH (a) WHERE a['uuid'] = row.subject_uuid\n"
+                "MATCH (b) WHERE b['uuid'] = row.object_uuid\n"
+                "MERGE (a)-[r:" + rel_type + " {uuid: row.predicate_uuid}]->(b)\n"
+                "SET r['description'] = row.description,\n"
+                "    r['v_id'] = row.v_id,\n"
+                "    r['flow_key'] = row.flow_key,\n"
+                "    r['pred_key'] = row.pred_key\n"
+                "SET r += row.extra_props"
+            )
+            for offset in range(0, len(rows), chunk):
+                slice_rows = rows[offset : offset + chunk]
+                self._run_query(
+                    query, brain_id, {"rows": slice_rows}, retry=True, ensure=False
+                )
+                written += len(slice_rows)
+        return written
 
     def add_relationship(
         self,
@@ -1482,6 +1716,25 @@ class Neo4jClient(GraphClient):
             "extra_props": extra_props,
         }
         extra_set = "SET r += $extra_props" if extra_props else ""
+        batch = getattr(self, "_write_batch", None)
+        if batch is not None and getattr(batch, "active", False):
+            groups = getattr(batch, "groups", None)
+            if groups is None:
+                batch.groups = {}
+                groups = batch.groups
+            groups.setdefault(rel_type, []).append({
+                "subject_uuid": subject.uuid,
+                "object_uuid": to_object.uuid,
+                "predicate_uuid": predicate.uuid,
+                "description": predicate.description,
+                "v_id": (predicate.properties or {}).get("v_id"),
+                "flow_key": predicate.flow_key,
+                "pred_key": normalize_predicate(predicate.name),
+                "extra_props": extra_props,
+            })
+            self._note_written_relationship_type(brain_id, predicate.name)
+            self._note_written_conflict_rel_type(brain_id, predicate.name)
+            return "ok"
         cypher_query = (
             "MATCH (a) WHERE a['uuid'] = $subject_uuid\n"
             "MATCH (b) WHERE b['uuid'] = $object_uuid\n"
