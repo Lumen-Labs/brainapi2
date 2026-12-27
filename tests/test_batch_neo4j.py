@@ -22,6 +22,7 @@ def graph(monkeypatch):
         "ensure_database",
         "_ensure_validity_indexes",
         "_ensure_conflict_key_indexes",
+        "_ensure_uuid_index_for_rel_type",
         "_note_written_node_label",
         "_note_written_relationship_type",
         "_note_written_conflict_rel_type",

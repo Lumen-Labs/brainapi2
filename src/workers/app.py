@@ -68,7 +68,14 @@ ingestion_app = Celery(
         "src.workers.tasks.explore",
         "src.workers.tasks.conflicts",
         "src.workers.tasks.help_center",
+        "src.core.saving.ingest_worker",
     ],
+)
+
+from src.core.saving.ingest_worker import ingest_staged_reference
+
+ingestion_app.task(name="src.core.saving.ingest_worker.ingest_staged_reference")(
+    ingest_staged_reference
 )
 
 _PLUGIN_QUEUES, _PLUGIN_ROUTES, _PLUGIN_BEAT = discover_plugin_celery(
@@ -105,7 +112,9 @@ TASK_ROUTES = {
     },
     "src.workers.tasks.ingestion.finalize_url_sync": {"queue": "finalize_ingestion"},
     "src.workers.tasks.ingestion.undo_url_sync": {"queue": "finalize_ingestion"},
-    "src.workers.tasks.ingestion.ingest_file": {"queue": "ingest_file"},
+    "src.workers.tasks.ingestion.ingest_file": {"queue": "ingest_extract"},
+    "src.workers.tasks.ingestion.publish_staged_ingestion": {"queue": "ingest_publish"},
+    "src.core.saving.ingest_worker.ingest_staged_reference": {"queue": "ingest_extract"},
     "src.workers.tasks.conflicts.scan_conflicts": {"queue": CONFLICT_SCAN_QUEUE},
     "src.workers.tasks.conflicts.backfill_conflict_keys": {
         "queue": CONFLICT_SCAN_QUEUE
@@ -206,7 +215,7 @@ def _register_help_center_ticker(ready, shutdown):
 _start_help_center_ticker()
 
 
-if os.getenv("STAGED_INGESTION_ENABLED") == "1" and os.getenv("INGEST_PUBLICATION_LOCK_DIR"):
+if os.getenv("STAGED_INGESTION_ENABLED") == "1":
     import logging
     from threading import Event, Thread
 

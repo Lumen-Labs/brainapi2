@@ -245,6 +245,14 @@ class MilvusClient(VectorStoreClient):
         if store not in EMBEDDING_STORES_SIZES:
             raise ValueError(f"Store {store} not available")
 
+        ready = getattr(self, "_ready_stores", None)
+        if ready is None:
+            self._ready_stores = set()
+            ready = self._ready_stores
+        cache_key = (brain_id, store)
+        if cache_key in ready:
+            return
+
         if not client.has_collection(store, timeout=timeout):
             client.create_collection(
                 store,
@@ -254,6 +262,7 @@ class MilvusClient(VectorStoreClient):
             )
 
         if _collection_is_loaded(client, store, timeout):
+            ready.add(cache_key)
             return
         if not _collection_has_index(client, store, timeout):
             _create_vector_index(client, store, timeout)
@@ -261,6 +270,7 @@ class MilvusClient(VectorStoreClient):
             client.load_collection(store, timeout=timeout)
         except Exception:
             pass
+        ready.add(cache_key)
 
     def add_vectors(
         self, vectors: list[Vector], store: str, brain_id: str

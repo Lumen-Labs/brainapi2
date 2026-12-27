@@ -229,7 +229,11 @@ def _dispatch_sections_locked(brain_id, import_id, section_ids, routing=None):
     for route in configuration.get("routes", []):
         if route.get("stage", "").startswith("ingestion."):
             route_client(route["provider"], route["model"], route.get("region"))
-    slots = max(0, 2 - active)
+    if os.getenv("INGEST_CONCURRENCY_ENABLED") == "1":
+        section_cap = int(os.getenv("INGEST_MAX_ACTIVE_SECTIONS", "2"))
+    else:
+        section_cap = 2
+    slots = max(0, section_cap - active)
     dispatched = []
     for section_id in section_ids[:slots]:
         row = col.find_one_and_update({"_id": section_id, "import_id": import_id, "status": "pending"},

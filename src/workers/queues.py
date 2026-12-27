@@ -10,6 +10,9 @@ INGEST_WORKER_ROLE = "ingest"
 CONFLICT_SCAN_WORKER_SERVICE = "brainapi-conflict-worker"
 INGEST_WORKER_SERVICE = "brainapi-worker"
 
+EXTRACT_QUEUE = "ingest_extract"
+PUBLISH_QUEUE = "ingest_publish"
+
 CORE_WORKER_QUEUE_NAMES = (
     "ingest_data",
     "process_architect_relationships",
@@ -17,6 +20,8 @@ CORE_WORKER_QUEUE_NAMES = (
     "consolidate_graph",
     "finalize_ingestion",
     "ingest_file",
+    EXTRACT_QUEUE,
+    PUBLISH_QUEUE,
     CONFLICT_SCAN_QUEUE,
 )
 
@@ -42,6 +47,8 @@ def worker_role() -> str:
     raw = (os.getenv("CELERY_WORKER_ROLE") or "").strip().lower()
     if raw in {CONFLICT_SCAN_WORKER_ROLE, "conflict"}:
         return CONFLICT_SCAN_WORKER_ROLE
+    if raw in {"extract", "publish"}:
+        return raw
     return INGEST_WORKER_ROLE
 
 
@@ -76,6 +83,10 @@ def selected_worker_queue_names(
     declared_queue_names: tuple[str, ...] | list[str],
 ) -> tuple[str, ...]:
     names = unique_queue_names(declared_queue_names)
+    if worker_role() == "extract":
+        return (EXTRACT_QUEUE,)
+    if worker_role() == "publish":
+        return (PUBLISH_QUEUE,)
     if worker_role() == CONFLICT_SCAN_WORKER_ROLE:
         return (CONFLICT_SCAN_QUEUE,)
     if conflict_scan_dedicated_worker_enabled():

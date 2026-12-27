@@ -41,7 +41,15 @@ class LLMAdapter:
         """
         client = self.llm
         try:
-            result = client.generate_text(prompt, max_new_tokens)
+            from src.core.saving.provider_limiter import call_with_limit, estimate_prompt_tokens
+
+            result = call_with_limit(
+                "llm",
+                type(client).__module__,
+                getattr(client, "model", self._role),
+                estimate_prompt_tokens(prompt),
+                lambda: client.generate_text(prompt, max_new_tokens),
+            )
         except Exception as error:
             from src.core.saving.pipeline_runtime import record_call
             record_call(None, error)
@@ -58,4 +66,13 @@ class LLMAdapter:
         """
         Generate a JSON response from the model and return it as a dictionary.
         """
-        return self.llm.generate_json(prompt, max_new_tokens, max_retries)
+        from src.core.saving.provider_limiter import call_with_limit, estimate_prompt_tokens
+
+        client = self.llm
+        return call_with_limit(
+            "llm",
+            type(client).__module__,
+            getattr(client, "model", self._role),
+            estimate_prompt_tokens(prompt),
+            lambda: client.generate_json(prompt, max_new_tokens, max_retries),
+        )
