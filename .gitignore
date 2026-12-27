@@ -36,3 +36,5 @@ evals/datasets/versioned_rules/downloads/
 evals/datasets/.cache/
 
 dump.rdb
+
+/backups/

@@ -10,6 +10,9 @@ x-brainapi-common: &brainapi-common
     BRAINAPI_IMAGE: ${BRAINAPI_IMAGE:?BRAINAPI_IMAGE is required}
     BRAINAPI_PUBLIC_URL: ${BRAINAPI_PUBLIC_URL:-}
     INGEST_PUBLICATION_LOCK_DIR: /app/ingest-publication-locks
+    BACKUPS_DIR: /app/backups
+    BACKUP_RETENTION_HOURS: ${BACKUP_RETENTION_HOURS:-24}
+    BACKUP_MAX_UPLOAD_BYTES: ${BACKUP_MAX_UPLOAD_BYTES:-10737418240}
     ENV: production
     PLUGIN_FAILURE_POLICY: ${PLUGIN_FAILURE_POLICY:-fail}
     REDIS_HOST: redis
@@ -32,6 +35,7 @@ x-brainapi-common: &brainapi-common
   volumes:
     - brainapi-plugins:/app/custom-plugins
     - ingest-publication-locks:/app/ingest-publication-locks
+    - brainapi-backups:/app/backups
   networks: [appnet]
   restart: unless-stopped
 
@@ -202,4 +206,5 @@ volumes:
   redis-data:
   postgres-data:
   brainapi-plugins:
+  brainapi-backups:
   ingest-publication-locks:
