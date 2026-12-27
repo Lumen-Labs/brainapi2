@@ -510,7 +510,7 @@ class MilvusClient(VectorStoreClient):
         except Exception:
             pass
 
-        output_fields = ["uuid", "$meta"]
+        output_fields = ["$meta"]
         if include_embeddings:
             output_fields.insert(0, "embeddings")
 
@@ -554,7 +554,7 @@ class MilvusClient(VectorStoreClient):
             collection_name=store,
             batch_size=page_size,
             filter="id >= 0",
-            output_fields=["embeddings", "uuid", "$meta"],
+            output_fields=["embeddings", "$meta"],
         )
         rows = []
         try:

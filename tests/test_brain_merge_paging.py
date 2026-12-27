@@ -245,7 +245,30 @@ def test_milvus_reads_every_batch_of_the_iterator_and_orders_by_uuid():
     assert rows[0].embeddings == [0.0, 1.0, 0.0]
     assert calls[0]["collection_name"] == "nodes"
     assert calls[0]["batch_size"] == 9
+    assert calls[0]["output_fields"] == ["embeddings", "$meta"]
     assert iterator.closed
+
+
+def test_milvus_lists_vectors_with_their_stored_fields():
+    class FakeMilvus:
+        def load_collection(self, name):
+            return None
+
+        def get_collection_stats(self, name):
+            return {"row_count": 1}
+
+        def query(self, *, output_fields, **kwargs):
+            stored = {"uuid": "a", "name": "first"}
+            named = [field for field in output_fields if field in stored]
+            return [{"id": 1, **({key: stored[key] for key in named} if named else stored)}]
+
+    client = MilvusClient.__new__(MilvusClient)
+    client._get_client = lambda brain_id: FakeMilvus()
+    client._ensure_store = lambda store, brain_id: None
+
+    (row,), total = client.list_vectors("nodes", "alpha")
+
+    assert (row.id, row.metadata, total) == ("a", {"name": "first"}, 1)
 
 
 def test_milvus_writes_many_vectors_in_several_messages():
