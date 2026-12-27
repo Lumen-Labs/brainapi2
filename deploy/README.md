@@ -176,6 +176,18 @@ curl -H "BrainPAT: $BRAINPAT_TOKEN" https://HOST/system/imports/TASK_ID
 - Files are deleted after `BACKUP_RETENTION_HOURS` (24). Uploads are limited by
   `BACKUP_MAX_UPLOAD_BYTES` and by `client_max_body_size` in nginx (both 10 GB).
 
+### Repair relationships that share an embedding
+
+Up to v2.23.10, relationships with the same text could share one stored
+embedding, so searches scored them with the wrong text. New data is not
+affected. On PostgreSQL, count the affected records first, then repair them.
+The repair calls your embedding provider once per distinct text in each batch.
+
+```bash
+docker compose exec brainapi python -m src.scripts.repair_shared_vectors --all --dry-run
+docker compose exec brainapi python -m src.scripts.repair_shared_vectors --all
+```
+
 ## Production validation
 
 The CI-only Compose override supplies a deterministic OpenAI-compatible model
