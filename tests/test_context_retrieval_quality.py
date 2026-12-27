@@ -224,6 +224,11 @@ class CitationBoundaryTests(unittest.TestCase):
             ["1910.151(c)"],
         )
 
+    def test_citation_extract_stays_linear_on_repeated_section_marks(self):
+        noisy = ("§" * 4000) + " 91.103"
+        self.assertEqual(extract_citation_ids(noisy), ["91.103"])
+        self.assertEqual(extract_citation_ids("§" * 4000), [])
+
     def test_heading_match_ranks_ahead_of_body_and_ignores_collision(self):
         texts = {
             "subpart-k": "### § 91.1031 Applicability.\nThis subpart applies.",

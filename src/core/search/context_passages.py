@@ -87,7 +87,7 @@ _STOPWORDS = frozenset(
     }
 )
 _CITATION_RE = re.compile(
-    r"(?:§+\s*)?(\d{1,4}(?:\.\d+)+(?:\([A-Za-z0-9]+\))*)",
+    r"(?:§{1,4}[ \t]{0,4})?(\d{1,4}(?:\.\d{1,6}){1,6}(?:\([A-Za-z0-9]{1,8}\)){0,4})",
     re.IGNORECASE,
 )
 _DEFINITION_PATTERNS = (
@@ -119,7 +119,8 @@ _DEFINITION_PATTERNS = (
     ),
 )
 _HEADING_LINE_RE = re.compile(
-    r"(?m)^(?:#{1,6}\s*)?(?:§+\s*)?\d+(?:\.\d+)+(?:\([^)\n]+\))?\.?\s+\S.*$"
+    r"(?m)^(?:#{1,6}[ \t]{0,4})?(?:§{1,4}[ \t]{0,4})?"
+    r"\d{1,4}(?:\.\d{1,6}){1,6}(?:\([^)\n]{1,24}\))?\.?[ \t]+\S.*$"
 )
 _MD_HEADING_RE = re.compile(r"(?m)^#{1,6}\s+\S.*$")
 _SOURCE_KEYS = (
