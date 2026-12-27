@@ -27,6 +27,7 @@ from src.config import config
 from src.constants.embeddings import EMBEDDING_STORES_SIZES, Vector
 
 _SEARCH_TIMEOUT_SECONDS = 10.0
+_WRITE_BATCH_SIZE = 1000
 
 
 def _collection_is_loaded(client, store: str, timeout: float | None) -> bool:
@@ -289,7 +290,8 @@ class MilvusClient(VectorStoreClient):
             }
             for vector in vectors
         ]
-        client.upsert(store, vs)
+        for start in range(0, len(vs), _WRITE_BATCH_SIZE):
+            client.upsert(store, vs[start : start + _WRITE_BATCH_SIZE])
         return [v["id"] for v in vs]
 
     def upsert_staged_vectors(self, vectors: list[Vector], store: str, brain_id: str):
@@ -538,10 +540,8 @@ class MilvusClient(VectorStoreClient):
             )
         return results, total
 
-    def page_vectors(
-        self, store: str, brain_id: str, *, limit: int, offset: int
-    ) -> list[Vector]:
-        if store not in EMBEDDING_STORES_SIZES or limit <= 0:
+    def all_vectors(self, store: str, brain_id: str, page_size: int) -> list[Vector]:
+        if store not in EMBEDDING_STORES_SIZES:
             return []
         client = self._get_client(brain_id)
         if not client.has_collection(store):
@@ -550,14 +550,19 @@ class MilvusClient(VectorStoreClient):
             client.load_collection(store)
         except Exception:
             pass
-        rows = client.query(
+        iterator = client.query_iterator(
             collection_name=store,
+            batch_size=page_size,
             filter="id >= 0",
             output_fields=["embeddings", "uuid", "$meta"],
-            limit=limit,
-            offset=offset,
         )
-        ordered = sorted(rows or [], key=lambda row: str(row.get("uuid") or ""))
+        rows = []
+        try:
+            while batch := iterator.next():
+                rows.extend(batch)
+        finally:
+            iterator.close()
+        ordered = sorted(rows, key=lambda row: str(row.get("uuid") or ""))
         results: list[Vector] = []
         for row in ordered:
             metadata = {
