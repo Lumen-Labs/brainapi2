@@ -9,8 +9,10 @@ _NO_STORE = {"Cache-Control": "no-store"}
 
 def internal_introspect_secret() -> str:
     return (
-        os.getenv("INTERNAL_INTROSPECT_SECRET") or os.getenv("USAGE_CONTEXT_SECRET") or ""
-    ).strip()
+        os.getenv("INTERNAL_INTROSPECT_SECRET", "").strip()
+        or os.getenv("BRAINAPI_KEY_AUTH_SECRET")
+        or os.getenv("USAGE_CONTEXT_SECRET", "").strip()
+    )
 
 
 def bearer_from_request(request) -> str:
@@ -38,8 +40,12 @@ def _secrets_match(provided: str, expected: str) -> bool:
 def make_introspect_handler(get_provider):
     async def oauth_introspect(request):
         expected = internal_introspect_secret()
-        provided = request.headers.get("x-internal-introspect-secret") or ""
-        if not expected or not _secrets_match(provided, expected):
+        provided = request.headers.getlist(INTROSPECT_SECRET_HEADER)
+        if (
+            len(expected) < 32
+            or len(provided) != 1
+            or not _secrets_match(provided[0], expected)
+        ):
             return _unauthorized()
         provider = get_provider()
         if provider is None:

@@ -1,4 +1,4 @@
-import { readFile, writeFile, access } from "node:fs/promises";
+import { readFile, open, access } from "node:fs/promises";
 import path from "node:path";
 import { ENV_KEYS } from "../constants.js";
 import type { PipelineMode } from "../types.js";
@@ -86,7 +86,15 @@ export async function writeEnvFile(
   env: EnvFile,
 ): Promise<void> {
   const content = env.lines.join("\n") + "\n";
-  await writeFile(filePath, content, "utf8");
+  // Restrict existing files as well as fresh installs before writing credentials.
+  const file = await open(filePath, "a", 0o600);
+  try {
+    await file.chmod(0o600);
+    await file.truncate(0);
+    await file.writeFile(content, "utf8");
+  } finally {
+    await file.close();
+  }
 }
 
 export async function loadOrSeedEnv(): Promise<EnvFile> {
@@ -94,7 +102,8 @@ export async function loadOrSeedEnv(): Promise<EnvFile> {
   try {
     await access(targetPath);
     return await readEnvFile(targetPath);
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     const examplePath = path.join(sourcePath(), ".env.example");
     return await readEnvFile(examplePath);
   }
@@ -130,10 +139,21 @@ export function resolvedModelsMode(env: EnvFile): "local" | "remote" {
   return "remote";
 }
 
+export function requireStorageKey(value: string | undefined): void {
+  const decoded = Buffer.from(value ?? "", "base64");
+  if (decoded.length !== 32 || decoded.toString("base64") !== value) {
+    throw new Error(
+      "BRAIN_PAT_ENCRYPTION_KEY requires 32 random bytes in standard base64. " +
+      "For an existing registry, follow docs/brain-pat-storage.md before starting.",
+    );
+  }
+}
+
 export function envFileToProcessEnv(env: EnvFile): NodeJS.ProcessEnv {
   const out: Record<string, string> = {};
   for (const [key, idx] of env.keyIndex.entries()) {
     const value = getEnvValue(env, key);
+    if (key === ENV_KEYS.brainPatEncryptionKey && !value) continue;
     if (value !== undefined) out[key] = value;
   }
   out.MODELS_MODE = resolvedModelsMode(env);

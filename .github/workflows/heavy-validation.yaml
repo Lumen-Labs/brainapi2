@@ -133,6 +133,11 @@ jobs:
       RELEASE_ARTIFACT_DIR: ${{ github.workspace }}/release-artifacts
     steps:
       - uses: actions/checkout@v4
+      - name: Generate a storage key for this smoke and restore job
+        run: |
+          key="$(openssl rand -base64 32)"
+          echo "::add-mask::$key"
+          echo "BRAIN_PAT_ENCRYPTION_KEY=$key" >> "$GITHUB_ENV"
       - name: Download the exact audited candidate image
         timeout-minutes: 45
         uses: actions/github-script@v7

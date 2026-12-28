@@ -71,6 +71,11 @@ async def delete_brain(brain_id: str, service: BrainLifecycleService):
     return result.as_dict()
 
 
+async def rotate_brain_pat(brain_id: str, service: BrainLifecycleService):
+    result = await asyncio.to_thread(service.rotate_pat, brain_id)
+    return result.as_dict()
+
+
 def get_brain_merge_service():
     from src.core.instances import (
         cache_adapter,

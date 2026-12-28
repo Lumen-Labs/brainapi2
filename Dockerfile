@@ -98,6 +98,7 @@ COPY --from=builder /app/pyproject.toml /app/
 COPY --from=console-builder /console/dist /app/console/dist
 COPY LICENSE /app/LICENSE
 COPY licenses/ /app/licenses/
+COPY scripts/migrate_brain_pats.py ./scripts/
 COPY entrypoint.sh ./
 
 RUN chmod +x /app/entrypoint.sh

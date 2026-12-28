@@ -199,10 +199,12 @@ def test_text_batch_pat_to_one_publication_and_retry_subset(monkeypatch, tmp_pat
     monkeypatch.setattr(ingest_staged_input, "collection", lambda key, name: client[key][name])
     monkeypatch.setattr(tasks.cache_adapter, "get_task", lambda *a, **k: None)
 
-    def fake_cache(key, brain_id):
-        return {f"brainpat:{brain}": "synthetic-pat", f"brainpat-scopes:{brain}": "[]"}.get(key)
-    monkeypatch.setattr(auth.cache_adapter, "get", fake_cache)
-    monkeypatch.setattr(auth.data_adapter, "get_brain", lambda name_key: None)
+    from src.constants.data import Brain
+
+    monkeypatch.setattr(
+        auth.data_adapter, "get_brain",
+        lambda name_key: Brain(name_key=brain, pat="synthetic-pat") if name_key == brain else None,
+    )
     app = FastAPI()
     app.include_router(ingest.ingest_router)
     app.include_router(tasks.tasks_router)

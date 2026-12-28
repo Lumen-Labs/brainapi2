@@ -141,6 +141,7 @@ export const ENV_KEYS = {
   vectorDb: "VECTOR_DB",
   modelsMode: "MODELS_MODE",
   brainpatToken: "BRAINPAT_TOKEN",
+  brainPatEncryptionKey: "BRAIN_PAT_ENCRYPTION_KEY",
   pipelineMode: "PIPELINE_MODE",
   ocrMode: "OCR_MODE",
   agenticArchitecture: "AGENTIC_ARCHITECTURE",

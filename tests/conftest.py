@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import sys
 import tempfile
@@ -23,6 +24,7 @@ os.environ["PLUGINS_DIR"] = _PLUGIN_SANDBOX.name
 # non-secret test values before collection so file ordering cannot change it.
 _TEST_ENV_DEFAULTS = {
     "BRAINPAT_TOKEN": "test-token",
+    "BRAIN_PAT_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
     "MODELS_MODE": "local",
     "EMBEDDINGS_LOCAL_MODEL": "local-model",
     "EMBEDDINGS_SMALL_MODEL": "small-model",
