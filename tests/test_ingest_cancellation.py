@@ -259,6 +259,7 @@ def test_background_writer_retries_during_publication(run, monkeypatch, tmp_path
     process = Mock(return_value="completed")
     worker = gate.guard_worker(lambda brain: brain)(process)
     task = Mock()
+    task.request.retries = 0
     task.retry.side_effect = RuntimeError("retry scheduled")
 
     with gate.publication_gate("brain", "root"):

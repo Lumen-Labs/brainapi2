@@ -159,6 +159,11 @@ def write_fence(brain_id: str) -> Iterator[Callable[[], None]]:
             logger.warning("backup_fence_release_failed brain_id=%s", brain_id, exc_info=True)
 
 
+def retry_later(task: Any, error: Exception) -> Exception:
+    task.request.retries -= 1
+    return task.retry(exc=error, countdown=RETRY_SECONDS, max_retries=float("inf"))
+
+
 def pause_during_backup(brain_from_args: Callable[..., str]) -> Callable:
     def decorate(fn: Callable) -> Callable:
         @wraps(fn)
@@ -175,10 +180,7 @@ def pause_during_backup(brain_from_args: Callable[..., str]) -> Callable:
                     finally:
                         _admitted.reset(token)
             except BrainFenced as error:
-                task.request.retries -= 1
-                raise task.retry(
-                    exc=error, countdown=RETRY_SECONDS, max_retries=float("inf")
-                ) from error
+                raise retry_later(task, error) from error
 
         paused.pauses_during_backup = True
         return paused
