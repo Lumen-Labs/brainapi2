@@ -4,11 +4,11 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from openai import AzureOpenAI, OpenAI
-
 from beam.config import Settings
+from bench_llm import make_chat_client
 from beam.prompts import build_answer_messages
 from beam.sota import (
+    clip_ordering_to_n,
     majority_vote,
     maybe_force_hard_abstain,
     maybe_fix_contradiction_answer,
@@ -27,22 +27,12 @@ class AnswerResult:
     sc_samples_used: int = 1
 
 
-def _make_openai_client(settings: Settings) -> OpenAI | AzureOpenAI:
-    settings.require_llm()
-    if settings.answer_azure_endpoint:
-        return AzureOpenAI(
-            api_key=settings.openai_api_key,
-            azure_endpoint=settings.answer_azure_endpoint,
-            api_version=settings.answer_azure_api_version,
-        )
-    kwargs: dict[str, Any] = {"api_key": settings.openai_api_key}
-    if settings.llm_base_url:
-        kwargs["base_url"] = settings.llm_base_url
-    return OpenAI(**kwargs)
+def _make_openai_client(settings: Settings) -> Any:
+    return make_chat_client(settings, role="answer")
 
 
 def _one_completion(
-    client: OpenAI | AzureOpenAI,
+    client: Any,
     *,
     model_name: str,
     messages: list[dict[str, str]],
@@ -115,6 +105,7 @@ def answer_question(
     content = strip_leading_abstain(content)
     content = maybe_force_hard_abstain(ability, question, content, context)
     content = maybe_fix_contradiction_answer(ability, question, content)
+    content = clip_ordering_to_n(ability, question, content)
     latency_ms = (time.perf_counter() - started) * 1000
     return AnswerResult(
         answer=content,

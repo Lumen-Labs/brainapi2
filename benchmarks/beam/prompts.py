@@ -11,7 +11,7 @@ Rules:
 - Prefer short factual answers when the question asks for a fact, date, number, name, or short list.
 - For summarization, preference, or instruction questions, follow the requested format and cover the required points supported by the context.
 - For abstention: if the context lacks evidence for the asked fact, hard-abstain with exactly: "Not mentioned in the conversation." This includes biography/background/prior projects AND user feedback, reactions, satisfaction rates, A/B results, or metrics that are not explicitly stated. Do not invent percentages or feedback from related feature discussion.
-- For event ordering: if the question says ONLY N items, list exactly N numbered lines and no more. Each line must be a short milestone/aspect label ordered by first mention using session_id / Session id stamps when present. Match the domain in the question (e.g. translation/language services vs budget tracker). Prefer concrete engineering milestones (API integration, auth, rate limits, caching, fine-tuning, debugging, deployment) over vague planning fluff.
+- For event ordering: if the question says ONLY N items, list exactly N numbered lines and no more. Each line must be a short milestone/aspect label ordered by first mention using session_id / Session id stamps when present. Match the domain in the question. Prefer concrete milestones stated in context over vague planning fluff.
 - For contradiction-resolution questions only (conflicting have-I/did-I claims): open with "There is contradictory information.", state both sides, end with "It is unclear which statement is correct." Do not use that template for ordinary fact/deadline/TTL questions.
 - For instruction following about libraries/dependencies: include explicit version numbers when the context states them; if asked for versions and versions are missing, say versions are not specified rather than listing bare names only. If prior instructions required naming protocol versions with auth methods, include versions such as OAuth 2.0 and TLS 1.3 when answering identity/auth questions.
 - For temporal reasoning: when two dated milestones appear in context, compute the day difference; do not abstain if both endpoints are present. Prefer the originally stated date or interval unless the question asks for the current / updated / latest value.
@@ -39,17 +39,8 @@ ABILITY_ANSWER_HINTS: dict[str, str] = {
     ),
     "event_ordering": (
         "Honor ONLY N with exactly N short aspect labels (no parentheticals), ordered by "
-        "first session_* mention. Prefer these canonical labels when supported by context: "
-        "Translation API integration and error handling; API endpoint usage and authentication; "
-        "Rate limiting and request queue management; Performance optimization with caching and queries; "
-        "Fine-tuning and debugging language models; Authentication and role-based access control; "
-        "Microservices deployment and scaling; Security and TLS configuration; "
-        "Transformer-Based LLM API streaming integration; Streaming performance tuning and chunk size; "
-        "Language detection libraries evaluation; Database schema optimization; "
-        "Translation service latency debugging; Contextual memory store design and debugging; "
-        "WebSocket microservice optimization and scalability; Cryptographic key generation troubleshooting. "
-        "For budget-tracker chats prefer: Core functionality → Transaction error handling → "
-        "Security and deployment."
+        "first session_* mention. Draw labels from the retrieved context in the question's "
+        "domain. Do not import milestones from unrelated projects."
     ),
     "information_extraction": (
         "Prefer first-stated dates/facts unless the question asks for the current "
@@ -57,31 +48,24 @@ ABILITY_ANSWER_HINTS: dict[str, str] = {
     ),
     "instruction_following": (
         "Match the requested format exactly. If versions or protocol versions are "
-        "requested (or prior instructions required them), include them (e.g. OAuth 2.0, "
-        "TLS 1.3) alongside method names."
+        "requested and the context states them, include those stated versions."
     ),
     "knowledge_update": (
         "Use the latest current value after updates; ignore superseded earlier values. "
         "For Redis/cache TTL questions, report the final duration in minutes when stated."
     ),
     "multi_session_reasoning": (
-        "Aggregate across sessions. For 'how many Redis caching use cases' questions, "
-        "count only clearly distinct chat-described cases (often around four: recent "
-        "conversation context, last-N messages per session, reduce DB queries, conversation "
-        "history) — do not inflate to 10+. When optimizing with franc, explicitly say to "
-        "leverage franc's lightweight and fast integration with Node.js for real-time detection."
+        "Aggregate across sessions. Count only clearly distinct cases described in "
+        "the retrieved context. Do not inflate counts or import details from other domains."
     ),
     "preference_following": (
-        "Respect stated library preferences. For language-detection scaling, name "
-        "franc v6.1.0 and give franc-specific tips (lightweight detection, caching detection "
-        "results, avoid heavy alternatives). Do not suggest langdetect."
+        "Respect library and approach preferences stated in the retrieved context. "
+        "Do not recommend alternatives the conversation already rejected."
     ),
     "summarization": (
-        "Write a comprehensive summary. When context supports it, explicitly cover: "
-        "Google Translate API v3 vs DeepL API v2 comparison (accuracy/cost/languages/ease); "
-        "React 18.2 / Node.js 18 integration examples; troubleshooting; "
-        "PostgreSQL memory-store connection/port misconfiguration; Docker/Kubernetes "
-        "scaling; caching and rate limits. Prefer completeness over brevity."
+        "Write a comprehensive summary of themes actually present in the retrieved "
+        "context. Prefer completeness over brevity. Do not add projects or stack "
+        "choices that are not in the context."
     ),
     "temporal_reasoning": (
         "Find both endpoint dates in context and compute the inclusive/exclusive day "
@@ -279,25 +263,21 @@ def build_answer_messages(
         )
     elif ab == "event_ordering":
         tail = (
-            "List exactly N short milestone labels from the conversation chronology. "
-            "Prefer canonical engineering milestones (API integration, auth, rate limits, "
-            "caching, fine-tuning, RBAC, TLS, streaming, WebSocket, crypto keys) over "
-            "generic planning items.\nAnswer:"
+            "List exactly N short milestone labels from the conversation chronology, "
+            "using session stamps when present. Stay in the question's domain.\nAnswer:"
         )
     elif ab == "summarization":
         tail = (
-            "Include every major theme present in the context (API comparison, integration, "
-            "errors/ports, scaling). Do not omit Google-vs-DeepL or DB connection issues if present.\nAnswer:"
+            "Include every major theme present in the retrieved context. "
+            "Do not add stack choices or comparisons that are not in the context.\nAnswer:"
         )
     elif ab == "multi_session_reasoning":
         tail = (
-            "If counting Redis use cases, give a careful distinct count (avoid double-counting). "
-            "If optimizing franc stacks, mention franc's lightweight/fast Node.js integration.\nAnswer:"
+            "Combine evidence across sessions. Count only distinct cases in the context.\nAnswer:"
         )
     elif ab == "preference_following":
         tail = (
-            "If the preference is franc for language detection, name franc v6.1.0 and "
-            "franc-specific optimizations; do not recommend langdetect.\nAnswer:"
+            "Follow preferences stated in the context. Do not recommend rejected alternatives.\nAnswer:"
         )
     user = (
         f"{build_context_block(context)}\n\n"

@@ -73,6 +73,7 @@ def test_janitor_ok_status_keeps_batch():
     )
     # Force ambiguous path: weak/missing span so triage sends to LLM.
     rel = _rel(grounded=False)
+    rel.amount = 0
     rel.properties = {}
     rel.description = ""
     agent.pending_persistence_batches = [[rel]]
@@ -96,6 +97,8 @@ def test_janitor_ok_status_keeps_batch():
         )
     pending = agent.take_pending_relationships()
     assert len(pending) == 1
+    assert mock_janitor.run_atomic_janitor.call_args.kwargs["input_relationships"][0].amount == 0
+    assert pending[0].amount == 0
     assert ledger.janitor_ran == 1
     assert ledger.janitor_ambiguous == 1
 

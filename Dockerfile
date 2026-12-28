@@ -89,11 +89,13 @@ COPY --from=builder /app/.cache /app/.cache
 COPY --from=builder /app/src /app/src
 COPY --from=builder /app/pyproject.toml /app/
 COPY --from=console-builder /console/dist /app/console/dist
+COPY scripts/migrate_brain_pats.py ./scripts/
 COPY entrypoint.sh ./
 
 RUN chmod +x /app/entrypoint.sh
 
-RUN mkdir -p /app/plugins && chown appuser:appuser /app/plugins
+RUN mkdir -p /app/plugins /app/backups && chown appuser:appuser /app/plugins /app/backups \
+    && chmod 700 /app/backups
 VOLUME ["/app/plugins"]
 
 EXPOSE 8000

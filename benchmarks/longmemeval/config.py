@@ -6,6 +6,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from bench_llm import answer_uses_bedrock, judge_uses_bedrock
+
 BENCHMARKS_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = BENCHMARKS_ROOT / "data"
 RUNS_DIR = BENCHMARKS_ROOT / "runs"
@@ -50,6 +52,11 @@ _MODEL_FAMILY_PREFIXES = {
     "qwen": "qwen",
     "llama": "meta",
     "mistral": "mistral",
+    "kimi": "moonshot",
+    "moonshot": "moonshot",
+    "nova": "amazon",
+    "amazon": "amazon",
+    "gemma": "google",
 }
 
 TERMINAL_TASK_STATUSES = frozenset({"completed", "failed", "partial_failed"})
@@ -57,8 +64,9 @@ TERMINAL_TASK_STATUSES = frozenset({"completed", "failed", "partial_failed"})
 
 def model_family(model: str) -> str:
     name = (model or "").strip().lower().rsplit("/", 1)[-1]
+    parts = name.replace(":", "-").replace("_", "-").replace(".", "-").split("-")
     for prefix, family in _MODEL_FAMILY_PREFIXES.items():
-        if name.startswith(prefix):
+        if name.startswith(prefix) or any(part.startswith(prefix) for part in parts):
             return family
     return name.split("-", 1)[0] or "unknown"
 
@@ -140,6 +148,14 @@ class Settings:
         )
         llm_base_url = os.getenv("BENCH_LLM_BASE_URL", DEFAULT_LLM_BASE_URL) or None
         answer_model = os.getenv("BENCH_ANSWER_MODEL", DEFAULT_ANSWER_MODEL)
+        if answer_uses_bedrock():
+            answer_model = (
+                os.getenv("BENCH_ANSWER_MODEL")
+                or os.getenv("BENCH_BEDROCK_MODEL")
+                or "us.moonshotai.kimi-k3"
+            )
+            if not api_key:
+                api_key = "bedrock"
 
         azure_endpoint = (
             os.getenv("BENCH_JUDGE_AZURE_ENDPOINT")
@@ -169,7 +185,20 @@ class Settings:
         judge_model = os.getenv("BENCH_JUDGE_MODEL", "")
         judge_base_url = os.getenv("BENCH_JUDGE_BASE_URL", "")
         judge_api_key = os.getenv("BENCH_JUDGE_API_KEY", "")
-        use_azure_judge = azure_available and not judge_model and not judge_base_url
+        use_azure_judge = (
+            azure_available
+            and not judge_model
+            and not judge_base_url
+            and not judge_uses_bedrock()
+        )
+        if judge_uses_bedrock():
+            judge_model = (
+                os.getenv("BENCH_JUDGE_MODEL")
+                or os.getenv("BENCH_JUDGE_BEDROCK_MODEL")
+                or "us.amazon.nova-micro-v1:0"
+            )
+            if not judge_api_key:
+                judge_api_key = "bedrock"
         if use_azure_judge:
             judge_model = os.getenv(
                 "AZURE_LARGE_LLM_MODEL", DEFAULT_AZURE_JUDGE_MODEL
@@ -235,6 +264,8 @@ class Settings:
         return model_family(self.judge_model) == model_family(self.answer_model)
 
     def judge_provider(self) -> str:
+        if judge_uses_bedrock():
+            return "bedrock"
         if self.judge_azure_endpoint:
             return "azure"
         return self.judge_base_url or "openai-default"
@@ -246,6 +277,8 @@ class Settings:
             )
 
     def require_llm(self) -> None:
+        if answer_uses_bedrock():
+            return
         if not self.openai_api_key:
             raise SystemExit(
                 "DEEPSEEK_API_KEY (or OPENAI_API_KEY) is required for answer/judge "
@@ -253,6 +286,8 @@ class Settings:
             )
 
     def require_judge_llm(self) -> None:
+        if judge_uses_bedrock():
+            return
         if not self.judge_api_key:
             raise SystemExit(
                 "No judge API key. Set BENCH_JUDGE_API_KEY (with BENCH_JUDGE_BASE_URL "

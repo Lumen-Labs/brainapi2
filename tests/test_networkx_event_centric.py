@@ -101,6 +101,43 @@ class NetworkXEventCentricTests(unittest.TestCase):
         self.assertEqual(r1.flow_key, "flow1")
         self.assertEqual(r2.flow_key, "flow1")
 
+    def test_incomplete_event_spine_is_returned(self):
+        brain = _BrainGraph("test-brain")
+        brain.graph.add_node("O", uuid="O", name="Oliver", labels=["ANIMAL"])
+        brain.graph.add_node(
+            "H", uuid="H", name="Oliver hid his bone", labels=["EVENT"]
+        )
+        brain.graph.add_edge(
+            "O", "H", key="r1", uuid="r1", rel_type="MADE", flow_key="solo"
+        )
+        client = object.__new__(NetworkXGraphClient)
+        client._store = _FakeStore(brain)
+        results = client.get_event_centric_neighbors(["O"], "test-brain")
+        self.assertEqual(len(results), 1)
+        n, r1, m, r2, b = results[0]
+        self.assertEqual(n.uuid, "O")
+        self.assertEqual(m.uuid, "H")
+        self.assertEqual(r1.name, "MADE")
+        self.assertEqual(r2.name, "")
+        self.assertEqual(b.uuid, "")
+
+    def test_person_middle_is_not_an_event_hub(self):
+        brain = _BrainGraph("test-brain")
+        brain.graph.add_node("O", uuid="O", name="Oliver", labels=["PET"])
+        brain.graph.add_node("M", uuid="M", name="Melanie", labels=["PERSON"])
+        brain.graph.add_node("L", uuid="L", name="Luna", labels=["PET"])
+        brain.graph.add_edge(
+            "O", "M", key="r1", uuid="r1", rel_type="OWNED_BY", flow_key="same"
+        )
+        brain.graph.add_edge(
+            "L", "M", key="r2", uuid="r2", rel_type="OWNED_BY", flow_key="same"
+        )
+        client = object.__new__(NetworkXGraphClient)
+        client._store = _FakeStore(brain)
+        self.assertEqual(
+            client.get_event_centric_neighbors(["O"], "test-brain"), []
+        )
+
     def test_get_event_centric_neighbors_empty_for_unknown_node(self):
         client = self._client()
         self.assertEqual(client.get_event_centric_neighbors(["Z"], "test-brain"), [])

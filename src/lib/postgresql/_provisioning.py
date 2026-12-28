@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 from collections import OrderedDict
 from contextlib import contextmanager
@@ -101,6 +102,13 @@ class _PoolRegistry:
             self._evict_if_needed()
             return pool
 
+    def close(self, dbname: str) -> None:
+        with self._lock:
+            self._reset_if_forked()
+            pool = self._pools.pop(dbname, None)
+        if pool is not None:
+            pool.closeall()
+
     def _evict_if_needed(self) -> None:
         while len(self._pools) > _MAX_OPEN_POOLS:
             evicted_name, evicted_pool = self._pools.popitem(last=False)
@@ -134,6 +142,28 @@ def borrow(pool: psycopg2.pool.ThreadedConnectionPool) -> Iterator[psycopg2.exte
         yield conn
     finally:
         pool.putconn(conn)
+
+
+_ADD_COLUMN_RE = re.compile(
+    r"\s*ALTER TABLE (\w+)\s+ADD COLUMN IF NOT EXISTS (\w+)", re.IGNORECASE
+)
+
+
+def execute_ddl(cur: psycopg2.extensions.cursor, ddl: str) -> None:
+    for statement in ddl.split(";"):
+        if not statement.strip():
+            continue
+        added = _ADD_COLUMN_RE.match(statement)
+        if added:
+            cur.execute(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_schema = current_schema() "
+                "AND table_name = %s AND column_name = %s",
+                added.groups(),
+            )
+            if cur.fetchone():
+                continue
+        cur.execute(statement)
 
 
 _created_dbs: set[str] = set()
@@ -190,6 +220,28 @@ def ensure_system_database() -> str:
     dbname = _system_dbname()
     ensure_database_exists(dbname)
     return dbname
+
+
+def forget_database(dbname: str) -> None:
+    with _create_lock:
+        _created_dbs.discard(dbname)
+    _registry.close(dbname)
+
+
+IMPORT_MARK = "brainapi-import:"
+
+
+def importing_databases() -> dict[str, str]:
+    with borrow(_registry.get(_maintenance_dbname())) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT datname, shobj_description(oid, 'pg_database') FROM pg_database "
+                "WHERE starts_with(shobj_description(oid, 'pg_database'), %s)",
+                (IMPORT_MARK,),
+            )
+            found = dict(cur.fetchall())
+        conn.rollback()
+    return found
 
 
 def list_brain_database_names() -> list[str]:

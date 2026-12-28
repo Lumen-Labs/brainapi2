@@ -14,7 +14,7 @@ try:
         retry,
         stop_after_attempt,
         wait_exponential,
-        retry_if_exception_type,
+        retry_if_exception,
         RetryError,
     )
 except ModuleNotFoundError:
@@ -30,19 +30,32 @@ except ModuleNotFoundError:
     def wait_exponential(*args, **kwargs):
         return None
 
-    def retry_if_exception_type(*args, **kwargs):
+    def retry_if_exception(*args, **kwargs):
         return None
 
     class RetryError(Exception):
         pass
 
+from typing import Optional
+
 from src.adapters.interfaces.embeddings import EmbeddingsClient, VectorStoreClient
 from src.constants.embeddings import Vector
+from src.utils.text_chunking import EMBED_TOKEN_CAP
 try:
-    from src.lib.embeddings.client import EmbeddingError
+    from src.lib.embeddings.client import (
+        EmbeddingContextLengthError,
+        EmbeddingError,
+        is_embed_context_length_error,
+    )
 except ModuleNotFoundError:
     class EmbeddingError(Exception):
         pass
+
+    class EmbeddingContextLengthError(EmbeddingError):
+        pass
+
+    def is_embed_context_length_error(error):
+        return False
 
 
 class EmbeddingFailureStrategy:
@@ -69,6 +82,34 @@ class RaiseEmbeddingFailureStrategy(EmbeddingFailureStrategy):
 
     def on_batch_failure(self, error: EmbeddingError, count: int) -> list[Vector]:
         raise error
+
+
+def _retry_transient_embed(exc: BaseException) -> bool:
+    if isinstance(exc, EmbeddingContextLengthError):
+        return False
+    if is_embed_context_length_error(exc):
+        return False
+    return isinstance(exc, EmbeddingError)
+
+
+def shard_embed_texts(texts: list[str], token_cap: int = EMBED_TOKEN_CAP) -> list[list[str]]:
+    from src.core.saving.ingest_cost import count_source_tokens
+
+    batches: list[list[str]] = []
+    current: list[str] = []
+    current_tokens = 0
+    cap = max(1, int(token_cap))
+    for text in texts:
+        tokens = count_source_tokens(text or "")[0]
+        if current and current_tokens + tokens >= cap:
+            batches.append(current)
+            current = []
+            current_tokens = 0
+        current.append(text)
+        current_tokens += tokens
+    if current:
+        batches.append(current)
+    return batches
 
 
 class EmbeddingsAdapter:
@@ -101,18 +142,32 @@ class EmbeddingsAdapter:
     @retry(
         stop=stop_after_attempt(5),
         wait=wait_exponential(multiplier=1, min=2, max=30),
-        retry=retry_if_exception_type(EmbeddingError),
+        retry=retry_if_exception(_retry_transient_embed),
     )
     def _embed_text_with_retry(self, text: str) -> list[float]:
-        return self.embeddings.embed_text(text)
+        from src.core.saving.pipeline_runtime import record_embedding
+        try:
+            result = self.embeddings.embed_text(text)
+        except Exception as error:
+            record_embedding(self.embeddings, [text], error)
+            raise
+        record_embedding(self.embeddings, [text])
+        return result
 
     @retry(
         stop=stop_after_attempt(5),
         wait=wait_exponential(multiplier=1, min=2, max=30),
-        retry=retry_if_exception_type(EmbeddingError),
+        retry=retry_if_exception(_retry_transient_embed),
     )
     def _embed_texts_with_retry(self, texts: list[str]) -> list[list[float]]:
-        return self.embeddings.embed_texts(texts)
+        from src.core.saving.pipeline_runtime import record_embedding
+        try:
+            result = self.embeddings.embed_texts(texts)
+        except Exception as error:
+            record_embedding(self.embeddings, texts, error)
+            raise
+        record_embedding(self.embeddings, texts)
+        return result
 
     def embed_text(self, text: str) -> Vector:
         """
@@ -121,6 +176,8 @@ class EmbeddingsAdapter:
         try:
             embeddings = self._embed_text_with_retry(text)
             return Vector(id=str(uuid.uuid4()), embeddings=embeddings, metadata={})
+        except EmbeddingContextLengthError:
+            raise
         except (EmbeddingError, RetryError) as e:
             return self.failure_strategy.on_single_failure(self._to_embedding_error(e))
 
@@ -129,11 +186,15 @@ class EmbeddingsAdapter:
         Embed a list of texts and return a list of vectors.
         """
         try:
-            embeddings_list = self._embed_texts_with_retry(texts)
+            embeddings_list: list[list[float]] = []
+            for batch in shard_embed_texts(texts):
+                embeddings_list.extend(self._embed_texts_with_retry(batch))
             return [
                 Vector(id=str(uuid.uuid4()), embeddings=embeddings, metadata={})
                 for embeddings in embeddings_list
             ]
+        except EmbeddingContextLengthError:
+            raise
         except (EmbeddingError, RetryError) as e:
             return self.failure_strategy.on_batch_failure(
                 self._to_embedding_error(e), len(texts)
@@ -156,6 +217,9 @@ class VectorStoreAdapter:
         """
         Add vectors to the vector store.
         """
+        for vector in vectors:
+            if not getattr(vector, "embeddings", None):
+                raise EmbeddingError("refusing to insert empty embeddings")
         return self.vector_store.add_vectors(vectors, store, brain_id)
 
     def search_vectors(
@@ -216,6 +280,14 @@ class VectorStoreAdapter:
         """
         return self.vector_store.remove_vectors(ids, store, brain_id)
 
+    def remove_vectors_by_resource_id(
+        self, resource_ids: list[str], store: str, brain_id: str = "default"
+    ) -> None:
+        method = getattr(self.vector_store, "remove_vectors_by_resource_id", None)
+        if method is None or not resource_ids:
+            return
+        return method(resource_ids, store, brain_id)
+
     def list_vectors(
         self,
         store: str,
@@ -230,6 +302,17 @@ class VectorStoreAdapter:
         return self.vector_store.list_vectors(
             store, brain_id, limit, skip, include_embeddings
         )
+
+    def page_vectors(
+        self, store: str, brain_id: str = "default", *, limit: int = 500, offset: int = 0
+    ) -> list[Vector]:
+        return self.vector_store.page_vectors(store, brain_id, limit=limit, offset=offset)
+
+    def vector_dimension(self, store: str, brain_id: str = "default") -> Optional[int]:
+        method = getattr(self.vector_store, "vector_dimension", None)
+        if method is None:
+            return None
+        return method(store, brain_id)
 
 
 _embeddings_adapter = EmbeddingsAdapter()

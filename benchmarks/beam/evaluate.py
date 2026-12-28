@@ -16,6 +16,7 @@ from beam.dataset import brain_id_for, iter_probing_jobs
 from beam.ingest import append_jsonl, load_jsonl
 from beam.judge import judge_rubric_response
 from beam.sota import merge_contexts, ordering_aspect_queries, plan_gap_fill
+from bench_tokens import reader_tokens_from_context
 
 console = Console()
 
@@ -48,6 +49,7 @@ class AnswerRecord:
     gap_fill_used: bool = False
     error: str | None = None
     timestamp: str = ""
+    reader_tokens: int | None = None
 
 
 def _utc_now() -> str:
@@ -85,6 +87,7 @@ def evaluate_samples(
     limit: int | None = None,
     resume: bool = True,
     brain_override: str | None = None,
+    brain_prefix: str | None = None,
     historical_limit: int = DEFAULT_HISTORICAL_LIMIT,
     max_passages: int = DEFAULT_MAX_PASSAGES,
     max_facts: int = DEFAULT_MAX_FACTS,
@@ -94,6 +97,8 @@ def evaluate_samples(
 ) -> list[AnswerRecord]:
     if brain_override and len(samples) > 1:
         raise SystemExit("--brain can only be used with a single --sample")
+    if brain_override and brain_prefix:
+        raise SystemExit("--brain and --brain-prefix cannot be combined")
     if abilities:
         unknown = abilities - set(ABILITY_NAMES)
         if unknown:
@@ -108,7 +113,9 @@ def evaluate_samples(
         sample_id = str(sample["sample_id"])
         size = str(sample["size"])
         conversation_id = str(sample["conversation_id"])
-        brain_id = brain_override or brain_id_for(size, conversation_id)
+        brain_id = brain_override or brain_id_for(
+            size, conversation_id, prefix=brain_prefix
+        )
         for job in iter_probing_jobs(sample, abilities=abilities):
             key = qa_key(sample_id, job["ability"], job["qa_index"])
             if key in already_done:
@@ -143,11 +150,20 @@ def evaluate_samples(
             eo_hist = historical_limit
             eo_passages = max_passages
             eo_facts = max_facts
-            # Mild EO budget bump only — large fan-out exhausts the PG pool on 1M brains.
+            # Mild single-call budget bump. Extra retrieve fan-out exhausts
+            # the PG pool on 1M brains; product retrieve already raises the
+            # passage floor internally for ordering/summary/how-to.
             if job["ability"] == "event_ordering":
-                eo_hist = max(historical_limit, 14)
-                eo_passages = max(max_passages, 14)
+                eo_hist = max(historical_limit, 20)
+                eo_passages = max(max_passages, 20)
                 eo_facts = max(max_facts, 40)
+            elif job["ability"] in {
+                "summarization",
+                "multi_session_reasoning",
+                "temporal_reasoning",
+            }:
+                eo_hist = max(historical_limit, 20)
+                eo_passages = max(max_passages, 20)
             with BrainAPIClient(settings) as client:
                 retrieved = client.retrieve_context(
                     job["question"],
@@ -242,6 +258,7 @@ def evaluate_samples(
                 sc_samples_used=answered.sc_samples_used,
                 gap_fill_used=gap_fill_used,
                 timestamp=_utc_now(),
+                reader_tokens=reader_tokens_from_context(context),
             )
         except Exception as exc:
             record = AnswerRecord(

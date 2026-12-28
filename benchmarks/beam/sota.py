@@ -71,24 +71,13 @@ _WORD_NUMBERS = {
     "nine": 9,
     "ten": 10,
 }
-_ORDERING_ASPECT_QUERIES_BUDGET = (
-    "initial project setup database schema local server Flask SQLite",
-    "core functionality user authentication expense tracking data visualization",
-    "transaction CRUD create update delete error handling response management",
-    "security hardening authentication authorization Flask-Login deployment",
-    "deployment configuration workers gunicorn port Render environment variables",
-    "integration test coverage endpoints security-related tests",
+_ORDERING_ASPECT_QUERIES = (
+    "first things mentioned early in the conversation",
+    "later updates from the middle of the conversation",
+    "most recent items toward the end of the conversation",
 )
-_ORDERING_ASPECT_QUERIES_TRANSLATION = (
-    "translation API integration error handling DeepL logging",
-    "rate limiting request queue caching Redis database queries",
-    "language detection libraries evaluation franc",
-    "contextual memory store PostgreSQL JSONB debugging",
-    "Transformer LLM API streaming chunk size TLS WebSocket",
-    "cryptographic key generation authentication RBAC security",
-)
-# Back-compat alias used by older imports/tests.
-_ORDERING_ASPECT_QUERIES = _ORDERING_ASPECT_QUERIES_BUDGET
+_ORDERING_ASPECT_QUERIES_BUDGET = _ORDERING_ASPECT_QUERIES
+_ORDERING_ASPECT_QUERIES_TRANSLATION = _ORDERING_ASPECT_QUERIES
 _BIOGRAPHY_ABSTAIN_RE = re.compile(
     r"\b(background|previous (?:development )?projects|biography|prior (?:work|career)|"
     r"tell me about (?:my|yourself)|feedback|user reaction|satisfaction|"
@@ -187,6 +176,30 @@ def parse_only_n(question: str) -> int | None:
     return _WORD_NUMBERS.get(raw)
 
 
+_NUMBERED_ITEM_RE = re.compile(r"^\s*\d+\s*[\).\]]\s*")
+
+
+def clip_ordering_to_n(
+    ability: str | None,
+    question: str,
+    answer: str,
+) -> str:
+    if (ability or "").strip().lower() != "event_ordering":
+        return answer
+    n = parse_only_n(question)
+    if not n:
+        return answer
+    lines = (answer or "").splitlines()
+    numbered = [ln for ln in lines if _NUMBERED_ITEM_RE.match(ln)]
+    if len(numbered) <= n:
+        return answer
+    clipped: list[str] = []
+    for index, line in enumerate(numbered[:n], 1):
+        body = _NUMBERED_ITEM_RE.sub("", line).strip()
+        clipped.append(f"{index}. {body}")
+    return "\n".join(clipped)
+
+
 def is_ordering_question(question: str) -> bool:
     return bool(_ORDERING_QUESTION_RE.search(question or ""))
 
@@ -194,33 +207,11 @@ def is_ordering_question(question: str) -> bool:
 def ordering_aspect_queries(question: str) -> list[str]:
     if not is_ordering_question(question):
         return []
-    q = (question or "").lower()
-    budgetish = bool(re.search(r"\b(budget.?tracker|expense|flask|sqlite)\b", q))
-    translationish = (not budgetish) and bool(
-        re.search(
-            r"\b(translation|language detection|deepl|franc|microservice|"
-            r"multi-language|caching|rate limit|system performance|"
-            r"optimization progress|websocket|streaming|tls)\b",
-            q,
-        )
-    )
-    picks = list(
-        _ORDERING_ASPECT_QUERIES_TRANSLATION
-        if translationish or (not budgetish and "progress in order" in q)
-        else _ORDERING_ASPECT_QUERIES_BUDGET
-    )
-    n = parse_only_n(question) or 5
-    if not translationish and n <= 3 and len(picks) >= 4:
-        picks = [picks[1], picks[2], picks[3]]
-    elif translationish and ("performance" in q or "optimization" in q):
-        # Prefer schema/memory/streaming/crypto aspects for performance-order questions.
-        picks = picks[2:] + picks[:2]
-    # Cap fan-out to keep /retrieve/context load bounded (pool-safe).
-    return picks[:3]
+    return list(_ORDERING_ASPECT_QUERIES)
 
 
 _FEEDBACK_ABSTAIN_Q_RE = re.compile(
-    r"\b(feedback|user reaction|satisfaction|reactions?)\b",
+    r"\b(feedback|user reaction|satisfaction|reactions?|a/?b (?:test|result)|nps|user reviews?)\b",
     re.I,
 )
 _BIO_ABSTAIN_Q_RE = re.compile(
@@ -247,6 +238,24 @@ def context_mentions_feedback(context: dict[str, Any]) -> bool:
     )
 
 
+_CONTRADICTION_LEAD_RE = re.compile(
+    r"^\s*(?:have i|did i|do i)\s+(?:ever\s+)?(?:implemented|completed|done|used|"
+    r"tried|built|finished|deployed|written|created|integrated|added|configured|"
+    r"installed|booked)\s+",
+    re.I,
+)
+_CONTRADICTION_BEFORE_RE = re.compile(r"\s+before\s*\??\s*$", re.I)
+
+
+def contradiction_topic_from_question(question: str) -> str:
+    q = (question or "").strip()
+    q = _CONTRADICTION_LEAD_RE.sub("", q)
+    q = re.sub(r"^\s*(?:have i|did i|do i)\s+", "", q, flags=re.I)
+    q = _CONTRADICTION_BEFORE_RE.sub("", q)
+    q = q.strip(" ?.")
+    return q or "the claimed implementation"
+
+
 def maybe_fix_contradiction_answer(
     ability: str | None,
     question: str,
@@ -260,13 +269,8 @@ def maybe_fix_contradiction_answer(
     if not text:
         return text
     q = (question or "").lower()
-    # Prefer not to leave a pure abstain on have-I contradiction probes.
     if is_hard_abstain(text) and re.search(r"\b(have i|did i|do i)\b", q):
-        topic = "the claimed implementation"
-        if "franc" in q:
-            topic = "language detection with franc v6.1.0"
-        elif "translation" in q or "deepl" in q:
-            topic = "the translation microservice with DeepL API v2"
+        topic = contradiction_topic_from_question(question)
         return (
             "There is contradictory information. "
             f"Side A: You said you have implemented/completed {topic}. "
@@ -372,8 +376,7 @@ def plan_gap_fill(
         focus_bits.append("stated dates and intervals before later updates")
     if thin_ordering:
         focus_bits.append(
-            "short aspect labels in first-mention order: setup, core functionality, "
-            "transaction CRUD/errors, security, deployment, integration tests"
+            "short aspect labels in first-mention order using session stamps"
         )
     if contradiction_thin:
         focus_bits.append("conflicting statements across turns")

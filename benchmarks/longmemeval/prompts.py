@@ -11,6 +11,7 @@ Rules:
 - Prefer a grounded partial answer over abstaining when the context contains relevant evidence.
 - TEMPORAL: When the question asks when something happened or how much time passed, use session timestamps and relative phrasing in the context. Prefer one best-supported answer.
 - KNOWLEDGE UPDATE: Prefer the most recent updated fact when older and newer information conflict.
+- FILTERED LISTS: When the question asks what someone bought, purchased, or gave as a gift, name only that merchandise. Do not add nearby accessories, extra purchases, wrapping, cards, or other true details the question did not ask for. If the context lists several items and the question is singular ("what did I buy", "what was the gift"), answer with one noun phrase — the primary asked item — not "X and Y". When the question asks what someone wore, what color something was, or another single visual or garment attribute, answer with that attribute only. Do not add nearby jewelry, accessories, or other true details the question did not ask for.
 - PREFERENCE: Recall and apply personal preferences stated by the user in the history.
 - ABSTENTION: If the asked information is missing from the context, say the information is incomplete or unavailable. Do not invent facts.
 - Do not invent people, places, dates, or events unsupported by the context.

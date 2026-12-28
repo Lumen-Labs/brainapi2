@@ -38,7 +38,9 @@ from src.adapters.embeddings import (
     EmbeddingError,
     EmbeddingsAdapter,
     RaiseEmbeddingFailureStrategy,
+    shard_embed_texts,
 )
+from src.lib.embeddings.client import EmbeddingContextLengthError
 from src.adapters.graph import GraphAdapter
 from src.constants.embeddings import Vector
 from src.constants.data import Observation, TextChunk
@@ -176,6 +178,32 @@ class EmbeddingsStrategyTests(unittest.TestCase):
             adapter.embed_text("hello")
         with self.assertRaises(EmbeddingError):
             adapter.embed_texts(["a"])
+
+    def test_shard_embed_texts_splits_on_token_sum(self):
+        sizes = {"a": 6000, "b": 2000, "c": 2000}
+        with patch(
+            "src.core.saving.ingest_cost.count_source_tokens",
+            side_effect=lambda text: (sizes[text], "tiktoken/cl100k_base", False),
+        ):
+            batches = shard_embed_texts(["a", "b", "c"], token_cap=7000)
+        self.assertEqual(batches, [["a"], ["b", "c"]])
+
+    def test_context_length_is_not_retried(self):
+        adapter = EmbeddingsAdapter()
+        adapter.set_failure_strategy(RaiseEmbeddingFailureStrategy())
+        calls = {"n": 0}
+
+        class Boom:
+            def embed_text(self, text: str):
+                calls["n"] += 1
+                raise EmbeddingContextLengthError(
+                    "Invalid input: maximum context length is 8192 tokens."
+                )
+
+        adapter.embeddings = Boom()
+        with self.assertRaises(EmbeddingContextLengthError):
+            adapter.embed_text("hello")
+        self.assertEqual(calls["n"], 1)
 
 
 class GraphAdapterReductionTests(unittest.TestCase):

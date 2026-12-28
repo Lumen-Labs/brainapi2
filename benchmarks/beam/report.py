@@ -197,6 +197,10 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"- Mean ability score: **{_pct(metrics.get('headline_score'))}** "
             f"(n_questions={metrics.get('n_questions', 0)}, "
             f"abilities={metrics.get('n_abilities_scored', 0)})",
+            f"- Mean reader tokens (retrieved memory, cl100k): "
+            f"**{_num((metrics.get('reader_tokens') or {}).get('mean'))}** "
+            f"(p50={_num((metrics.get('reader_tokens') or {}).get('p50'))}, "
+            f"p95={_num((metrics.get('reader_tokens') or {}).get('p95'))})",
             "",
             "## Per-ability",
             "",
@@ -239,16 +243,25 @@ def render_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _leaderboard_min_n(size: str) -> int:
+    if size == "1M":
+        return 700
+    if size == "10M":
+        return 200
+    return _MIN_LEADERBOARD_N
+
+
 def entry_from_report(report: dict[str, Any]) -> dict[str, Any] | None:
     if report.get("status") == "failed":
         return None
     metrics = report.get("metrics") or {}
     headline = metrics.get("headline_score")
     n_questions = int(metrics.get("n_questions") or 0)
-    if headline is None or n_questions < _MIN_LEADERBOARD_N:
+    manifest = report.get("manifest") or {}
+    size = str(manifest.get("size") or "unknown")
+    if headline is None or n_questions < _leaderboard_min_n(size):
         return None
 
-    manifest = report.get("manifest") or {}
     run_id = str(manifest.get("run_id") or "").strip()
     if not run_id:
         run_dir = str(report.get("run_dir") or "").rstrip("/")
@@ -257,7 +270,6 @@ def entry_from_report(report: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
     samples = list(manifest.get("samples") or [])
-    size = str(manifest.get("size") or "unknown")
     if len(samples) == 1:
         scope = str(samples[0])
     elif samples:

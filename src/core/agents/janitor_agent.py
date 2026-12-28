@@ -28,6 +28,7 @@ from tenacity import (
 from src.adapters.embeddings import EmbeddingsAdapter, VectorStoreAdapter
 from src.adapters.graph import GraphAdapter
 from src.adapters.llm import LLMAdapter
+from src.core.saving.pipeline_runtime import routing_stage
 from src.config import config
 from src.constants.agents import AtomicJanitorAgentInputOutput, GraphConsolidatorOutput
 from src.constants.kg import Node, Predicate
@@ -176,7 +177,23 @@ class JanitorAgent:
         resolved_extra_system_prompt = extra_system_prompt if extra_system_prompt else ""
         if type_ not in self._SYSTEM_PROMPT_BUILDERS:
             raise ValueError(f"Invalid type: {type_}")
-        system_prompt = self._SYSTEM_PROMPT_BUILDERS[type_](resolved_extra_system_prompt)
+        from src.constants.prompts.concept_policy import (
+            JANITOR_CONCEPT_KIND_BLOCK,
+            apply_node_policy_to_prompt,
+        )
+        from src.core.saving.node_policy import get_active_node_policy
+
+        system_prompt = apply_node_policy_to_prompt(
+            self._SYSTEM_PROMPT_BUILDERS[type_](resolved_extra_system_prompt),
+            get_active_node_policy(),
+        )
+        if (
+            get_active_node_policy() == "concept"
+            and JANITOR_CONCEPT_KIND_BLOCK not in system_prompt
+        ):
+            system_prompt = (
+                f"{system_prompt.rstrip()}\n\n{JANITOR_CONCEPT_KIND_BLOCK}\n"
+            )
         response_format = self._resolve_response_format(output_schema, output_schemas)
 
         self.agent = runtime_agent_factory.build(
@@ -241,6 +258,7 @@ class JanitorAgent:
             content_only.append({"role": role, "content": content})
         return content_only
 
+    @routing_stage("janitor")
     def run_graph_consolidator(
         self,
         new_relationships: List[ArchitectAgentRelationship],
@@ -411,6 +429,7 @@ class JanitorAgent:
         else:
             return []
 
+    @routing_stage("janitor")
     def run(
         self,
         input_output: JanitorAgentInputOutput,
@@ -569,6 +588,7 @@ class JanitorAgent:
                 entity=None,
             )
 
+    @routing_stage("janitor")
     def run_atomic_janitor(
         self,
         input_relationships: List[ArchitectAgentRelationship],

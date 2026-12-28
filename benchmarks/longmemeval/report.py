@@ -276,6 +276,10 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"- Abstention accuracy: "
             f"**{_pct((metrics.get('abstention') or {}).get('accuracy'))}** "
             f"(n={(metrics.get('abstention') or {}).get('n', 0)})",
+            f"- Mean reader tokens (retrieved memory, cl100k): "
+            f"**{_num((metrics.get('reader_tokens') or {}).get('mean'))}** "
+            f"(p50={_num((metrics.get('reader_tokens') or {}).get('p50'))}, "
+            f"p95={_num((metrics.get('reader_tokens') or {}).get('p95'))})",
             "",
             "## Per question type",
             "",

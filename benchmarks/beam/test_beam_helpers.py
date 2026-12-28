@@ -12,15 +12,29 @@ from beam.dataset import (
     iter_ingest_units,
     write_conversation,
 )
+from beam.client import keep_waiting_after_soft_timeout
 from beam.ingest import (
     completed_unit_ids,
+    interleave_jobs_by_brain,
     is_permanent_ingest_error,
     normalize_ingest_status,
+    packed_chat_counts,
+    submitted_task_is_stale,
+    submitted_unit_tasks,
 )
 from beam.judge import parse_json_response
 from beam.metrics import aggregate_answers, selftest_metrics
 from beam.prompts import ability_system_prompt, build_rubric_judge_prompt
-from beam.sota import majority_vote, plan_gap_fill, profile_defaults
+from beam.report import entry_from_report
+from beam.sota import (
+    clip_ordering_to_n,
+    contradiction_topic_from_question,
+    majority_vote,
+    maybe_fix_contradiction_answer,
+    maybe_force_hard_abstain,
+    plan_gap_fill,
+    profile_defaults,
+)
 
 
 def test_brain_id_for() -> None:
@@ -162,6 +176,11 @@ def test_extract_normalized_chat_10m_plans_array_raw() -> None:
     ]
     assert "early-a" in units[0]["text"]
     assert "late" in units[2]["text"]
+    packed = iter_ingest_units(sample, pack_batch=True)
+    assert [u["unit_id"] for u in packed] == ["b1", "b2"]
+    assert "early-a" in packed[0]["text"]
+    assert "Unit id: b1_t2." in packed[0]["text"]
+    assert "late" in packed[1]["text"]
 
 
 def test_concatenate_plan_batches_renumbers_globally() -> None:
@@ -302,9 +321,37 @@ def test_majority_vote_prefers_substantive() -> None:
     )
 
 
+def test_beam_1m_leaderboard_requires_700q() -> None:
+    slice_report = {
+        "status": "ok",
+        "metrics": {"headline_score": 0.78, "n_questions": 20, "per_ability": {}},
+        "manifest": {"run_id": "slice", "size": "1M", "samples": ["1M/1"]},
+    }
+    assert entry_from_report(slice_report) is None
+    full = dict(slice_report)
+    full["metrics"] = {"headline_score": 0.65, "n_questions": 700, "per_ability": {}}
+    full["manifest"] = {
+        "run_id": "beambeat1meval",
+        "size": "1M",
+        "samples": [f"1M/{i}" for i in range(1, 36)],
+        "bench_profile": "product",
+    }
+    entry = entry_from_report(full)
+    assert entry is not None
+    assert entry["n_questions"] == 700
+    assert entry["run_id"] == "beambeat1meval"
+
+
 def test_ability_system_prompt_includes_ordering_hint() -> None:
     text = ability_system_prompt("event_ordering")
-    assert "ONLY N" in text or "milestone" in text.lower() or "aspect" in text.lower()
+    lowered = text.lower()
+    assert "ONLY N" in text or "milestone" in lowered or "aspect" in lowered
+    assert "franc" not in lowered
+    assert "deepl" not in lowered
+    assert "budget-tracker" not in lowered
+    pref = ability_system_prompt("preference_following").lower()
+    assert "franc" not in pref
+    assert "langdetect" not in pref
 
 
 def test_ordering_aspect_queries_for_only_three() -> None:
@@ -319,7 +366,9 @@ def test_ordering_aspect_queries_for_only_three() -> None:
     aspects = ordering_aspect_queries(q)
     assert len(aspects) >= 3
     blob = " ".join(aspects).lower()
-    assert "transaction" in blob or "security" in blob
+    assert "early" in blob
+    assert "transaction" not in blob
+    assert "flask" not in blob
 
 
 def test_ordering_aspect_queries_translation_domain() -> None:
@@ -331,7 +380,9 @@ def test_ordering_aspect_queries_translation_domain() -> None:
     )
     aspects = ordering_aspect_queries(q)
     blob = " ".join(aspects).lower()
-    assert "translation" in blob or "deepl" in blob or "language detection" in blob
+    assert "early" in blob
+    assert "deepl" not in blob
+    assert "franc" not in blob
 
 
 def test_biography_abstain_skips_gap_fill() -> None:
@@ -368,6 +419,20 @@ def test_permanent_embed_8192_detection() -> None:
     assert normalize_ingest_status("failed", err) == "permanent_failed"
     assert not is_permanent_ingest_error("Connection refused")
     assert normalize_ingest_status("failed", "Connection refused") == "failed"
+
+
+def test_persist_soft_timeout_does_not_fail_in_flight() -> None:
+    assert keep_waiting_after_soft_timeout("persisting", elapsed_s=10, timeout_s=7200)
+    assert keep_waiting_after_soft_timeout(
+        "persisting", elapsed_s=8000, timeout_s=7200
+    )
+    assert keep_waiting_after_soft_timeout("source", elapsed_s=8000, timeout_s=7200)
+    assert not keep_waiting_after_soft_timeout(
+        "queued", elapsed_s=8000, timeout_s=7200
+    )
+    assert not keep_waiting_after_soft_timeout(
+        "persisting", elapsed_s=30000, timeout_s=7200
+    )
 
 
 def test_resume_skips_permanent_and_legacy_failed(tmp_path: Path) -> None:
@@ -407,3 +472,184 @@ def test_resume_skips_permanent_and_legacy_failed(tmp_path: Path) -> None:
     assert "1M/1::b5_t25" in done
     assert "1M/1::b6_t2" in done
     assert "1M/1::b2_t1" not in done
+
+
+def test_packed_chat_counts_includes_partial_failed(tmp_path: Path) -> None:
+    path = tmp_path / "ingest.jsonl"
+    rows = [
+        {
+            "sample_id": f"1M/{chat}",
+            "unit_id": f"b{unit}",
+            "status": "completed" if unit < 10 else "partial_failed",
+            "error": None,
+        }
+        for chat in range(1, 3)
+        for unit in range(1, 11)
+    ]
+    rows.append(
+        {
+            "sample_id": "1M/3",
+            "unit_id": "b1",
+            "status": "failed",
+            "error": "500 Server Error",
+        }
+    )
+    path.write_text(
+        "\n".join(__import__("json").dumps(r) for r in rows) + "\n",
+        encoding="utf-8",
+    )
+    units, chats = packed_chat_counts(path)
+    assert units == 20
+    assert chats == 2
+
+
+def test_submitted_unit_not_skipped_on_resume(tmp_path: Path) -> None:
+    path = tmp_path / "ingest.jsonl"
+    rows = [
+        {
+            "sample_id": "1M/1",
+            "unit_id": "b1",
+            "status": "submitted",
+            "task_id": "task-live",
+        },
+        {
+            "sample_id": "1M/1",
+            "unit_id": "b1",
+            "status": "completed",
+            "task_id": "task-live",
+        },
+        {
+            "sample_id": "1M/1",
+            "unit_id": "b2",
+            "status": "submitted",
+            "task_id": "task-pending",
+        },
+    ]
+    path.write_text(
+        "\n".join(__import__("json").dumps(r) for r in rows) + "\n",
+        encoding="utf-8",
+    )
+    done = completed_unit_ids(path)
+    pending = submitted_unit_tasks(path)
+    assert "1M/1::b1" in done
+    assert "1M/1::b2" not in done
+    assert pending == {"1M/1::b2": "task-pending"}
+    assert submitted_task_is_stale(None, found=False) is True
+    assert submitted_task_is_stale("revoked", found=True) is True
+    assert submitted_task_is_stale("started", found=True) is False
+    assert submitted_task_is_stale("persisting", found=True) is False
+
+
+def test_interleave_jobs_by_brain_round_robins() -> None:
+    jobs = [
+        {"brain_id": "beambeat1m2", "unit": "b5"},
+        {"brain_id": "beambeat1m2", "unit": "b6"},
+        {"brain_id": "beambeat1m3", "unit": "b1"},
+        {"brain_id": "beambeat1m3", "unit": "b2"},
+        {"brain_id": "beambeat1m4", "unit": "b1"},
+    ]
+    out = interleave_jobs_by_brain(jobs)
+    assert [j["brain_id"] for j in out] == [
+        "beambeat1m2",
+        "beambeat1m3",
+        "beambeat1m4",
+        "beambeat1m2",
+        "beambeat1m3",
+    ]
+    assert interleave_jobs_by_brain([]) == []
+
+
+def test_force_hard_abstain_feedback_without_metrics() -> None:
+    question = (
+        "What was the feedback or user reaction to the multi-language "
+        "assistant's dynamic language switching feature in the chat UI?"
+    )
+    invented = (
+        "The user reported that they had achieved a 90% satisfaction "
+        "rate from user testing sessions."
+    )
+    context = {
+        "source_passages": [
+            "Session id: session_12. user: I ran user testing sessions "
+            "on the dynamic language switching UI."
+        ],
+        "historical_context": [],
+        "text_context": "",
+    }
+    assert (
+        maybe_force_hard_abstain("abstention", question, invented, context)
+        == "Not mentioned in the conversation."
+    )
+    metric_context = {
+        "source_passages": [
+            "The satisfaction rate from user testing was 90% positive."
+        ]
+    }
+    kept = maybe_force_hard_abstain(
+        "abstention", question, invented, metric_context
+    )
+    assert kept == invented
+    bio = (
+        "Can you tell me more about my background in psychology, "
+        "like where I studied or my specialization?"
+    )
+    assert (
+        maybe_force_hard_abstain(
+            "abstention",
+            bio,
+            "You studied at Stanford.",
+            {"source_passages": ["Session id: session_1. user: shipping the API"]},
+        )
+        == "Not mentioned in the conversation."
+    )
+    assert (
+        maybe_force_hard_abstain(
+            "knowledge_update", question, invented, context
+        )
+        == invented
+    )
+
+
+def test_contradiction_topic_is_not_chat1_fitted() -> None:
+    franc_q = (
+        "Have I implemented the language detection microservice "
+        "using franc v6.1.0 before?"
+    )
+    hike_q = "Have I booked the Torres del Paine trek before?"
+    menu_q = "Have I translated the Christmas dinner menu?"
+    franc_topic = contradiction_topic_from_question(franc_q).lower()
+    hike_topic = contradiction_topic_from_question(hike_q).lower()
+    menu_topic = contradiction_topic_from_question(menu_q).lower()
+    assert "franc" in franc_topic
+    assert "torres del paine" in hike_topic
+    assert "deepl" not in hike_topic
+    assert "franc" not in hike_topic
+    assert "christmas dinner" in menu_topic
+    assert "deepl" not in menu_topic
+    hike_fixed = maybe_fix_contradiction_answer(
+        "contradiction_resolution",
+        hike_q,
+        "Not mentioned in the conversation.",
+    ).lower()
+    assert "torres del paine" in hike_fixed
+    assert "deepl" not in hike_fixed
+    assert "franc" not in hike_fixed
+    assert "unclear which statement is correct" in hike_fixed
+
+
+def test_clip_ordering_to_n_drops_extra_items() -> None:
+    question = (
+        "How did my discussions about integrating and optimizing language "
+        "and translation services progress in order? Mention ONLY and ONLY "
+        "ten items."
+    )
+    extra = "\n".join(f"{i}. milestone {i}" for i in range(1, 13))
+    clipped = clip_ordering_to_n("event_ordering", question, extra)
+    lines = [ln for ln in clipped.splitlines() if ln.strip()]
+    assert len(lines) == 10
+    assert lines[0] == "1. milestone 1"
+    assert lines[-1] == "10. milestone 10"
+    assert "milestone 11" not in clipped
+    short = "\n".join(f"{i}. milestone {i}" for i in range(1, 9))
+    assert clip_ordering_to_n("event_ordering", question, short) == short
+    assert clip_ordering_to_n("summarization", question, extra) == extra

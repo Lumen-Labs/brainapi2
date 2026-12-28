@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Literal, Optional
+
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from src.core.backups.errors import BackupError
+from src.services.api.controllers import backups as controller
+from src.services.api.errors import error_response
+
+backups_router = APIRouter()
+
+
+class BackupFailure(BaseModel):
+    code: str
+    message: str
+    resolution: str
+    details: Optional[dict[str, Any]] = None
+
+
+class BackupTask(BaseModel):
+    id: str = Field(description="Task ID. Use it to follow the task.")
+    kind: Literal["export", "import"]
+    brain_id: Optional[str] = None
+    status: Literal["queued", "running", "completed", "failed", "interrupted"]
+    stage: str
+    progress: dict[str, int] = Field(description="Records handled so far, by stream.")
+    created_at: str
+    updated_at: str
+    error: Optional[BackupFailure] = None
+    result: Optional[dict[str, Any]] = None
+    download_path: Optional[str] = None
+
+
+def backup_error(request: Request, error: BackupError):
+    return error_response(
+        request,
+        status_code=error.status_code,
+        detail=error.message,
+        code=error.code,
+        message=error.message,
+        resolution=error.resolution,
+        extra=error.details or None,
+    )
+
+
+@backups_router.post("/brains/{brain_id}/exports", response_model=BackupTask, status_code=202)
+async def create_export(brain_id: str, request: Request):
+    """Export one brain to a portable archive. Returns a task to follow."""
+    try:
+        return await asyncio.to_thread(controller.start_export, brain_id)
+    except BackupError as error:
+        return backup_error(request, error)
+
+
+@backups_router.post(
+    "/brains/{brain_id}/create-backup",
+    response_model=BackupTask,
+    status_code=202,
+    include_in_schema=False,
+)
+async def create_backup(brain_id: str, request: Request):
+    return await create_export(brain_id, request)
+
+
+@backups_router.get("/exports/{export_id}", response_model=BackupTask)
+async def get_export(export_id: str, request: Request):
+    """Follow an export. When it completes, download_path points to the file."""
+    try:
+        return await asyncio.to_thread(controller.get_job, export_id, "export")
+    except BackupError as error:
+        return backup_error(request, error)
+
+
+@backups_router.get(
+    "/exports/{export_id}/download",
+    response_class=FileResponse,
+    responses={
+        200: {
+            "description": "The .brain archive.",
+            "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
+        }
+    },
+)
+async def download_export(export_id: str, request: Request):
+    """Download the archive. It contains the whole brain in readable form."""
+    try:
+        path, name = await asyncio.to_thread(controller.export_file, export_id)
+    except BackupError as error:
+        return backup_error(request, error)
+    return FileResponse(
+        path,
+        filename=name,
+        media_type="application/octet-stream",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@backups_router.post(
+    "/imports",
+    response_model=BackupTask,
+    status_code=202,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
+        }
+    },
+)
+async def create_import(
+    request: Request,
+    brain_id: str = Query(description="Name of the new brain. It must not exist yet."),
+    reembed: bool = Query(
+        default=False,
+        description="Allow embedding every text again when the archive uses another embedding model. "
+        "Your embedding provider charges for this.",
+    ),
+):
+    """Create a brain from an archive. Send the .brain file as the raw request body."""
+    declared = request.headers.get("content-length", "")
+    size = int(declared) if declared.isdecimal() else None
+    try:
+        brain_id = await asyncio.to_thread(controller.prepare_import, brain_id, size)
+        upload = await controller.receive_upload(request.stream())
+        return await asyncio.to_thread(controller.start_import, brain_id, reembed, upload)
+    except BackupError as error:
+        return backup_error(request, error)
+
+
+@backups_router.get("/imports/{import_id}", response_model=BackupTask)
+async def get_import(import_id: str, request: Request):
+    """Follow an import. The brain appears once the task completes."""
+    try:
+        return await asyncio.to_thread(controller.get_job, import_id, "import")
+    except BackupError as error:
+        return backup_error(request, error)

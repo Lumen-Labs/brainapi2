@@ -200,13 +200,71 @@ def test_run_batch_extract_keeps_partial_without_escalate():
             timeout=5,
             max_retries=1,
         )
-        assert agent.agent.invoke.call_count == 2
+        assert agent.agent.invoke.call_count == 1
         tooler.assert_not_called()
         assert len(rels) == 1
         assert rels[0].name == "MADE"
         assert ledger.architect_escalations == 0
         assert ledger.escalate_rate == 0.0
-        assert ledger.architect_repair_calls == 1
+        assert ledger.architect_repair_calls == 0
+
+
+def test_run_batch_extract_salvages_partial_schema_dict_without_repair():
+    agent = ArchitectAgent(
+        llm_adapter=MagicMock(),
+        cache_adapter=MagicMock(),
+        kg=MagicMock(),
+        vector_store=MagicMock(),
+        embeddings=MagicMock(),
+        ingestion_manager=MagicMock(),
+    )
+    source = "Alice hired Bob as a contractor."
+    entities = [
+        ScoutEntity(uuid="u1", name="Alice", type="PERSON"),
+        ScoutEntity(uuid="u2", name="Hiring", type="EVENT"),
+        ScoutEntity(uuid="u3", name="Bob", type="PERSON"),
+    ]
+    payload = {
+        "new_nodes": [],
+        "relationships": [
+            {
+                "tail": "u1",
+                "tip": "u2",
+                "name": "MADE",
+                "source_span": "Alice hired Bob as a contractor",
+            },
+            {
+                "tail": "u2",
+                "tip": 123,
+                "name": "TARGETED",
+                "source_span": "Alice hired Bob as a contractor",
+            },
+        ],
+    }
+
+    with patch.object(agent, "_get_agent"), patch.object(
+        agent, "run_tooler"
+    ) as tooler:
+        agent.agent = MagicMock()
+        agent.agent.invoke.return_value = {
+            "structured_response": payload,
+            "messages": [],
+        }
+        ledger = IngestCostLedger()
+        rels = agent.run_batch_extract(
+            source,
+            entities,
+            cost_ledger=ledger,
+            escalate=True,
+            timeout=5,
+            max_retries=1,
+        )
+        assert agent.agent.invoke.call_count == 1
+        tooler.assert_not_called()
+        assert len(rels) == 1
+        assert rels[0].name == "MADE"
+        assert ledger.architect_escalations == 0
+        assert ledger.architect_repair_calls == 0
 
 
 def test_run_batch_extract_prefers_primary_when_repair_worse():
@@ -268,7 +326,63 @@ def test_run_batch_extract_prefers_primary_when_repair_worse():
             timeout=5,
             max_retries=1,
         )
+        assert agent.agent.invoke.call_count == 1
         tooler.assert_not_called()
         assert len(rels) == 1
         assert rels[0].name == "MADE"
         assert ledger.architect_escalations == 0
+        assert ledger.architect_repair_calls == 0
+
+
+def test_run_batch_extract_remaps_compact_scout_aliases():
+    agent = ArchitectAgent(
+        llm_adapter=MagicMock(),
+        cache_adapter=MagicMock(),
+        kg=MagicMock(),
+        vector_store=MagicMock(),
+        embeddings=MagicMock(),
+        ingestion_manager=MagicMock(),
+    )
+    source = "Alice hired Bob as a contractor."
+    entities = [
+        ScoutEntity(uuid="u1", name="Alice", type="PERSON"),
+        ScoutEntity(uuid="u2", name="Hiring", type="EVENT"),
+        ScoutEntity(uuid="u3", name="Bob", type="PERSON"),
+    ]
+    payload = BatchExtractResponse(
+        relationships=[
+            BatchRelationship(
+                tail="0",
+                tip="1",
+                name="MADE",
+                source_span="Alice hired Bob as a contractor",
+            ),
+            BatchRelationship(
+                tail="1",
+                tip="2",
+                name="TARGETED",
+                source_span="Alice hired Bob as a contractor",
+            ),
+        ]
+    )
+
+    with patch.object(agent, "_get_agent"), patch.object(
+        agent, "run_tooler"
+    ) as tooler:
+        agent.agent = MagicMock()
+        agent.agent.invoke.return_value = {
+            "structured_response": payload,
+            "messages": [],
+        }
+        rels = agent.run_batch_extract(
+            source,
+            entities,
+            escalate=True,
+            timeout=5,
+        )
+        tooler.assert_not_called()
+        assert {rel.tail.uuid for rel in rels} == {"u1", "u2"}
+        assert {rel.tip.uuid for rel in rels} == {"u2", "u3"}
+        prompt = agent.agent.invoke.call_args[0][0]["messages"][0]["content"]
+        assert '"uuid":"0"' in prompt
+        assert "u1" not in prompt

@@ -4,7 +4,7 @@ import { readState } from "../lib/state.js";
 import { ensureDocker } from "../lib/docker-recovery.js";
 import { bringUpServices, bringUpServicesManually } from "../lib/bring-up.js";
 import { targetFromEnv } from "../lib/service-target.js";
-import { envFileToProcessEnv, readEnvFile, setPipelineMode } from "../lib/env.js";
+import { envFileToProcessEnv, readEnvFile, requireStorageKey, setPipelineMode } from "../lib/env.js";
 import { syncDevSourceIfAvailable } from "../lib/sync-source.js";
 import { envFilePath, sourcePath, venvBin } from "../lib/paths.js";
 import {
@@ -78,6 +78,10 @@ export async function runStart(opts: StartOptions = {}): Promise<void> {
   }
 
   const env = await readEnvFile(envFilePath());
+  const processEnv = envFileToProcessEnv(env);
+  if (wantApi || wantMcp || wantWorker) {
+    requireStorageKey(processEnv.BRAIN_PAT_ENCRYPTION_KEY);
+  }
 
   if (await missingRequiredPythonDeps()) {
     p.log.info("Installing missing Python dependencies for current .env...");
@@ -126,7 +130,6 @@ export async function runStart(opts: StartOptions = {}): Promise<void> {
     await ensureConsoleBuilt();
   }
 
-  const processEnv = envFileToProcessEnv(env);
   if (!processEnv.ENV) {
     processEnv.ENV = "development";
   }

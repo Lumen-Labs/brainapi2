@@ -137,3 +137,57 @@ def test_partial_cleanup_keeps_registry_for_a_safe_retry():
 def test_lifecycle_rejects_invalid_or_reserved_brain_ids(brain_id: str):
     with pytest.raises(InvalidBrainIdError):
         validate_brain_id(brain_id)
+
+
+def test_lock_brains_acquires_in_sorted_order_and_releases_in_reverse():
+    events: list[str] = []
+    lifecycle, _ = service(events)
+
+    class Lock:
+        def __init__(self, key: str):
+            self.key = key
+
+        def acquire(self, blocking: bool = True) -> bool:
+            events.append(f"acquire:{self.key}")
+            return True
+
+        def release(self) -> None:
+            events.append(f"release:{self.key}")
+
+    class Redis:
+        def lock(self, key: str, timeout: int | None = None, blocking_timeout: int | None = None):
+            return Lock(key)
+
+    lifecycle._cache.client = Redis()
+    with lifecycle.lock_brains("zeta", "alpha"):
+        events.append("inside")
+
+    assert events == [
+        "acquire:system:brain-lifecycle:alpha",
+        "acquire:system:brain-lifecycle:zeta",
+        "inside",
+        "release:system:brain-lifecycle:zeta",
+        "release:system:brain-lifecycle:alpha",
+    ]
+
+
+def test_delete_unlocked_clears_backends_without_taking_the_lock():
+    events: list[str] = []
+    lifecycle, data = service(events)
+
+    class Redis:
+        def lock(self, key: str, timeout: int | None = None, blocking_timeout: int | None = None):
+            events.append(f"lock:{key}")
+            raise AssertionError("delete_unlocked must not take the lifecycle lock")
+
+    lifecycle._cache.client = Redis()
+    result = lifecycle.delete_unlocked("demo")
+
+    assert result.operation == "delete"
+    assert result.existed is True
+    assert data.exists is False
+    assert "lock:" not in "".join(events)
+    assert events[-2:] == [
+        "registry-cache:clear:demo",
+        "registry:delete:demo",
+    ]

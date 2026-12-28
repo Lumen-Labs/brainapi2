@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from src.adapters.interfaces.embeddings import VectorStoreClient
 from src.adapters.interfaces.graph import GraphClient, PredicateWithFlowKey
 from src.constants.kg import (
+    GraphSummary,
     IdentificationParams,
     Node,
     NodeDict,
@@ -189,6 +190,9 @@ class NetworkXGraphClient(GraphClient):
             )
             for node in nodes
         ]
+
+    def batch_writes(self, brain_id: str):
+        return self._store.batch_writes(brain_id)
 
     def add_relationship(
         self,
@@ -626,6 +630,8 @@ class NetworkXGraphClient(GraphClient):
                 ]
                 if query_search_target == "node_name":
                     haystacks = [str(brain.node_data(source).get("name", "")).lower()]
+                elif query_search_target == "to_node_name":
+                    haystacks = [str(brain.node_data(target).get("name", "")).lower()]
                 elif query_search_target == "relationship_description":
                     haystacks = [str(edge_data.get("description", "")).lower()]
                 elif query_search_target == "relationship_name":
@@ -852,6 +858,10 @@ class NetworkXGraphClient(GraphClient):
         return self._store.list_node_property_keys(brain)
 
 
+    def get_graph_summary(self, brain_id: str) -> GraphSummary:
+        return self._store.graph_summary(brain_id)
+
+
     def update_node(
         self,
         uuid: str,
@@ -1070,6 +1080,7 @@ class NetworkXGraphClient(GraphClient):
         node_uuids: list[str],
         predicate_uuid: Optional[str] = None,
         flow_key: Optional[str] = None,
+        allow_incomplete: bool = False,
     ):
         for n_uuid in node_uuids:
             if n_uuid not in brain.graph:
@@ -1082,18 +1093,26 @@ class NetworkXGraphClient(GraphClient):
                     and (r1_data.get("uuid") or r1_key) != predicate_uuid
                 ):
                     continue
+                m_labels = {
+                    str(label).upper()
+                    for label in (brain.labels(m_uuid) or [])
+                }
+                if "EVENT" not in m_labels:
+                    continue
                 required_flow_key = (
                     flow_key if flow_key is not None else r1_data.get("flow_key")
                 )
-                if not required_flow_key:
+                if not required_flow_key and not allow_incomplete:
                     continue
+                found_second = False
                 for b_uuid, r2_key, r2_data, r2_direction in self._incident_edges(
                     brain, m_uuid
                 ):
                     if r2_key == r1_key:
                         continue
-                    if r2_data.get("flow_key") != required_flow_key:
+                    if required_flow_key and r2_data.get("flow_key") != required_flow_key:
                         continue
+                    found_second = True
                     yield (
                         n_uuid,
                         m_uuid,
@@ -1102,6 +1121,16 @@ class NetworkXGraphClient(GraphClient):
                         r2_data,
                         r1_direction,
                         r2_direction,
+                    )
+                if allow_incomplete and not found_second:
+                    yield (
+                        n_uuid,
+                        m_uuid,
+                        "",
+                        r1_data,
+                        {},
+                        r1_direction,
+                        "out",
                     )
 
 
@@ -1116,7 +1145,9 @@ class NetworkXGraphClient(GraphClient):
         self._store.ensure_database(brain_id)
         brain = self._store.get_brain(brain_id)
         results = []
-        for n_uuid, m_uuid, b_uuid, r1_data, r2_data, r_direction, r2_direction in self._event_path_records(brain, node_uuids):
+        for n_uuid, m_uuid, b_uuid, r1_data, r2_data, r_direction, r2_direction in self._event_path_records(
+            brain, node_uuids, allow_incomplete=True
+        ):
             results.append(
                 (
                     self._node_from_brain(brain, n_uuid),
@@ -1154,7 +1185,10 @@ class NetworkXGraphClient(GraphClient):
 
 
     def get_triples_by_uuid(
-        self, uuids: list[str], brain_id: str
+        self,
+        uuids: list[str],
+        brain_id: str,
+        rel_types: list[str] | None = None,
     ) -> List[Tuple[Node, Predicate, Node]]:
         self._store.ensure_database(brain_id)
         brain = self._store.get_brain(brain_id)
@@ -1189,6 +1223,56 @@ class NetworkXGraphClient(GraphClient):
             )
         return triples
 
+
+    def nodes_and_edges_citing(self, brain_id: str, chunk_ids: list[str], edge_uuids: list[str]):
+        self._store.ensure_database(brain_id)
+        brain = self._store.get_brain(brain_id)
+        wanted = {str(item) for item in chunk_ids if item}
+        known_edges = {str(item) for item in edge_uuids if item}
+        nodes: list[Node] = []
+        for node_uuid, data in brain.graph.nodes(data=True):
+            cited = {str(item) for item in (data.get("source_chunk_ids") or [])}
+            if not cited & wanted:
+                continue
+            nodes.append(
+                Node(
+                    uuid=str(node_uuid),
+                    name=str(data.get("name") or ""),
+                    labels=list(data.get("labels") or []),
+                    description=data.get("description") or "",
+                    properties={key: value for key, value in data.items() if key != "labels"},
+                )
+            )
+        triples = []
+        for source, target, key, data in brain.graph.edges(keys=True, data=True):
+            nested = data.get("properties") if isinstance(data.get("properties"), dict) else {}
+            cited = {str(item) for item in list(data.get("source_chunk_ids") or []) + list(nested.get("source_chunk_ids") or [])}
+            rel_uuid = str(data.get("uuid") or nested.get("uuid") or "")
+            if rel_uuid not in known_edges and not cited & wanted:
+                continue
+            triples.append(
+                (
+                    Node(
+                        uuid=str(source),
+                        name=str(brain.node_data(source).get("name") or ""),
+                        labels=list(brain.labels(source)),
+                        properties=brain.node_data(source),
+                    ),
+                    Predicate(
+                        uuid=rel_uuid or str(key),
+                        name=str(data.get("rel_type") or ""),
+                        description=str(data.get("description") or ""),
+                        properties=dict(data),
+                    ),
+                    Node(
+                        uuid=str(target),
+                        name=str(brain.node_data(target).get("name") or ""),
+                        labels=list(brain.labels(target)),
+                        properties=brain.node_data(target),
+                    ),
+                )
+            )
+        return nodes, triples
 
     def remove_nodes(self, uuids: list[str], brain_id: str) -> list[Node]:
         self._store.ensure_database(brain_id)
@@ -1607,6 +1691,12 @@ class NetworkXGraphClient(GraphClient):
             )
             for tid, label, sid, weight in rows
         ]
+
+    def page_nodes(self, brain_id: str, *, limit: int, offset: int) -> list:
+        return self._store.page_nodes(brain_id, limit=limit, offset=offset)
+
+    def page_relationships(self, brain_id: str, *, limit: int, offset: int) -> list:
+        return self._store.page_relationships(brain_id, limit=limit, offset=offset)
 
 
 def _records(data: list | Any) -> Any:

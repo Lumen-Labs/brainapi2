@@ -286,6 +286,10 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"(n={(channels.get('passages') or {}).get('n_with_evidence', 0)})",
         f"- Answerer gap (answerable − judge): "
         f"**{_pct(metrics.get('answerer_gap'))}**",
+        f"- Mean reader tokens (retrieved memory, cl100k): "
+        f"**{_num((metrics.get('reader_tokens') or {}).get('mean'))}** "
+        f"(p50={_num((metrics.get('reader_tokens') or {}).get('p50'))}, "
+        f"p95={_num((metrics.get('reader_tokens') or {}).get('p95'))})",
         f"- Abstention accuracy (cat 5): "
         f"**{_pct((metrics.get('abstention') or {}).get('accuracy'))}** "
         f"(n={(metrics.get('abstention') or {}).get('n', 0)})",

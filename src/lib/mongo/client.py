@@ -8,13 +8,18 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 -----
 """
 
-from typing import List, Tuple
-from pymongo import MongoClient as PyMongoClient
+import re
+from typing import Any, List, Optional, Tuple
+from bson import ObjectId
+from pymongo import MongoClient as PyMongoClient, ReturnDocument
 from pymongo.database import Database
 from pymongo.collection import Collection
+from pymongo.errors import DuplicateKeyError
 from src.adapters.interfaces.data import DataClient, SearchResult
 from src.config import config
 from src.constants.data import Brain, KGChanges, Observation, StructuredData, TextChunk
+from src.lib.brain_credentials import PURPOSE, protected_pat, recover_pat
+from src.utils.credential_cipher import CredentialCipher
 
 
 class MongoClient(DataClient):
@@ -36,6 +41,7 @@ class MongoClient(DataClient):
                 password=config.mongo.password,
                 authSource="admin",
             )
+        self._ingest_group_ready: set[str] = set()
 
     def get_database(self, database: str = "default") -> Database:
         return self.client[database]
@@ -48,6 +54,53 @@ class MongoClient(DataClient):
         collection.insert_one(text_chunk.model_dump(mode="json"))
         return text_chunk
 
+    def mark_text_chunks_superseded(
+        self, ids: List[str], superseded_at: str, brain_id: str
+    ) -> None:
+        if not ids:
+            return
+        collection = self.get_collection("text_chunks", database=brain_id)
+        collection.update_many(
+            {"id": {"$in": list(ids)}},
+            {"$set": {"metadata.superseded_at": superseded_at}},
+        )
+
+    def delete_text_chunks(self, ids: List[str], brain_id: str) -> None:
+        if not ids:
+            return
+        self.get_collection("text_chunks", database=brain_id).delete_many(
+            {"id": {"$in": list(ids)}}
+        )
+
+    def set_text_chunk_task_ids(
+        self, chunk_id: str, task_ids: List[str], brain_id: str
+    ) -> None:
+        self.get_collection("text_chunks", database=brain_id).update_one(
+            {"id": chunk_id},
+            {"$set": {"metadata.ingest_task_ids": list(task_ids)}},
+        )
+
+    def delete_observations(
+        self, ids: List[str], brain_id: str, resource_ids: Optional[List[str]] = None
+    ) -> None:
+        clauses: list[dict] = []
+        if ids:
+            clauses.append({"id": {"$in": list(ids)}})
+        if resource_ids:
+            clauses.append({"resource_id": {"$in": list(resource_ids)}})
+        if not clauses:
+            return
+        self.get_collection("observations", database=brain_id).delete_many(
+            {"$or": clauses}
+        )
+
+    def delete_structured_data(self, structured_id: str, brain_id: str) -> None:
+        if not structured_id:
+            return
+        self.get_collection("structured_data", database=brain_id).delete_one(
+            {"id": structured_id}
+        )
+
     def save_observations(
         self, observations: List[Observation], brain_id: str
     ) -> List[Observation]:
@@ -56,34 +109,56 @@ class MongoClient(DataClient):
         return observations
 
     def search(
-        self, text: str, brain_id: str, collection: str = "*", limit: int = 10
+        self,
+        text: str,
+        brain_id: str,
+        collection: str = "*",
+        limit: int = 10,
+        whole_word: bool = False,
     ) -> SearchResult:
-        chunks_collection = self.get_collection(collection, database=brain_id)
+        query = (text or "").strip()
+        if not query or limit <= 0:
+            return SearchResult(text_chunks=[], observations=[])
+        chunk_name = (
+            "text_chunks" if collection in ("*", "text_chunks") else collection
+        )
+        chunks_collection = self.get_collection(chunk_name, database=brain_id)
         observations_collection = self.get_collection("observations", database=brain_id)
-
+        pattern = re.escape(query)
+        if whole_word:
+            pattern = rf"\b{pattern}\b"
         text_chunks_results = chunks_collection.find(
-            {"text": {"$regex": text, "$options": "i"}}
+            {
+                "$or": [
+                    {"text": {"$regex": pattern, "$options": "i"}},
+                    {"metadata": {"$regex": pattern, "$options": "i"}},
+                ]
+            },
+            limit=limit,
         )
         text_chunks = [
             TextChunk(
-                id=result["_id"],
-                text=result["text"],
+                id=str(result.get("id") or result.get("_id") or ""),
+                text=result.get("text") or "",
                 metadata=result.get("metadata", None),
             )
             for result in text_chunks_results
+            if str(result.get("id") or result.get("_id") or "")
         ]
-        observations = observations_collection.find(
-            {"resource_id": {"$in": [text_chunk.id for text_chunk in text_chunks]}}
-        )
-        observations = [
-            Observation(
-                id=result["id"],
-                text=result["text"],
-                metadata=result.get("metadata", None),
-                resource_id=result["resource_id"],
-            )
-            for result in observations
-        ]
+        chunk_ids = [chunk.id for chunk in text_chunks]
+        observations: List[Observation] = []
+        if chunk_ids:
+            observations = [
+                Observation(
+                    id=result["id"],
+                    text=result["text"],
+                    metadata=result.get("metadata", None),
+                    resource_id=result["resource_id"],
+                )
+                for result in observations_collection.find(
+                    {"resource_id": {"$in": chunk_ids}}
+                )
+            ]
 
         return SearchResult(text_chunks=text_chunks, observations=observations)
 
@@ -132,12 +207,29 @@ class MongoClient(DataClient):
         collection.insert_one(structured_data.model_dump(mode="json"))
         return structured_data
 
-    def create_brain(self, name_key: str) -> Brain:
+    def create_brain(
+        self,
+        name_key: str,
+        ingest_node_policy: Optional[str] = None,
+        ingest_pipeline_mode: Optional[str] = None,
+    ) -> Brain:
         collection = self.get_collection("brains", config.mongo.system_database)
-        brain = Brain(name_key=name_key)
-        brain_dict = brain.model_dump(mode="json", exclude={"id"})
-        result = collection.insert_one(brain_dict)
-        brain.id = str(result.inserted_id)
+        brain = Brain(
+            name_key=name_key,
+            ingest_node_policy=ingest_node_policy or config.ingest_node_policy,
+            ingest_pipeline_mode=ingest_pipeline_mode,
+        )
+        object_id = ObjectId()
+        brain.id = str(object_id)
+        collection.insert_one(
+            {
+                "_id": object_id,
+                **brain.model_dump(mode="json", exclude={"id", "pat"}),
+                **protected_pat(
+                    CredentialCipher(PURPOSE), brain.id, name_key, brain.pat
+                ),
+            }
+        )
         return brain
 
     def get_brain(self, name_key: str) -> Brain:
@@ -145,34 +237,83 @@ class MongoClient(DataClient):
         result = collection.find_one({"name_key": name_key})
         if not result:
             return None
-        return Brain(
-            id=str(result["_id"]),
-            name_key=result["name_key"],
-            pat=result.get("pat"),
-        )
+        return self._brain_from_mongo(result)
+
+    def _brains_collection_indexed(self) -> Collection:
+        collection = self.get_collection("brains", config.mongo.system_database)
+        if not getattr(self, "_brain_indexes_ready", False):
+            collection.create_index("pat_digest")
+            collection.create_index("name_key")
+            self._brain_indexes_ready = True
+        return collection
 
     def get_brain_by_pat(self, pat: str) -> Brain | None:
-        collection = self.get_collection("brains", config.mongo.system_database)
-        result = collection.find_one({"pat": pat})
+        if not pat:
+            return None
+        collection = self._brains_collection_indexed()
+        digest = CredentialCipher(PURPOSE).fingerprint(pat)
+        result = collection.find_one({"pat_digest": digest})
         if not result:
             return None
-        return Brain(
-            id=str(result["_id"]),
-            name_key=result["name_key"],
-            pat=result.get("pat"),
+        return self._brain_from_mongo(result)
+
+    def update_brain_pat(self, name_key: str, pat: str) -> Brain | None:
+        collection = self._brains_collection_indexed()
+        current = collection.find_one({"name_key": name_key})
+        if not current:
+            return None
+        # Authenticate the old record before replacing it, including on a misconfigured host.
+        brain = self._brain_from_mongo(current)
+        replacement = protected_pat(CredentialCipher(PURPOSE), brain.id, name_key, pat)
+        result = collection.find_one_and_update(
+            {
+                "_id": current["_id"],
+                "name_key": name_key,
+                "pat_digest": current["pat_digest"],
+            },
+            {"$set": replacement},
+            return_document=ReturnDocument.AFTER,
         )
+        if not result:
+            return None
+        return self._brain_from_mongo(result)
+
+    def set_brain_enabled_plugins(
+        self, name_key: str, plugins: List[str]
+    ) -> Brain | None:
+        collection = self._brains_collection_indexed()
+        result = collection.find_one_and_update(
+            {"name_key": name_key},
+            {"$set": {"enabled_plugins": list(plugins)}},
+            return_document=ReturnDocument.AFTER,
+        )
+        if not result:
+            return None
+        return self._brain_from_mongo(result)
 
     def get_brains_list(self) -> List[Brain]:
         collection = self.get_collection("brains", config.mongo.system_database)
         result = collection.find()
-        return [
-            Brain(
-                id=str(result["_id"]),
-                name_key=result["name_key"],
-                pat=result.get("pat"),
-            )
-            for result in result
-        ]
+        return [self._brain_from_mongo(row) for row in result]
+
+    def _brain_from_mongo(self, result) -> Brain:
+        # Keep the PAT out of metadata validation errors.
+        brain = Brain(
+            id=str(result["_id"]),
+            name_key=result["name_key"],
+            pat="",
+            ingest_node_policy=result.get("ingest_node_policy") or "atomic",
+            ingest_pipeline_mode=result.get("ingest_pipeline_mode"),
+            enabled_plugins=list(result.get("enabled_plugins") or []),
+        )
+        brain.pat = recover_pat(
+            CredentialCipher(PURPOSE),
+            brain.id,
+            brain.name_key,
+            result,
+            result.get("pat_digest"),
+        )
+        return brain
 
     def clear_brain_data(self, brain_id: str) -> None:
         protected = {
@@ -512,6 +653,109 @@ class MongoClient(DataClient):
             )
             for result in results
         ]
+
+    def _ensure_ingest_group_indexes(self, brain_id: str) -> None:
+        if brain_id in self._ingest_group_ready:
+            return
+        credits = self.get_collection("ingest_group_credits", database=brain_id)
+        credits.create_index(
+            [("group_tracking", 1), ("task_id", 1)],
+            unique=True,
+            name="uniq_group_task",
+        )
+        self._ingest_group_ready.add(brain_id)
+
+    def credit_ingest_group(
+        self,
+        brain_id: str,
+        group_tracking: str,
+        task_id: str,
+        status: str,
+        cost: Optional[dict[str, Any]] = None,
+    ) -> bool:
+        from src.core.saving.ingest_groups import (
+            apply_credit_to_meter,
+            empty_group_meter,
+            normalize_meter_document,
+        )
+
+        self._ensure_ingest_group_indexes(brain_id)
+        credits = self.get_collection("ingest_group_credits", database=brain_id)
+        meters = self.get_collection("ingest_group_meters", database=brain_id)
+        try:
+            credits.insert_one(
+                {
+                    "group_tracking": group_tracking,
+                    "task_id": task_id,
+                    "status": status,
+                }
+            )
+        except DuplicateKeyError:
+            return False
+        for _ in range(8):
+            current = meters.find_one({"_id": group_tracking})
+            base = (
+                normalize_meter_document(current)
+                if current
+                else empty_group_meter(group_tracking)
+            )
+            updated = apply_credit_to_meter(
+                base,
+                task_id=task_id,
+                status=status,
+                cost=cost or {},
+            )
+            updated["_id"] = group_tracking
+            updated["group_tracking"] = group_tracking
+            if current is None:
+                try:
+                    meters.insert_one(updated)
+                    return True
+                except DuplicateKeyError:
+                    continue
+            result = meters.replace_one(
+                {
+                    "_id": group_tracking,
+                    "updated_at": current.get("updated_at"),
+                },
+                updated,
+            )
+            if result.modified_count:
+                return True
+        meters.replace_one({"_id": group_tracking}, updated, upsert=True)
+        return True
+
+    def get_ingest_group(
+        self, brain_id: str, group_tracking: str
+    ) -> Optional[dict[str, Any]]:
+        from src.core.saving.ingest_groups import normalize_meter_document
+
+        meters = self.get_collection("ingest_group_meters", database=brain_id)
+        doc = meters.find_one({"_id": group_tracking})
+        if not doc:
+            return None
+        return normalize_meter_document(doc)
+
+    def _page_collection(self, name: str, brain_id: str, model, limit: int, offset: int):
+        if limit <= 0:
+            return []
+        collection = self.get_collection(name, database=brain_id)
+        cursor = collection.find({}, {"_id": 0}).sort("id", 1).skip(offset).limit(limit)
+        return [model.model_validate(document) for document in cursor]
+
+    def page_text_chunks(self, brain_id: str, *, limit: int, offset: int) -> list[TextChunk]:
+        return self._page_collection("text_chunks", brain_id, TextChunk, limit, offset)
+
+    def page_observations(self, brain_id: str, *, limit: int, offset: int) -> list[Observation]:
+        return self._page_collection("observations", brain_id, Observation, limit, offset)
+
+    def page_structured_data(
+        self, brain_id: str, *, limit: int, offset: int
+    ) -> list[StructuredData]:
+        return self._page_collection("structured_data", brain_id, StructuredData, limit, offset)
+
+    def page_changelogs(self, brain_id: str, *, limit: int, offset: int) -> list[KGChanges]:
+        return self._page_collection("kg_changes", brain_id, KGChanges, limit, offset)
 
 
 _mongo_client = MongoClient()

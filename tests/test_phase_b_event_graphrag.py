@@ -2,6 +2,7 @@ import os
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 ENV_DEFAULTS = {
     "BRAINPAT_TOKEN": "test-token",
@@ -102,6 +103,18 @@ def _candidate(
         "chunk_ids": [],
         "session_ids": list(session_ids or []),
     }
+
+
+class IncompleteSpineFormatTests(unittest.TestCase):
+    def test_incomplete_spine_formats_without_target(self):
+        n = _node("oliver", "Oliver", labels=["ANIMAL"])
+        r = _pred("r1", "MADE")
+        m = _node("hid", "Oliver hid his bone", labels=["EVENT"])
+        r2 = _pred("", "")
+        b = _node("", "", labels=[])
+        text = retrieve_mod._format_event_fact(n, r, m, r2, b)
+        self.assertIn("Oliver hid his bone", text)
+        self.assertNotIn("Target:", text)
 
 
 class DiversificationTests(unittest.TestCase):
@@ -226,6 +239,173 @@ class HubCompletenessTests(unittest.TestCase):
         )
         ranked = retrieve_mod._rank_facts_with_completeness([weak, strong])
         self.assertEqual(ranked[0]["key"], ("rs", "rs2"))
+
+    def test_restriction_terms_capture_purpose_and_identity(self):
+        destress = retrieve_mod.question_restriction_terms(
+            "What does Melanie do to destress?"
+        )
+        lgbtq = retrieve_mod.question_restriction_terms(
+            "What LGBTQ+ events has Caroline participated in?"
+        )
+        children = retrieve_mod.question_restriction_terms(
+            "What events has Caroline participated in to help children?"
+        )
+        activities = retrieve_mod.question_restriction_terms(
+            "What activities does Melanie partake in?"
+        )
+        pets = retrieve_mod.question_restriction_terms(
+            "What pets does Melanie have?"
+        )
+        oliver = retrieve_mod.question_restriction_terms(
+            "Where did Oliver hide his bone once?"
+        )
+        dad = retrieve_mod.question_restriction_terms(
+            "What activity did Caroline used to do with her dad?"
+        )
+        hurt = retrieve_mod.question_restriction_terms(
+            "When did Melanie get hurt?"
+        )
+        drawing = retrieve_mod.question_restriction_terms(
+            "What does Caroline's drawing symbolize for her?"
+        )
+        self.assertIn("destress", destress)
+        self.assertIn("lgbtq", lgbtq)
+        self.assertTrue({"help", "children"} <= children)
+        self.assertIn("activities", activities)
+        self.assertIn("pets", pets)
+        self.assertIn("oliver", oliver)
+        self.assertIn("hide", oliver)
+        self.assertIn("bone", oliver)
+        self.assertIn("dad", dad)
+        self.assertIn("hurt", hurt)
+        self.assertIn("drawing", drawing)
+        hurt_focus = retrieve_mod._event_focus_seed_terms(
+            "When did Melanie get hurt?"
+        )
+        hide_focus = retrieve_mod._event_focus_seed_terms(
+            "Where did Oliver hide his bone once?"
+        )
+        pets_focus = retrieve_mod._event_focus_seed_terms(
+            "What pets does Melanie have?"
+        )
+        trans_focus = retrieve_mod._event_focus_seed_terms(
+            "What transgender-specific events has Caroline attended?"
+        )
+        bought = retrieve_mod.question_restriction_terms(
+            "What items has Melanie bought?"
+        )
+        bought_focus = retrieve_mod._event_focus_seed_terms(
+            "What items has Melanie bought?"
+        )
+        self.assertIn("hurt", hurt_focus)
+        self.assertNotIn("melanie", hurt_focus)
+        self.assertTrue({"hide", "bone"} <= set(hide_focus))
+        self.assertNotIn("oliver", hide_focus)
+        self.assertIn("pets", pets_focus)
+        self.assertNotIn("melanie", pets_focus)
+        self.assertIn("transgender", trans_focus)
+        self.assertNotIn("specific", trans_focus)
+        self.assertNotIn("caroline", trans_focus)
+        self.assertIn("bought", bought)
+        self.assertIn("bought", bought_focus)
+        self.assertIn("got", bought_focus)
+        self.assertNotIn("melanie", bought_focus)
+        self.assertNotIn("items", bought_focus)
+        dad_focus = retrieve_mod._event_focus_seed_terms(
+            "What activity did Caroline used to do with her dad?"
+        )
+        setback_focus = retrieve_mod._event_focus_seed_terms(
+            "What setback did Melanie face in October 2023?"
+        )
+        destress_focus = retrieve_mod._event_focus_seed_terms(
+            "What does Melanie do to destress?"
+        )
+        children_focus = retrieve_mod._event_focus_seed_terms(
+            "What events has Caroline participated in to help children?"
+        )
+        self.assertIn("dad", dad_focus)
+        self.assertIn("father", dad_focus)
+        self.assertNotIn("horseback", dad_focus)
+        self.assertNotIn("caroline", dad_focus)
+        self.assertNotIn("activity", dad_focus)
+        self.assertIn("setback", setback_focus)
+        self.assertIn("hurt", setback_focus)
+        self.assertNotIn("2023", setback_focus)
+        self.assertNotIn("melanie", setback_focus)
+        self.assertIn("children", children_focus)
+        self.assertNotIn("mentoring", children_focus)
+        self.assertNotIn("school", children_focus)
+        self.assertNotIn("participated", children_focus)
+        self.assertIn("destress", destress_focus)
+        self.assertNotIn("pottery", destress_focus)
+        self.assertNotIn("running", destress_focus)
+        self.assertNotIn("poetry", trans_focus)
+        self.assertNotIn("conference", trans_focus)
+
+    def test_restriction_overlap_reranks_matching_fact(self):
+        matching = _candidate(
+            score=0.4,
+            r_uuid="r-match",
+            r2_uuid="r2-match",
+            m_uuid="pride",
+        )
+        matching["text"] = "Caroline attended an LGBTQ pride parade"
+        other = _candidate(
+            score=0.4,
+            r_uuid="r-other",
+            r2_uuid="r2-other",
+            m_uuid="pottery",
+        )
+        other["text"] = "Melanie attended a pottery workshop"
+        retrieve_mod._stamp_restriction_overlap(
+            [matching, other],
+            "What LGBTQ+ events has Caroline participated in?",
+        )
+        ranked = retrieve_mod._rank_facts_with_completeness([other, matching])
+        self.assertEqual(ranked[0]["key"], ("r-match", "r2-match"))
+        self.assertGreater(
+            matching.get("restriction_overlap") or 0,
+            other.get("restriction_overlap") or 0,
+        )
+
+    def test_named_entity_and_pet_label_rerank(self):
+        matching = _candidate(
+            score=0.4,
+            r_uuid="r-pet",
+            r2_uuid="r2-pet",
+            m_uuid="got-cat",
+            b_uuid="bailey",
+            b_labels=["PET"],
+        )
+        matching["text"] = "Melanie got another cat named Bailey"
+        other = _candidate(
+            score=0.4,
+            r_uuid="r-pride",
+            r2_uuid="r2-pride",
+            m_uuid="pride",
+        )
+        other["text"] = "Caroline and Melanie attended Pride fest last year"
+        retrieve_mod._stamp_restriction_overlap(
+            [matching, other],
+            "What pets does Melanie have?",
+        )
+        ranked = retrieve_mod._rank_facts_with_completeness([other, matching])
+        self.assertEqual(ranked[0]["key"], ("r-pet", "r2-pet"))
+        oliver = _candidate(
+            score=0.4,
+            r_uuid="r-oliver",
+            r2_uuid="r2-oliver",
+            n_uuid="oliver",
+            n_labels=["PET"],
+            m_uuid="hid-bone",
+        )
+        oliver["text"] = "Oliver hid his bone in Melanie's slipper"
+        retrieve_mod._stamp_restriction_overlap(
+            [oliver, other],
+            "Where did Oliver hide his bone once?",
+        )
+        ranked_oliver = retrieve_mod._rank_facts_with_completeness([other, oliver])
+        self.assertEqual(ranked_oliver[0]["key"], ("r-oliver", "r2-oliver"))
 
     def test_complementary_legs_kept_under_budget(self):
         spine = _candidate(
@@ -403,6 +583,42 @@ class TemporalConflictMetaTests(unittest.TestCase):
         conflicts = retrieve_mod._temporal_conflict_meta([older, newer])
         self.assertTrue(conflicts)
         self.assertEqual(conflicts[0]["entity_uuid"], "alice")
+
+    def test_event_focus_seeds_only_event_label_matches(self):
+        hurt = _node(
+            "evt-hurt",
+            "got hurt and took break from pottery",
+            labels=["EVENT"],
+        )
+        person = _node("person-m", "Melanie", labels=["PERSON"])
+        result = type("R", (), {"results": [hurt, person]})()
+        with patch.object(
+            retrieve_mod.graph_adapter, "search_entities", return_value=result
+        ) as search:
+            seeds = retrieve_mod._seed_event_nodes_for_terms(["hurt"], "brain")
+        search.assert_called_once()
+        kwargs = search.call_args.kwargs
+        self.assertEqual(kwargs["node_labels"], ["EVENT"])
+        self.assertEqual(kwargs["query_text"], "hurt")
+        self.assertEqual([uid for uid, _, _ in seeds], ["evt-hurt"])
+
+    def test_event_focus_fact_cap_keeps_ann_facts(self):
+        focus = []
+        for i in range(12):
+            item = _candidate(
+                score=0.02,
+                r_uuid=f"rf{i}",
+                r2_uuid=f"xf{i}",
+                m_uuid=f"ef{i}",
+            )
+            item["event_focus"] = True
+            item["restriction_overlap"] = 1.0
+            focus.append(item)
+        ann = _candidate(score=0.4, r_uuid="ra", r2_uuid="xa", m_uuid="ea")
+        ann["event_focus"] = False
+        capped = retrieve_mod._cap_event_focus_facts(focus + [ann], cap=8)
+        self.assertEqual(sum(1 for item in capped if item.get("event_focus")), 8)
+        self.assertTrue(any(item["key"] == ("ra", "xa") for item in capped))
 
 
 if __name__ == "__main__":

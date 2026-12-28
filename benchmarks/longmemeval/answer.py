@@ -4,11 +4,10 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from openai import AzureOpenAI, OpenAI
-
 from longmemeval.config import Settings
 from longmemeval.prompts import build_answer_messages
-from longmemeval.sota import majority_vote
+from longmemeval.sota import answer_is_blank, majority_vote
+from bench_llm import make_chat_client
 
 
 @dataclass
@@ -22,22 +21,12 @@ class AnswerResult:
     sc_samples_used: int = 1
 
 
-def _make_openai_client(settings: Settings) -> OpenAI | AzureOpenAI:
-    settings.require_llm()
-    if settings.answer_azure_endpoint:
-        return AzureOpenAI(
-            api_key=settings.openai_api_key,
-            azure_endpoint=settings.answer_azure_endpoint,
-            api_version=settings.answer_azure_api_version,
-        )
-    kwargs: dict[str, Any] = {"api_key": settings.openai_api_key}
-    if settings.llm_base_url:
-        kwargs["base_url"] = settings.llm_base_url
-    return OpenAI(**kwargs)
+def _make_openai_client(settings: Settings) -> Any:
+    return make_chat_client(settings, role="answer")
 
 
 def _one_completion(
-    client: OpenAI | AzureOpenAI,
+    client: Any,
     *,
     model_name: str,
     messages: list[dict[str, str]],
@@ -92,12 +81,12 @@ def answer_question(
             prompt_tokens += getattr(response.usage, "prompt_tokens", 0) or 0
             completion_tokens += getattr(response.usage, "completion_tokens", 0) or 0
             total_tokens += getattr(response.usage, "total_tokens", 0) or 0
-        if content:
+        if content and not answer_is_blank(content):
             samples.append(content)
 
     content = majority_vote(samples) if samples else ""
 
-    if not content:
+    if answer_is_blank(content):
         retry_messages = messages + [
             {
                 "role": "user",

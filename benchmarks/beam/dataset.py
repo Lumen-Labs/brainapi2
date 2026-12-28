@@ -13,9 +13,10 @@ NORMALIZE_STRATEGY_SINGLE = "single_chat"
 NORMALIZE_STRATEGY_PLANS = "concatenate_plans_chronological"
 
 
-def brain_id_for(size: str, conversation_id: str) -> str:
-    slug = re.sub(r"[^a-zA-Z0-9]", "", f"beam{size}{conversation_id}")
-    if not slug.isalnum():
+def brain_id_for(size: str, conversation_id: str, prefix: str | None = None) -> str:
+    head = prefix or "beam"
+    slug = re.sub(r"[^a-zA-Z0-9]", "", f"{head}{size}{conversation_id}")
+    if not slug.isalnum() or not slug[0].isalpha():
         raise ValueError(
             f"Could not derive alphanumeric brain_id from size={size!r} "
             f"conversation_id={conversation_id!r}"
@@ -496,6 +497,7 @@ def iter_ingest_units(
     sample: dict[str, Any],
     *,
     limit_turns: int | None = None,
+    pack_batch: bool = False,
 ) -> list[dict[str, Any]]:
     units: list[dict[str, Any]] = []
     global_turn = 0
@@ -526,8 +528,29 @@ def iter_ingest_units(
                 }
             )
             if limit_turns is not None and len(units) >= limit_turns:
-                return units
-    return units
+                break
+        if limit_turns is not None and len(units) >= limit_turns:
+            break
+    if not pack_batch:
+        return units
+    packed: list[dict[str, Any]] = []
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for unit in units:
+        grouped.setdefault(int(unit["batch_number"]), []).append(unit)
+    for batch_number, group in grouped.items():
+        packed.append(
+            {
+                "unit_id": f"b{batch_number}",
+                "session_key": group[0]["session_key"],
+                "batch_number": batch_number,
+                "turn_index": group[0]["turn_index"],
+                "global_turn": group[0]["global_turn"],
+                "text": "\n\n".join(item["text"] for item in group),
+                "source_timestamp": group[-1].get("source_timestamp")
+                or group[0].get("source_timestamp"),
+            }
+        )
+    return packed
 
 
 def iter_probing_jobs(

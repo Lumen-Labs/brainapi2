@@ -12,12 +12,14 @@ dependencies = [
     "redis (>=6.4.0,<7.0.0)",
     "pymongo (>=4.18.2,<5.0.0)",
     "pyjwt (>=2.14.0,<3.0.0)",
+    "cryptography (>=50.0.0,<51.0.0)",
     "urllib3 (>=2.8.0,<3.0.0)",
     "anyio (>=4.14.2,<5.0.0)",
     "langgraph-sdk (>=0.4.4,<1.0.0)",
     "cpp-chunker (>=0.1.4,<0.2.0)",
     "neo4j (>=6.0.2,<7.0.0)",
     "networkx (>=3.0,<4.0.0)",
+    "openpyxl (>=3.1.5,<4.0.0)",
     "psycopg2-binary (>=2.9.6,<3.0.0)",
     "pgvector (>=0.3.0,<1.0.0)",
     "pylint (>=4.0.1,<5.0.0)",
@@ -35,7 +37,10 @@ dependencies = [
     "pymilvus (>=2.6.2,<3.0.0)",
     "levenshtein (>=0.27.1,<0.28.0)",
     "python-multipart (>=0.0.32,<0.1.0)",
-    "pillow (>=12.3.0,<13.0.0)",
+    "pillow (>=13.0.0,<14.0.0)",
+    "certifi (>=2026.10.18)",
+    "dnspython (>=2.9.0,<3.0.0)",
+    "pyasn1 (>=0.6.5,<0.7.0)",
     "tenacity (>=8.2.3,<10.0.0)",
     "sympy (>=1.12.1,<1.14.0)",
     "numpy (>=1.26.0,<2.0.0)",
@@ -49,6 +54,9 @@ dependencies = [
     "watchfiles (>=1.2.0,<2.0.0)",
     "anthropic (>=0.57.1,<0.58.0)",
     "tiktoken (>=0.12.0,<1.0.0)",
+    "awscrt (>=0.38.0,<0.39.0)",
+    "httpx (>=0.27.0,<1.0.0)",
+    "brain-archive @ https://github.com/Lumen-Labs/brain-archive-format/releases/download/v0.2.0/brain_archive-0.2.0-py3-none-any.whl",
 ]
 
 [project.optional-dependencies]
@@ -73,12 +81,14 @@ python = ">=3.11,<4.0.0"
 redis = ">=6.4.0,<7.0.0"
 pymongo = ">=4.18.2,<5.0.0"
 pyjwt = ">=2.14.0,<3.0.0"
+cryptography = ">=50.0.0,<51.0.0"
 urllib3 = ">=2.8.0,<3.0.0"
 anyio = ">=4.14.2,<5.0.0"
 langgraph-sdk = ">=0.4.4,<1.0.0"
 cpp-chunker = ">=0.1.4,<0.2.0"
 neo4j = ">=6.0.2,<7.0.0"
 networkx = ">=3.0,<4.0.0"
+openpyxl = ">=3.1.5,<4.0.0"
 psycopg2-binary = ">=2.9.6,<3.0.0"
 pgvector = ">=0.3.0,<1.0.0"
 pylint = ">=4.0.1,<5.0.0"
@@ -95,7 +105,10 @@ google-genai = ">=1.46.0,<2.0.0"
 langchain-google-vertexai = ">=3.0.1,<4.0.0"
 pymilvus = ">=2.6.2,<3.0.0"
 levenshtein = ">=0.27.1,<0.28.0"
-pillow = ">=12.3.0,<13.0.0"
+pillow = ">=13.0.0,<14.0.0"
+certifi = ">=2026.10.18"
+dnspython = ">=2.9.0,<3.0.0"
+pyasn1 = ">=0.6.5,<0.7.0"
 tenacity = ">=8.2.3,<10.0.0"
 python-multipart = ">=0.0.32,<0.1.0"
 sympy = ">=1.12.1,<1.14.0"
@@ -110,6 +123,8 @@ langchain-aws = ">=1.0.0,<2.0.0"
 watchfiles = ">=1.2.0,<2.0.0"
 anthropic = ">=0.57.1,<0.58.0"
 tiktoken = ">=0.12.0,<1.0.0"
+httpx = ">=0.27.0,<1.0.0"
+brain-archive = {url = "https://github.com/Lumen-Labs/brain-archive-format/releases/download/v0.2.0/brain_archive-0.2.0-py3-none-any.whl"}
 
 [tool.poetry.group.docling-ocr]
 optional = true
@@ -146,7 +161,11 @@ max-statements = 50
 good-names = ["i", "j", "k", "ex", "Run", "_", "id", "db", "ai", "llm"]
 
 [tool.pytest.ini_options]
+pythonpath = [".", "packages/brainapi_plugin_sdk"]
 testpaths = ["tests"]
+markers = [
+    "live: merge check against the configured stores; skipped when a store is down",
+]
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]

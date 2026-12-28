@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, JsonValue, RootModel
 
 from src.constants.data import KGChanges, Observation, StructuredData, TextChunk
 from src.constants.embeddings import Vector
-from src.constants.kg import Node, Predicate, Triple
+from src.constants.kg import GraphSummary, Node, Predicate, Triple
 
 
 class IngestionAcceptedResponse(BaseModel):
@@ -21,6 +21,20 @@ class LoginInfoResponse(BaseModel):
     brain_id: str
 
 
+class MergeBrainsResponse(BaseModel):
+    output_brain_id: str
+    pat: str
+    nodes_in: int
+    relationships_in: int
+    passages_in: int
+    nodes_out: int
+    relationships_out: int
+    collapsed: list[dict]
+    conflicts: list[dict]
+    near_misses: list[dict]
+    embedding_action: Literal["copied", "reembedded"]
+
+
 class BrainLifecycleResponse(BaseModel):
     success: bool
     brain_id: str
@@ -29,8 +43,54 @@ class BrainLifecycleResponse(BaseModel):
     cleared_backends: list[str]
 
 
+class BrainListItem(BaseModel):
+    id: str
+    name_key: str
+    ingest_node_policy: str
+    ingest_pipeline_mode: str | None
+    enabled_plugins: list[str]
+    pat: str | None = None
+
+
+class RotateBrainPatResponse(BaseModel):
+    id: str
+    name_key: str
+    pat: str
+    rotated_at: str
+
+
 class StringListResponse(RootModel[list[str]]):
     pass
+
+
+class GraphSummaryResponse(GraphSummary):
+    brain_id: str
+
+
+class IngestGroupStageTotals(BaseModel):
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_tokens: int = 0
+    total_tokens: int = 0
+    latency_ms: float = 0.0
+    calls: int = 0
+
+
+class IngestGroupMeterResponse(BaseModel):
+    group_tracking: str
+    task_count: int
+    completed: int
+    failed: int
+    partial_failed: int
+    total_llm_tokens: int
+    total_input_tokens: int
+    total_output_tokens: int
+    total_cached_tokens: int = 0
+    source_chars: int
+    source_tokens: int
+    stages: dict[str, IngestGroupStageTotals]
+    updated_at: Optional[str] = None
+    task_ids: list[str] = []
 
 
 class FlatHopNode(BaseModel):
@@ -152,3 +212,13 @@ class TaskStateResponse(BaseModel):
 
 class TaskListResponse(BaseModel):
     tasks: list[TaskStateResponse]
+
+
+class IngestionCapabilitiesResponse(BaseModel):
+    progressive: bool
+    version: str
+    concurrency: int
+
+
+class IngestionActivityResponse(RootModel[dict[str, JsonValue]]):
+    pass

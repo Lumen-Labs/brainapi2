@@ -100,7 +100,7 @@ def test_validate_fills_event_description_from_source_span():
     assert result.accepted[0].tip.description == "Alice hired Bob as a contractor"
 
 
-def test_validate_rejects_new_event_node_without_description():
+def test_validate_fills_new_event_node_description_from_name():
     source = "Alice hired Bob as a contractor."
     entities = [
         _entity("u1", "Alice", "PERSON"),
@@ -120,8 +120,26 @@ def test_validate_rejects_new_event_node_without_description():
     result = validate_batch_extract(
         payload, source_text=source, scout_entities=entities
     )
+    assert result.usable
+    assert not any(
+        issue.reason.startswith("new_node_missing_event_description:")
+        for issue in result.rejected
+    )
+    assert result.new_nodes[0].description == "Hiring"
+
+
+def test_validate_rejects_type_named_new_event_node():
+    source = "Alice hired Bob as a contractor."
+    entities = [_entity("u1", "Alice", "PERSON")]
+    payload = BatchExtractResponse(
+        new_nodes=[BatchEndpoint(name="EVENT", type="EVENT")],
+        relationships=[],
+    )
+    result = validate_batch_extract(
+        payload, source_text=source, scout_entities=entities
+    )
     reasons = {issue.reason for issue in result.rejected}
-    assert any(r.startswith("new_node_missing_event_description:") for r in reasons)
+    assert any("type_named" in r for r in reasons)
 
 
 def test_grounding_decision_machine_readable():
@@ -140,3 +158,44 @@ def test_grounding_decision_machine_readable():
     assert len(triage.accept) == 1
     assert triage.reject == []
     assert triage.ambiguous == []
+
+
+def test_validate_resolves_uuid_string_endpoints():
+    source = "Alice hired Bob as a contractor."
+    entities = [
+        _entity("u1", "Alice", "PERSON"),
+        _entity(
+            "u2",
+            "Hiring",
+            "EVENT",
+            description="Alice hired Bob as a contractor",
+        ),
+        _entity("u3", "Bob", "PERSON"),
+    ]
+    payload = BatchExtractResponse.model_validate(
+        {
+            "relationships": [
+                {
+                    "tail": "u1",
+                    "tip": "u2",
+                    "name": "MADE",
+                    "source_span": "Alice hired Bob as a contractor",
+                },
+                {
+                    "tail": "u2",
+                    "tip": "u3",
+                    "name": "TARGETED",
+                    "source_span": "Alice hired Bob as a contractor",
+                },
+            ]
+        }
+    )
+    result = validate_batch_extract(
+        payload, source_text=source, scout_entities=entities
+    )
+    assert len(result.accepted) == 2
+    assert result.accepted[0].tail.uuid == "u1"
+    assert result.accepted[0].tail.name == "Alice"
+    assert result.accepted[0].tip.name == "Hiring"
+    assert (result.accepted[0].tip.description or "").strip()
+    assert result.rejected == []

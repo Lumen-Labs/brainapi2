@@ -32,6 +32,7 @@ from celery import Celery
 from kombu import Queue
 
 from src.config import config
+from src.core.plugins.celery_gate import install_celery_gate
 from src.core.plugins.celery_discovery import (
     default_plugins_dir,
     discover_plugin_celery,
@@ -61,8 +62,14 @@ ingestion_app = Celery(
         if os.getenv("CELERY_BACKEND") == "rabbitmq"
         else REDIS_URL
     ),
-    include=["src.workers.tasks.ingestion"],
+    include=[
+        "src.workers.tasks.ingestion",
+        "src.workers.tasks.explore",
+        "src.workers.tasks.backups",
+    ],
 )
+
+install_celery_gate(ingestion_app)
 
 _PLUGIN_QUEUES, _PLUGIN_ROUTES = discover_plugin_celery(default_plugins_dir(_project_root))
 
@@ -78,6 +85,8 @@ TASK_QUEUES = (
 ) + _PLUGIN_QUEUES
 
 TASK_ROUTES = {
+    "src.workers.tasks.ingestion.ingest_url": {"queue": "ingest_data"},
+    "src.workers.tasks.ingestion.mark_ingestion_chain_failed": {"queue": "ingest_data"},
     "src.workers.tasks.ingestion.ingest_data": {"queue": "ingest_data"},
     "src.workers.tasks.ingestion.process_architect_relationships": {
         "queue": "process_architect_relationships"

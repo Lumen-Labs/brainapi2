@@ -17,6 +17,8 @@ from typing import Annotated, Any, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field
 
+from src.utils.tokens import generate_pat
+
 _PYPROJECT_PATH = Path(__file__).resolve().parent.parent.parent / "pyproject.toml"
 with _PYPROJECT_PATH.open("rb") as _f:
     BRAIN_VERSION = tomllib.load(_f)["project"]["version"]
@@ -225,16 +227,20 @@ class Brain(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     name_key: str = Field(description="The key used to identify the brain.")
 
-    @staticmethod
-    def _random_pat() -> str:
-        import random
-
-        chars = []
-        for _ in range(48):
-            chars.append(random.choice("abcdefghijklmnopqrstuvwxyz0123456789"))
-        return "".join(chars)
-
     pat: str = Field(
         description="The personal access token for the brain.",
-        default_factory=_random_pat,
+        repr=False,
+        default_factory=generate_pat,
+    )
+    ingest_node_policy: str = Field(
+        default="atomic",
+        description="Pinned ingest node policy. Immutable after brain creation.",
+    )
+    ingest_pipeline_mode: Optional[str] = Field(
+        default=None,
+        description="Optional pinned pipeline mode. None uses server PIPELINE_MODE.",
+    )
+    enabled_plugins: List[str] = Field(
+        default_factory=list,
+        description="Plugin names this brain opted in to use. Enforced when PLUGIN_BRAIN_OPT_IN is on.",
     )

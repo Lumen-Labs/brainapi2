@@ -14,6 +14,7 @@ from rich.progress import Progress
 from longmemeval.client import BrainAPIClient
 from longmemeval.config import Settings
 from longmemeval.dataset import brain_id_for, iter_ingest_units
+from bench_group import write_group_cost
 
 console = Console()
 _write_lock = threading.Lock()
@@ -79,6 +80,9 @@ def ingest_questions(
     dry_run: bool = False,
     resume: bool = True,
     task_timeout_s: float = 900.0,
+    brain_override: str | None = None,
+    brain_prefix: str | None = None,
+    group_tracking: str | None = None,
 ) -> list[IngestRecord]:
     run_dir.mkdir(parents=True, exist_ok=True)
     ingest_path = run_dir / "ingest.jsonl"
@@ -87,7 +91,7 @@ def ingest_questions(
     jobs: list[dict[str, Any]] = []
     for entry in questions:
         question_id = str(entry["question_id"])
-        brain_id = brain_id_for(question_id)
+        brain_id = brain_override or brain_id_for(question_id, prefix=brain_prefix)
         for unit in iter_ingest_units(entry, limit_sessions=limit_sessions):
             key = f"{question_id}::{unit['unit_id']}"
             if key in already_done:
@@ -99,6 +103,11 @@ def ingest_questions(
                     "unit": unit,
                 }
             )
+
+    if brain_override and len(questions) > 1:
+        raise SystemExit("--brain can only be used with a single --question-id")
+    if brain_override and brain_prefix:
+        raise SystemExit("--brain and --brain-prefix cannot be combined")
 
     if not jobs:
         console.print("[green]Nothing to ingest (all units already completed).[/green]")
@@ -136,6 +145,7 @@ def ingest_questions(
                     unit["text"],
                     job["brain_id"],
                     source_timestamp=unit.get("source_timestamp"),
+                    group_tracking=group_tracking,
                 )
                 task_id = (submitted.data or {}).get("task_id")
                 if not task_id:
@@ -220,3 +230,22 @@ def write_manifest(run_dir: Path, manifest: dict[str, Any]) -> None:
     if "created_at" not in existing:
         existing["created_at"] = _utc_now()
     path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+
+
+def save_group_cost(
+    settings: Settings,
+    *,
+    run_dir: Path,
+    group_tracking: str,
+    brain_ids: list[str],
+) -> Path | None:
+    with BrainAPIClient(settings) as client:
+        path = write_group_cost(
+            client,
+            run_dir=run_dir,
+            group_tracking=group_tracking,
+            brain_ids=brain_ids,
+        )
+    if path:
+        console.print(f"[green]Group cost:[/green] {path}")
+    return path

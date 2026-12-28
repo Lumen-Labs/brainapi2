@@ -70,6 +70,10 @@ def parse_structured_from_messages(
     try:
         return output_schema.model_validate(parsed)
     except Exception:
+        if isinstance(parsed, dict):
+            from src.core.agents.core.schema_utils import salvage_model_list_fields
+
+            return salvage_model_list_fields(output_schema, parsed)
         return None
 
 

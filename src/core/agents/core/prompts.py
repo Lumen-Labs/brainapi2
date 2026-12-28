@@ -3,7 +3,12 @@ from typing import Any, Optional
 
 from langchain.tools import BaseTool
 
-from .schema_utils import flatten_json_schema_for_llm, get_output_schema_json_schema
+from .schema_utils import (
+    _BATCH_EXTRACT_OMIT_FIELDS,
+    flatten_json_schema_for_llm,
+    get_effective_output_schema,
+    get_output_schema_json_schema,
+)
 
 
 def _tool_schema_str(tool: BaseTool) -> str:
@@ -47,17 +52,22 @@ def build_system_internal_prompt(
     if output_schema:
         schema_dict = get_output_schema_json_schema(output_schema)
         if schema_dict is not None:
-            output_schema_block = f"""
-        Your output must be a JSON object ONLY with the following JSON schema structure:
-        {json.dumps(flatten_json_schema_for_llm(schema_dict), indent=2)}
-        You must strictly follow the schema since it's a JSON Schema Specification, don't add any additional fields or properties.
-        Don't output the same fields of the JSON schema as it is, it's just the schema instructions, you must output the actual data.
-        Remember that the fields that you are interested in are inside the 'properties' key of the JSON schema.
-        You must return the JSON ONLY, no additional text or comments or explanation.
-        """
-    return f"""
-        You are a helpful agent. You must follow the instructions given to you by the user strictly.
-        {tools_block}
-        {output_schema_block}
-        {"/no_think" if not thinking else ""}
-        """
+            extra_omit = frozenset()
+            effective = get_effective_output_schema(output_schema)
+            if getattr(effective, "__name__", "") == "BatchExtractResponse":
+                extra_omit = _BATCH_EXTRACT_OMIT_FIELDS
+            output_schema_block = (
+                "Output JSON only matching this schema: "
+                + json.dumps(
+                    flatten_json_schema_for_llm(schema_dict, omit_fields=extra_omit),
+                    separators=(",", ":"),
+                )
+            )
+    parts = ["Follow the user instructions strictly."]
+    if tools_block:
+        parts.append(tools_block.strip())
+    if output_schema_block:
+        parts.append(output_schema_block.strip())
+    if not thinking:
+        parts.append("/no_think")
+    return "\n".join(parts)

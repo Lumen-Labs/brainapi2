@@ -152,6 +152,7 @@ OUTPUT RULES:
 - Nodes/Entities MUST be atomic and not composite (phrases) (eg: "Went to San Francisco" is not atomic, "Went to" + "San Francisco" is atomic)
 - Dates must be in the format "DD/MM/YYYY" and be stored as "happened_at" in the properties of the event nodes.
 - When the reference date is provided, resolve relative dates (yesterday, last week, last Tuesday, etc.) against it into absolute DD/MM/YYYY values.
+- Do not copy a Session time / header timestamp onto happened_at unless the speaker locates that event on that day.
 - You must extract ALL the building blocks without omitting any concepts.
 
 Begin!
@@ -173,6 +174,7 @@ OUTPUT RULES:
 - Nodes/Entities MUST be atomic and not composite (phrases) (eg: "Went to San Francisco" is not atomic, "Went to" + "San Francisco" is atomic)
 - Dates must be in the format "DD/MM/YYYY" and be stored as "happened_at" in the properties of the event nodes.
 - When the reference date is provided, resolve relative dates (yesterday, last week, last Tuesday, etc.) against it into absolute DD/MM/YYYY values.
+- Do not copy a Session time / header timestamp onto happened_at unless the speaker locates that event on that day.
 - You must extract the most important entities that can be used to reconstruct a meaningful narrative
 and the unique action instances (events), without omitting any concepts and without creating quantity nodes.
 
@@ -192,6 +194,7 @@ OUTPUT RULES:
 - Each object must include: "type", "name", and optional "properties" and "description".
 - Nodes/Entities MUST be atomic and not composite (phrases) (eg: "Went to San Francisco" is not atomic, "Went to" + "San Francisco" is atomic)
 - Dates must be in the format "DD/MM/YYYY" and be stored as "happened_at" in the properties of the event nodes.
+- Do not copy a Session time / header timestamp onto happened_at unless the speaker locates that event on that day.
 - You must extract ALL the building blocks without omitting any concepts.
 
 Begin!

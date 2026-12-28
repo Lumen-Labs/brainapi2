@@ -12,6 +12,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Literal, Optional, Tuple, TypedDict
 
 from src.constants.kg import (
+    GraphSummary,
     IdentificationParams,
     Node,
     NodeDict,
@@ -348,6 +349,19 @@ class GraphClient(ABC):
             list[str]: Unique property key names found on nodes in the specified graph.
         """
         raise NotImplementedError("get_graph_node_properties method not implemented")
+
+    def get_graph_summary(self, brain_id: str) -> GraphSummary:
+        """
+        Count nodes, relationships, nodes per label and relationships per type
+        in the specified graph without listing them.
+
+        Parameters:
+            brain_id (str): Identifier of the graph/brain to query.
+
+        Returns:
+            GraphSummary: Totals plus per-label and per-type counts, sorted by count descending.
+        """
+        raise NotImplementedError("get_graph_summary method not implemented")
 
     @abstractmethod
     def update_node(

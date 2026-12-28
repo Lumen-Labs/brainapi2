@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "postinstall": "node scripts/patch-lumen-ui-kit.mjs"
   },
   "dependencies": {
     "@carbon/icons-react": "^11.84.0",

@@ -48,6 +48,42 @@ _RELATIVE_PATTERNS = (
         re.compile(r"^(\d+)\s+weeks?\s+ago$", re.I),
         lambda ref, m: ref - timedelta(weeks=int(m.group(1))),
     ),
+    (
+        re.compile(r"^in\s+(\d+)\s+weeks?$", re.I),
+        lambda ref, m: ref + timedelta(weeks=int(m.group(1))),
+    ),
+    (
+        re.compile(r"^(\d+)\s+months?\s+ago$", re.I),
+        lambda ref, m: _shift_months(ref, -int(m.group(1))),
+    ),
+    (
+        re.compile(r"^in\s+(\d+)\s+months?$", re.I),
+        lambda ref, m: _shift_months(ref, int(m.group(1))),
+    ),
+    (
+        re.compile(r"^a\s+month\s+ago$", re.I),
+        lambda ref: _shift_months(ref, -1),
+    ),
+    (
+        re.compile(r"^(\d+)\s+years?\s+ago$", re.I),
+        lambda ref, m: _shift_years(ref, -int(m.group(1))),
+    ),
+    (
+        re.compile(r"^in\s+(\d+)\s+years?$", re.I),
+        lambda ref, m: _shift_years(ref, int(m.group(1))),
+    ),
+    (
+        re.compile(r"^a\s+year\s+ago$", re.I),
+        lambda ref: _shift_years(ref, -1),
+    ),
+    (
+        re.compile(r"^last\s+year$", re.I),
+        lambda ref: _shift_years(ref, -1),
+    ),
+    (
+        re.compile(r"^next\s+year$", re.I),
+        lambda ref: _shift_years(ref, 1),
+    ),
 )
 
 _WEEKDAY_NAMES = {
@@ -67,6 +103,14 @@ def _shift_months(ref: datetime, delta: int) -> datetime:
     month = month % 12 + 1
     day = min(ref.day, [31, 29 if calendar.isleap(year) else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1])
     return ref.replace(year=year, month=month, day=day)
+
+
+def _shift_years(ref: datetime, delta: int) -> datetime:
+    year = ref.year + delta
+    day = ref.day
+    if ref.month == 2 and day == 29 and not calendar.isleap(year):
+        day = 28
+    return ref.replace(year=year, month=ref.month, day=day)
 
 
 def to_naive_utc(value: datetime) -> datetime:

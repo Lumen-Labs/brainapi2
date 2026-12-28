@@ -8,6 +8,12 @@ from typing import Any
 
 _NORMALIZE_RE = re.compile(r"[^a-z0-9\s]+")
 _WS_RE = re.compile(r"\s+")
+_BLANK_ANSWER_RE = re.compile(r"^[\W_]*$", re.UNICODE)
+
+
+def answer_is_blank(text: str) -> bool:
+    cleaned = (text or "").strip()
+    return not cleaned or bool(_BLANK_ANSWER_RE.fullmatch(cleaned))
 
 
 def normalize_answer(text: str) -> str:

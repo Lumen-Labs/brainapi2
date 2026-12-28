@@ -4,10 +4,9 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from openai import AzureOpenAI, OpenAI
-
 from longmemeval.config import Settings
 from longmemeval.prompts import get_anscheck_prompt
+from bench_llm import make_chat_client
 
 
 @dataclass
@@ -22,18 +21,8 @@ class JudgeResult:
     total_tokens: int | None
 
 
-def _make_openai_client(settings: Settings) -> OpenAI | AzureOpenAI:
-    settings.require_judge_llm()
-    if settings.judge_azure_endpoint:
-        return AzureOpenAI(
-            api_key=settings.judge_api_key,
-            azure_endpoint=settings.judge_azure_endpoint,
-            api_version=settings.judge_azure_api_version,
-        )
-    kwargs: dict[str, Any] = {"api_key": settings.judge_api_key}
-    if settings.judge_base_url:
-        kwargs["base_url"] = settings.judge_base_url
-    return OpenAI(**kwargs)
+def _make_openai_client(settings: Settings) -> Any:
+    return make_chat_client(settings, role="judge")
 
 
 def parse_yes_no(raw: str) -> bool:

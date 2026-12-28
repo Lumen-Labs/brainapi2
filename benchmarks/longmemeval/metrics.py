@@ -4,6 +4,8 @@ import math
 import string
 from typing import Any, Iterable
 
+from bench_tokens import summarize_reader_tokens
+
 
 _ARTICLES = {"a", "an", "the"}
 
@@ -140,6 +142,13 @@ def aggregate_answers(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "p95": percentile(retrieval_latencies, 95),
             "mean": mean(retrieval_latencies),
         },
+        "reader_tokens": summarize_reader_tokens(
+            [
+                float(r["reader_tokens"])
+                for r in rows
+                if r.get("reader_tokens") is not None
+            ]
+        ),
         "total_llm_tokens": total_tokens,
     }
 

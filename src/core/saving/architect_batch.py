@@ -5,6 +5,7 @@ from typing import Any, Optional, Sequence
 
 from pydantic import BaseModel, Field
 
+from src.constants.agents import RelationshipAmount
 from src.core.saving.grounding import (
     align_span,
     endpoints_well_formed,
@@ -24,11 +25,15 @@ class BatchEndpoint(BaseModel):
 
 
 class BatchRelationship(BaseModel):
-    tail: BatchEndpoint
-    tip: BatchEndpoint
+    tail: BatchEndpoint | str = Field(
+        description="Scout UUID string preferred; full object only for new_nodes"
+    )
+    tip: BatchEndpoint | str = Field(
+        description="Scout UUID string preferred; full object only for new_nodes"
+    )
     name: str
     description: Optional[str] = None
-    amount: Optional[float] = None
+    amount: RelationshipAmount = None
     source_span: str = ""
     span_start: Optional[int] = None
     span_end: Optional[int] = None
@@ -115,6 +120,86 @@ def _scout_lookup(
         if name and typ:
             by_key[(str(name).strip().lower(), str(typ).strip().lower())] = entity
     return by_uuid, by_key
+
+
+def _endpoint_from_scout(entity: Any) -> BatchEndpoint:
+    if isinstance(entity, BatchEndpoint):
+        return entity
+    if isinstance(entity, dict):
+        return BatchEndpoint(
+            uuid=entity.get("uuid"),
+            name=entity.get("name") or "",
+            type=entity.get("type") or "",
+            description=entity.get("description"),
+            happened_at=entity.get("happened_at"),
+            polarity=entity.get("polarity") or "neutral",
+            properties=entity.get("properties") or {},
+        )
+    return BatchEndpoint(
+        uuid=getattr(entity, "uuid", None),
+        name=getattr(entity, "name", None) or "",
+        type=getattr(entity, "type", None) or "",
+        description=getattr(entity, "description", None),
+        happened_at=getattr(entity, "happened_at", None),
+        polarity=getattr(entity, "polarity", None) or "neutral",
+        properties=getattr(entity, "properties", None) or {},
+    )
+
+
+def _unique_name_index(
+    scout_by_uuid: dict[str, Any],
+    nodes_by_uuid: dict[str, BatchEndpoint],
+) -> dict[str, Any]:
+    grouped: dict[str, list[Any]] = {}
+    for entity in list(scout_by_uuid.values()) + list(nodes_by_uuid.values()):
+        name = getattr(entity, "name", None) or (
+            entity.get("name") if isinstance(entity, dict) else None
+        )
+        key = str(name or "").strip().lower()
+        if not key:
+            continue
+        grouped.setdefault(key, []).append(entity)
+    return {name: matches[0] for name, matches in grouped.items() if len(matches) == 1}
+
+
+def _resolve_endpoint(
+    value: Any,
+    *,
+    scout_by_uuid: dict[str, Any],
+    nodes_by_uuid: dict[str, BatchEndpoint],
+    scout_by_name: dict[str, Any] | None = None,
+) -> BatchEndpoint | None:
+    if isinstance(value, str):
+        key = value.strip()
+        if not key:
+            return None
+        if key in nodes_by_uuid:
+            return nodes_by_uuid[key]
+        scout = scout_by_uuid.get(key)
+        if scout is None:
+            lowered = key.lower()
+            if lowered in scout_by_uuid:
+                scout = scout_by_uuid[lowered]
+            elif scout_by_name and lowered in scout_by_name:
+                scout = scout_by_name[lowered]
+            else:
+                node = next(
+                    (
+                        item
+                        for item in nodes_by_uuid.values()
+                        if (item.name or "").strip().lower() == lowered
+                    ),
+                    None,
+                )
+                if node is not None:
+                    return node
+                return None
+        return _endpoint_from_scout(scout)
+    if isinstance(value, BatchEndpoint):
+        return value
+    if isinstance(value, dict):
+        return BatchEndpoint.model_validate(value)
+    return None
 
 
 def _entity_description(entity: Any) -> str:
@@ -318,7 +403,10 @@ def validate_batch_extract(
                         (node.type or "").strip().lower(),
                     )
                 )
+            name = (node.name or "").strip()
             filled = _entity_description(scout)
+            if not filled and name and not _is_type_named_placeholder(node):
+                filled = name
             if filled:
                 node.description = filled
             else:
@@ -340,8 +428,33 @@ def validate_batch_extract(
             ((node.name or "").strip().lower(), (node.type or "").strip().lower())
         )
     result.new_nodes = kept_nodes
+    nodes_by_uuid = {node.uuid: node for node in kept_nodes if node.uuid}
+    scout_by_name = _unique_name_index(scout_by_uuid, nodes_by_uuid)
 
     for idx, rel in enumerate(payload.relationships or []):
+        resolved_tail = _resolve_endpoint(
+            rel.tail,
+            scout_by_uuid=scout_by_uuid,
+            nodes_by_uuid=nodes_by_uuid,
+            scout_by_name=scout_by_name,
+        )
+        resolved_tip = _resolve_endpoint(
+            rel.tip,
+            scout_by_uuid=scout_by_uuid,
+            nodes_by_uuid=nodes_by_uuid,
+            scout_by_name=scout_by_name,
+        )
+        if resolved_tail is None or resolved_tip is None:
+            result.rejected.append(
+                BatchValidationIssue(
+                    index=idx,
+                    reason="unknown_uuid_endpoint",
+                    relationship=rel,
+                )
+            )
+            continue
+        rel.tail = resolved_tail
+        rel.tip = resolved_tip
         if _is_type_named_placeholder(rel.tail) or _is_type_named_placeholder(rel.tip):
             result.rejected.append(
                 BatchValidationIssue(
@@ -433,6 +546,8 @@ def validate_batch_extract(
         _ensure_endpoint_uuid(
             rel.tip, scout_by_uuid=scout_by_uuid, scout_by_key=scout_by_key
         )
+        if not (rel.description or "").strip():
+            rel.description = (rel.source_span or "").strip() or None
         result.accepted.append(rel)
 
     return result

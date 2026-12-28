@@ -17,6 +17,7 @@ from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette import status
 
+from src.services.managed_keys import AccessError, scoped_token
 from src.services.api.console_static import is_console_path
 from src.services.api.errors import error_response
 from src.services.data.main import data_adapter
@@ -43,14 +44,29 @@ def _brain_id_from_multipart(body: bytes, content_type: str) -> str | None:
 
 
 class BrainMiddleware(BaseHTTPMiddleware):
-    excluded_prefixes: set[str] = {"/console", "/docs", "/redoc", "/demo"}
+    excluded_prefixes: set[str] = {
+        "/console",
+        "/docs",
+        "/redoc",
+        "/demo",
+        "/plugin-broker",
+    }
     brain_exempt_paths: set[str] = {
         "/health",
         "/openapi.json",
         "/meta/login-info",
+        "/system/imports",
     }
 
     async def dispatch(self, request: Request, call_next):
+        # Scoped keys require an explicit existing brain. Do not run automatic
+        # creation, default fallback or any body-based selection before auth.
+        try:
+            if scoped_token(request.headers):
+                return await call_next(request)
+        except AccessError as exc:
+            return error_response(request, status_code=exc.status, detail=str(exc))
+
         if is_console_path(request.url.path):
             return await call_next(request)
 

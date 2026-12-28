@@ -139,6 +139,44 @@ class ResolveRelativeDateTests(unittest.TestCase):
             "24/04/2023",
         )
 
+    def test_months_ago_against_locomo_timestamp(self):
+        self.assertEqual(
+            resolve_relative_date("3 months ago", LOCOMO_TIMESTAMP),
+            "08/02/2023",
+        )
+        self.assertEqual(
+            resolve_relative_date("a month ago", LOCOMO_TIMESTAMP),
+            "08/04/2023",
+        )
+
+    def test_years_ago_and_last_year_against_locomo_timestamp(self):
+        self.assertEqual(
+            resolve_relative_date("last year", LOCOMO_TIMESTAMP),
+            "08/05/2022",
+        )
+        self.assertEqual(
+            resolve_relative_date("a year ago", LOCOMO_TIMESTAMP),
+            "08/05/2022",
+        )
+        self.assertEqual(
+            resolve_relative_date("2 years ago", LOCOMO_TIMESTAMP),
+            "08/05/2021",
+        )
+        self.assertEqual(
+            resolve_relative_date("next year", LOCOMO_TIMESTAMP),
+            "08/05/2024",
+        )
+
+    def test_in_weeks_and_months_against_locomo_timestamp(self):
+        self.assertEqual(
+            resolve_relative_date("in 2 weeks", LOCOMO_TIMESTAMP),
+            "22/05/2023",
+        )
+        self.assertEqual(
+            resolve_relative_date("in 3 months", LOCOMO_TIMESTAMP),
+            "08/08/2023",
+        )
+
     def test_unparseable_expression_returns_input_unchanged(self):
         self.assertEqual(
             resolve_relative_date("a few months ago", LOCOMO_TIMESTAMP),

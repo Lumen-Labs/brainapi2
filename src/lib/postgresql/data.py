@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
+import re
 import threading
 from typing import Any, Iterator, List, Literal, Optional, Tuple
 
@@ -26,6 +27,9 @@ from src.constants.data import (
     TextChunk,
 )
 
+from src.lib.brain_credentials import PURPOSE, protected_pat, recover_pat
+from src.utils.credential_cipher import CredentialCipher, CredentialError
+
 from ._naming import (
     brain_db_name,
     brain_id_from_db_name,
@@ -38,6 +42,8 @@ from ._provisioning import (
     get_brain_pool,
     get_system_pool,
     clear_brain_database,
+    execute_ddl,
+    importing_databases,
     list_brain_database_names,
 )
 
@@ -50,6 +56,7 @@ CREATE TABLE IF NOT EXISTS data_brains (
     document JSONB NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE INDEX IF NOT EXISTS idx_data_brains_pat ON data_brains (pat);
 """
 
 
@@ -99,6 +106,22 @@ CREATE TABLE IF NOT EXISTS data_kg_changes (
 );
 CREATE INDEX IF NOT EXISTS idx_data_kg_changes_timestamp
     ON data_kg_changes (timestamp DESC);
+"""
+
+_INGEST_GROUP_DDL = """
+CREATE TABLE IF NOT EXISTS data_ingest_group_credits (
+    group_tracking TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    status TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (group_tracking, task_id)
+);
+
+CREATE TABLE IF NOT EXISTS data_ingest_group_meters (
+    group_tracking TEXT PRIMARY KEY,
+    document JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 """
 
 _SEARCH_DDL = """
@@ -237,6 +260,19 @@ def _validate_changelog(document: dict) -> Optional[KGChanges]:
     return KGChanges.model_validate(document)
 
 
+def _registered_brain(row: dict) -> Brain:
+    document = row["document"]
+    if document.get("id") != row["id"] or document.get("name_key") != row["name_key"]:
+        raise CredentialError("Brain registry identity mismatch")
+    pat = recover_pat(
+        CredentialCipher(PURPOSE), row["id"], row["name_key"], document, row["pat"]
+    )
+    # Validate unrelated metadata before including a secret in the model.
+    brain = Brain.model_validate({**document, "pat": ""})
+    brain.pat = pat
+    return brain
+
+
 class PostgreSQLDataClient(DataClient):
     """
     Data client backed by PostgreSQL with JSONB-stored documents.
@@ -253,6 +289,7 @@ class PostgreSQLDataClient(DataClient):
         self._initialized_brains: set[str] = set()
         self._search_ready_brains: set[str] = set()
         self._search_alt_brains: set[str] = set()
+        self._ingest_group_brains: set[str] = set()
 
     @contextmanager
     def _system_connection(self) -> Iterator[psycopg2.extensions.connection]:
@@ -292,7 +329,8 @@ class PostgreSQLDataClient(DataClient):
             and alt_regconfig is not None
             and brain_id not in self._search_alt_brains
         )
-        if not needs_base and not needs_search and not needs_alt:
+        needs_ingest_groups = brain_id not in self._ingest_group_brains
+        if not needs_base and not needs_search and not needs_alt and not needs_ingest_groups:
             return
         with self._lock:
             alt_regconfig = config.search_fts_regconfig_for_brain(brain_id)
@@ -305,7 +343,8 @@ class PostgreSQLDataClient(DataClient):
                 and alt_regconfig is not None
                 and brain_id not in self._search_alt_brains
             )
-            if not needs_base and not needs_search and not needs_alt:
+            needs_ingest_groups = brain_id not in self._ingest_group_brains
+            if not needs_base and not needs_search and not needs_alt and not needs_ingest_groups:
                 return
             ensure_brain_database(brain_id)
             with borrow(get_brain_pool(brain_id)) as conn:
@@ -313,9 +352,13 @@ class PostgreSQLDataClient(DataClient):
                     if needs_base:
                         cur.execute(_BRAIN_DDL)
                     if needs_search:
-                        cur.execute(_SEARCH_DDL)
+                        execute_ddl(cur, _SEARCH_DDL)
                     if needs_alt and alt_regconfig is not None:
-                        cur.execute(_search_alt_ddl(alt_regconfig))
+                        execute_ddl(cur, _search_alt_ddl(alt_regconfig))
+                    if needs_ingest_groups:
+                        cur.execute(_INGEST_GROUP_DDL)
+                        from src.core.saving.pipeline_store import DDL as PIPELINE_DDL
+                        cur.execute(PIPELINE_DDL)
                 conn.commit()
             if needs_base:
                 self._initialized_brains.add(brain_id)
@@ -323,6 +366,8 @@ class PostgreSQLDataClient(DataClient):
                 self._search_ready_brains.add(brain_id)
             if needs_alt:
                 self._search_alt_brains.add(brain_id)
+            if needs_ingest_groups:
+                self._ingest_group_brains.add(brain_id)
 
     def save_text_chunk(self, text_chunk: TextChunk, brain_id: str) -> TextChunk:
         document = text_chunk.model_dump(mode="json")
@@ -349,6 +394,90 @@ class PostgreSQLDataClient(DataClient):
                 )
             conn.commit()
         return text_chunk
+
+    def delete_text_chunks(self, ids: List[str], brain_id: str) -> None:
+        if not ids:
+            return
+        with self._brain_connection(brain_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM data_text_chunks WHERE id = ANY(%s)",
+                    (list(ids),),
+                )
+            conn.commit()
+
+    def set_text_chunk_task_ids(
+        self, chunk_id: str, task_ids: List[str], brain_id: str
+    ) -> None:
+        payload = json.dumps(list(task_ids))
+        with self._brain_connection(brain_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE data_text_chunks
+                    SET metadata = jsonb_set(coalesce(metadata, '{}'::jsonb), '{ingest_task_ids}', %s::jsonb, true),
+                        document = jsonb_set(document, '{metadata,ingest_task_ids}', %s::jsonb, true)
+                    WHERE id = %s
+                    """,
+                    (payload, payload, chunk_id),
+                )
+            conn.commit()
+
+    def delete_observations(
+        self, ids: List[str], brain_id: str, resource_ids: Optional[List[str]] = None
+    ) -> None:
+        if not ids and not resource_ids:
+            return
+        with self._brain_connection(brain_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    DELETE FROM data_observations
+                    WHERE id = ANY(%s) OR resource_id = ANY(%s)
+                    """,
+                    (list(ids or []), list(resource_ids or [])),
+                )
+            conn.commit()
+
+    def delete_structured_data(self, structured_id: str, brain_id: str) -> None:
+        if not structured_id:
+            return
+        with self._brain_connection(brain_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM data_structured_data WHERE id = %s",
+                    (structured_id,),
+                )
+            conn.commit()
+
+    def mark_text_chunks_superseded(
+        self, ids: List[str], superseded_at: str, brain_id: str
+    ) -> None:
+        if not ids:
+            return
+        with self._brain_connection(brain_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE data_text_chunks
+                    SET metadata = jsonb_set(
+                            COALESCE(metadata, '{}'::jsonb),
+                            '{superseded_at}',
+                            to_jsonb(%s::text),
+                            true
+                        ),
+                        document = jsonb_set(
+                            COALESCE(document, '{}'::jsonb),
+                            '{metadata}',
+                            COALESCE(document->'metadata', '{}'::jsonb)
+                                || jsonb_build_object('superseded_at', %s::text),
+                            true
+                        )
+                    WHERE id = ANY(%s)
+                    """,
+                    (superseded_at, superseded_at, list(ids)),
+                )
+            conn.commit()
 
     def save_observations(
         self, observations: List[Observation], brain_id: str
@@ -393,20 +522,27 @@ class PostgreSQLDataClient(DataClient):
         brain_id: str,
         collection: str = "text_chunks",
         limit: int = 10,
+        whole_word: bool = False,
     ) -> SearchResult:
-        table = (
-            "data_text_chunks"
-            if collection in ("*", "text_chunks")
-            else f"data_{collection}"
-        )
-        pattern = _ilike_pattern(text)
+        if collection in ("*", "text_chunks"):
+            table = "data_text_chunks"
+        elif isinstance(collection, str) and re.fullmatch(r"[a-z_][a-z0-9_]*", collection):
+            table = f"data_{collection}"
+        else:
+            raise ValueError(f"Invalid collection name: {collection!r}")
+        if whole_word:
+            where_sql = "text ~* %s"
+            pattern = rf"\y{re.escape(text or '')}\y"
+        else:
+            where_sql = "text ILIKE %s"
+            pattern = _ilike_pattern(text)
         with self._brain_connection(brain_id) as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 cur.execute(
                     f"""
                     SELECT document
                     FROM {table}
-                    WHERE text ILIKE %s
+                    WHERE {where_sql}
                     LIMIT %s
                     """,
                     (pattern, limit),
@@ -527,9 +663,21 @@ class PostgreSQLDataClient(DataClient):
             conn.commit()
         return structured_data
 
-    def create_brain(self, name_key: str) -> Brain:
-        brain = Brain(name_key=name_key)
-        document = brain.model_dump(mode="json")
+    def create_brain(
+        self,
+        name_key: str,
+        ingest_node_policy: Optional[str] = None,
+        ingest_pipeline_mode: Optional[str] = None,
+    ) -> Brain:
+        brain = Brain(
+            name_key=name_key,
+            ingest_node_policy=ingest_node_policy or config.ingest_node_policy,
+            ingest_pipeline_mode=ingest_pipeline_mode,
+        )
+        # Keep the existing indexed pat column for keyed fingerprints only.
+        protected = protected_pat(CredentialCipher(PURPOSE), brain.id, name_key, brain.pat)
+        document = brain.model_dump(mode="json", exclude={"pat"})
+        document["pat_ciphertext"] = protected["pat_ciphertext"]
         with self._system_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -540,7 +688,7 @@ class PostgreSQLDataClient(DataClient):
                     (
                         brain.id,
                         brain.name_key,
-                        brain.pat,
+                        protected["pat_digest"],
                         json.dumps(document, default=str),
                     ),
                 )
@@ -552,45 +700,99 @@ class PostgreSQLDataClient(DataClient):
         with self._system_connection() as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 cur.execute(
-                    "SELECT document FROM data_brains WHERE name_key = %s",
+                    "SELECT id, name_key, pat, document FROM data_brains WHERE name_key = %s",
                     (name_key,),
                 )
                 row = cur.fetchone()
         if not row:
             return None
-        return Brain.model_validate(row["document"])
+        return _registered_brain(row)
 
-    def get_brain_by_pat(self, pat: str) -> Optional[Brain]:
+    def update_brain_pat(self, name_key: str, pat: str) -> Optional[Brain]:
         with self._system_connection() as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 cur.execute(
-                    "SELECT document FROM data_brains WHERE pat = %s",
-                    (pat,),
+                    "SELECT id, name_key, pat, document FROM data_brains WHERE name_key = %s FOR UPDATE",
+                    (name_key,),
+                )
+                current = cur.fetchone()
+                if not current:
+                    return None
+                brain = _registered_brain(current)
+                protected = protected_pat(CredentialCipher(PURPOSE), brain.id, name_key, pat)
+                cur.execute(
+                    """
+                    UPDATE data_brains
+                    SET pat = %s,
+                        document = jsonb_set(document, '{pat_ciphertext}', to_jsonb(%s::text))
+                    WHERE id = %s
+                    RETURNING id, name_key, pat, document
+                    """,
+                    (protected["pat_digest"], protected["pat_ciphertext"], brain.id),
+                )
+                updated = _registered_brain(cur.fetchone())
+            conn.commit()
+        return updated
+
+    def set_brain_enabled_plugins(
+        self, name_key: str, plugins: List[str]
+    ) -> Optional[Brain]:
+        with self._system_connection() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    UPDATE data_brains
+                    SET document = jsonb_set(document, '{enabled_plugins}', %s::jsonb)
+                    WHERE name_key = %s
+                    RETURNING id, name_key, pat, document
+                    """,
+                    (json.dumps(list(plugins)), name_key),
+                )
+                row = cur.fetchone()
+                brain = _registered_brain(row) if row else None
+            conn.commit()
+        return brain
+
+    def get_brain_by_pat(self, pat: str) -> Optional[Brain]:
+        if not pat:
+            return None
+        with self._system_connection() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    "SELECT id, name_key, pat, document FROM data_brains WHERE pat = %s",
+                    (CredentialCipher(PURPOSE).fingerprint(pat),),
                 )
                 row = cur.fetchone()
         if not row:
             return None
-        return Brain.model_validate(row["document"])
+        return _registered_brain(row)
 
     def get_brains_list(self) -> List[Brain]:
         with self._system_connection() as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute("SELECT document FROM data_brains")
+                cur.execute("SELECT id, name_key, pat, document FROM data_brains")
                 rows = cur.fetchall()
-        registered = [Brain.model_validate(row["document"]) for row in rows]
+        registered = [_registered_brain(row) for row in rows]
         by_key = {brain.name_key: brain for brain in registered}
         known_db_names = {
             brain_db_name(brain.name_key) for brain in registered
         } | {brain_db_name(brain.id) for brain in registered}
 
+        importing = importing_databases()
+        by_key = {
+            key: brain
+            for key, brain in by_key.items()
+            if brain_db_name(key) not in importing
+        }
+
         for db_name in list_brain_database_names():
-            if db_name in known_db_names:
+            if db_name in known_db_names or db_name in importing:
                 continue
             suffix = brain_id_from_db_name(db_name)
             if not suffix or is_internal_brain_db_suffix(suffix):
                 continue
             if suffix not in by_key:
-                by_key[suffix] = Brain(name_key=suffix)
+                by_key[suffix] = Brain(name_key=suffix, pat="")
 
         return sorted(by_key.values(), key=lambda brain: brain.name_key)
 
@@ -945,6 +1147,128 @@ class PostgreSQLDataClient(DataClient):
                 )
                 rows = cur.fetchall()
         return [StructuredData.model_validate(row["document"]) for row in rows]
+
+    def credit_ingest_group(
+        self,
+        brain_id: str,
+        group_tracking: str,
+        task_id: str,
+        status: str,
+        cost: Optional[dict[str, Any]] = None,
+    ) -> bool:
+        from src.core.saving.ingest_groups import (
+            apply_credit_to_meter,
+            empty_group_meter,
+        )
+
+        with self._brain_connection(brain_id) as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    INSERT INTO data_ingest_group_credits
+                        (group_tracking, task_id, status)
+                    VALUES (%s, %s, %s)
+                    ON CONFLICT (group_tracking, task_id) DO NOTHING
+                    RETURNING task_id
+                    """,
+                    (group_tracking, task_id, status),
+                )
+                inserted = cur.fetchone()
+                if not inserted:
+                    conn.commit()
+                    return False
+                cur.execute(
+                    """
+                    SELECT document FROM data_ingest_group_meters
+                    WHERE group_tracking = %s
+                    FOR UPDATE
+                    """,
+                    (group_tracking,),
+                )
+                row = cur.fetchone()
+                meter = (
+                    dict(row["document"])
+                    if row and row.get("document")
+                    else empty_group_meter(group_tracking)
+                )
+                meter["group_tracking"] = group_tracking
+                updated = apply_credit_to_meter(
+                    meter,
+                    task_id=task_id,
+                    status=status,
+                    cost=cost or {},
+                )
+                cur.execute(
+                    """
+                    INSERT INTO data_ingest_group_meters
+                        (group_tracking, document, updated_at)
+                    VALUES (%s, %s::jsonb, NOW())
+                    ON CONFLICT (group_tracking) DO UPDATE SET
+                        document = EXCLUDED.document,
+                        updated_at = NOW()
+                    """,
+                    (group_tracking, json.dumps(updated, default=str)),
+                )
+            conn.commit()
+        return True
+
+    def get_ingest_group(
+        self, brain_id: str, group_tracking: str
+    ) -> Optional[dict[str, Any]]:
+        from src.core.saving.ingest_groups import normalize_meter_document
+
+        with self._brain_connection(brain_id) as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT document FROM data_ingest_group_meters
+                    WHERE group_tracking = %s
+                    """,
+                    (group_tracking,),
+                )
+                row = cur.fetchone()
+        if not row:
+            return None
+        return normalize_meter_document(dict(row["document"]))
+
+    def _page_documents(self, brain_id: str, table: str, model, limit: int, offset: int):
+        if table not in {
+            "data_text_chunks",
+            "data_observations",
+            "data_structured_data",
+            "data_kg_changes",
+        }:
+            raise ValueError(f"Unknown page table {table}")
+        if limit <= 0:
+            return []
+        with self._brain_connection(brain_id) as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    f"""
+                    SELECT document FROM {table}
+                    ORDER BY id
+                    LIMIT %s OFFSET %s
+                    """,
+                    (limit, offset),
+                )
+                rows = cur.fetchall()
+        return [model.model_validate(row["document"]) for row in rows]
+
+    def page_text_chunks(self, brain_id: str, *, limit: int, offset: int) -> list[TextChunk]:
+        return self._page_documents(brain_id, "data_text_chunks", TextChunk, limit, offset)
+
+    def page_observations(self, brain_id: str, *, limit: int, offset: int) -> list[Observation]:
+        return self._page_documents(brain_id, "data_observations", Observation, limit, offset)
+
+    def page_structured_data(
+        self, brain_id: str, *, limit: int, offset: int
+    ) -> list[StructuredData]:
+        return self._page_documents(
+            brain_id, "data_structured_data", StructuredData, limit, offset
+        )
+
+    def page_changelogs(self, brain_id: str, *, limit: int, offset: int) -> list[KGChanges]:
+        return self._page_documents(brain_id, "data_kg_changes", KGChanges, limit, offset)
 
 
 _postgresql_data_client: Optional[PostgreSQLDataClient] = None

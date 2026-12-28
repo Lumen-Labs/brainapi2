@@ -164,6 +164,28 @@ Return ONLY JSON like the examples above.
 """
 
 
+BATCH_ARCHITECT_SYSTEM_PROMPT = """
+You are a Structural Graph Architect. Map text into an event-centric graph.
+
+EVENT HUBS: each accomplished action is one EVENT connected as:
+- Actor --MADE--> Event
+- Event --TARGETED--> Object
+- Event --OCCURRED_WITHIN--> Place/context
+Every EVENT must have MADE plus at least one TARGETED or OCCURRED_WITHIN on that same event node.
+Static facts with no action: relate entities directly; do not invent an event.
+
+RULES:
+- tail is source/actor; tip is destination. Never invert them.
+- Never link actor directly to target for a dynamic action.
+- Quantities are relationship amount, never nodes.
+- Reuse Scout UUIDs as tail/tip strings. Do not emit a node whose name equals its type.
+- Nodes/Entities MUST be atomic and not composite (phrases) (eg: "Went to San Francisco" is not atomic, "Went to" + "San Francisco" is atomic)
+
+Return JSON only.
+{extra_system_prompt}
+"""
+
+
 ARCHITECT_AGENT_CREATE_RELATIONSHIPS_PROMPT = """
 Role: Graph Structural Architect.
 Task: Create a Vector JSON representing the interactions in the text.
@@ -214,35 +236,27 @@ Begin!
 """
 
 BATCH_ARCHITECT_EXTRACT_PROMPT = """
-Role: Graph Structural Architect (batch extract).
-Task: Emit ALL event-hub relationships for this unit in ONE JSON response. No tools.
+Emit every event-hub relationship for this unit as one JSON object.
 
 {targeting}
 
 Source Text:
 {text}
 
-Entities Found by Scout (reuse these UUIDs):
+Scout entities (reuse uuid):
 {entities}
 
-STRICT RULES:
-- Prefer Scout entity UUIDs. Only add new_nodes when an EVENT hub is clearly missing from Scout.
-- Never invent type-named placeholders (name must not equal type, e.g. no name="PERSON" type="PERSON").
-- Open-vocabulary predicates are allowed (do not restrict to a closed ontology).
-- Every relationship MUST include source_span: an exact contiguous quote from the Source Text that supports the edge.
-- Optional span_start/span_end are 0-based character offsets into Source Text for that quote; if unsure, omit offsets rather than guessing.
-- Every EVENT endpoint (tail or tip with type EVENT, and every new EVENT node) MUST include a non-empty description: one short sentence grounded in the Source Text (reuse Scout description when present).
-- For EVENT hubs include actor and object/content legs when the text supports them.
-- Include amount and happened_at when stated in the text.
-- "tail" is source/origin; "tip" is destination/target. Never invert them.
-- Do not emit bookkeeping commentary — only the structured response.
+- tail/tip are Scout uuid strings. Full objects only for new_nodes, and only when an EVENT hub is missing from Scout.
+- Every relationship needs source_span: an exact quote from Source Text.
+- Do not emit span_start, span_end, description, polarity, or properties.
+- Include amount and happened_at when the text states them.
+- happened_at is the event time in the dialogue (yesterday, last week, a calendar day), never a Session time / header stamp unless the speaker locates that event on that day.
 
 Begin!
 """
 
 BATCH_ARCHITECT_REPAIR_PROMPT = """
-Your previous batch extract had validation errors. Repair ONLY the invalid items.
-Keep valid relationships unchanged conceptually; re-emit a complete corrected batch.
+Repair only the invalid items and re-emit the full relationship list.
 
 Validation errors:
 {errors}
@@ -250,14 +264,11 @@ Validation errors:
 Source Text:
 {text}
 
-Entities Found by Scout (reuse these UUIDs):
+Scout entities (reuse uuid):
 {entities}
 
-STRICT RULES:
-- Fix missing/ungrounded source_span, mismatched span offsets (prefer correct offsets or omit them), type-named placeholders, unknown endpoints, malformed endpoints, and missing_event_description.
-- Every EVENT endpoint/new EVENT node needs a non-empty grounded description (reuse Scout description when present).
-- Prefer Scout UUIDs. No type==name placeholders.
-- Re-emit the full relationships list for this unit after repairs.
+- Fix ungrounded source_span, type-named placeholders, unknown endpoints, and missing_event_description.
+- Do not emit span_start or span_end. tail/tip are Scout uuid strings.
 
 Begin!
 """

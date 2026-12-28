@@ -8,8 +8,11 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 -----
 """
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import os
+import re
+import threading
 import time
 from typing import Any, Dict, List, Literal, Optional, Tuple, TypedDict
 from neo4j import GraphDatabase
@@ -18,6 +21,7 @@ from src.adapters.interfaces.embeddings import VectorStoreClient
 from src.adapters.interfaces.graph import GraphClient, PredicateWithFlowKey
 from src.config import config
 from src.constants.kg import (
+    GraphSummary,
     IdentificationParams,
     Node,
     NodeDict,
@@ -37,7 +41,7 @@ class Neo4jClient(GraphClient):
     """
 
     def __init__(self):
-        self.driver = GraphDatabase.driver(
+        driver = GraphDatabase.driver(
             f"bolt://{config.neo4j.host}:{config.neo4j.port}",
             auth=(config.neo4j.username, config.neo4j.password),
             connection_timeout=30,
@@ -46,6 +50,43 @@ class Neo4jClient(GraphClient):
             warn_notification_severity="OFF",
             notifications_min_severity="OFF",
         )
+        resolve_db = self._database_name
+
+        class _Driver:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute_query(self, *args, **kwargs):
+                database = kwargs.get("database_")
+                if database:
+                    kwargs["database_"] = resolve_db(database)
+                return self._inner.execute_query(*args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        self.driver = _Driver(driver)
+
+    def _database_name(self, database: str) -> str:
+        override = getattr(config.neo4j, "single_database", None)
+        if override and database not in {"system", override}:
+            return override
+        return database
+
+    def _shared_database(self) -> bool:
+        return bool(getattr(config.neo4j, "single_database", None))
+
+    def _shared_brain_clause(self, *aliases: str) -> str:
+        if not self._shared_database() or not aliases:
+            return ""
+        return " AND " + " AND ".join(
+            f"{alias}.brain_id = $brain_id" for alias in aliases
+        )
+
+    def _query_params(self, brain_id: str, **params: Any) -> dict[str, Any]:
+        if self._shared_database():
+            params["brain_id"] = brain_id
+        return params
 
     def execute_operation(self, operation: str, brain_id: str) -> Any:
         """
@@ -62,8 +103,11 @@ class Neo4jClient(GraphClient):
             return
 
         try:
-            cypher_query = f"CREATE DATABASE {database}"
-            self.driver.execute_query(cypher_query, database_="system")
+            self.driver.execute_query(
+                "CREATE DATABASE $name",
+                parameters_={"name": database},
+                database_="system",
+            )
         except Exception as e:
             error_msg = str(e).lower()
             if (
@@ -92,6 +136,13 @@ class Neo4jClient(GraphClient):
     def clear_brain_data(self, brain_id: str) -> None:
         if not self._verify_database_accessible(brain_id):
             return
+        if self._shared_database():
+            self.driver.execute_query(
+                "MATCH (node {brain_id: $brain_id}) DETACH DELETE node",
+                parameters_={"brain_id": brain_id},
+                database_=brain_id,
+            )
+            return
         self.driver.execute_query(
             "MATCH (node) DETACH DELETE node",
             database_=brain_id,
@@ -111,7 +162,12 @@ class Neo4jClient(GraphClient):
             raise
 
     def _execute_query_with_retry(
-        self, query: str, database: str, max_retries: int = 3, retry_delay: float = 0.1
+        self,
+        query: str,
+        database: str,
+        max_retries: int = 3,
+        retry_delay: float = 0.1,
+        parameters: Optional[dict] = None,
     ):
         """
         Execute a query with retry logic for DatabaseNotFound errors.
@@ -120,7 +176,9 @@ class Neo4jClient(GraphClient):
         last_exception = None
         for attempt in range(max_retries):
             try:
-                return self.driver.execute_query(query, database_=database)
+                return self.driver.execute_query(
+                    query, parameters_=parameters or {}, database_=database
+                )
             except ClientError as e:
                 error_code = getattr(e, "code", None)
                 if error_code == "Neo.ClientError.Database.DatabaseNotFound":
@@ -157,23 +215,24 @@ class Neo4jClient(GraphClient):
         """
         Clean a label to be used in a Cypher query.
         """
-        return [
-            label.replace(" ", "_")
-            .upper()
-            .replace("-", "_")
-            .replace(".", "_")
-            .replace(",", "_")
-            .replace(":", "_")
-            .replace(";", "_")
-            .replace("(", "_")
-            .replace(")", "_")
-            .replace("[", "_")
-            .replace("]", "_")
-            .replace("{", "_")
-            .replace("}", "_")
-            .replace("'", "_")
-            for label in labels
-        ]
+        return [re.sub(r"\W", "_", str(label).upper()) for label in labels]
+
+    def _escape_identifier(self, name: str) -> str:
+        """
+        Backtick-quote a label or relationship type after checking it only holds word characters.
+        """
+        if not isinstance(name, str) or not re.fullmatch(r"\w+", name):
+            raise ValueError(f"Invalid graph identifier: {name!r}")
+        return f"`{name}`"
+
+    def _label_expression(self, labels: list[str]) -> str:
+        """
+        Build a safe `A:B` label (or relationship type) expression from raw labels.
+        """
+        cleaned = [label for label in self._clean_labels(labels or []) if label]
+        if not cleaned:
+            raise ValueError("At least one label is required")
+        return ":".join(self._escape_identifier(label) for label in cleaned)
 
     def _clean_property_key(self, property_key: str) -> str:
         """
@@ -182,32 +241,22 @@ class Neo4jClient(GraphClient):
         words = property_key.split()
         return words[0].lower() + "".join(word.capitalize() for word in words[1:])
 
-    def _format_property_key(self, property_key: str) -> str:
+    def _property_key(self, property_key: str) -> str:
         """
-        Format a property key for use in a Cypher query, including sanitization and quoting.
+        Normalize a property key; the result is passed as query data, never as Cypher text.
         """
-        sanitized_key = property_key.rstrip("`").lstrip("`")
-        needs_quoting = any(
-            char in sanitized_key
-            for char in ["-", " ", ".", "+", "*", "/", "%", ":", "@", "#", "$"]
-        )
-        cleaned_key = self._clean_property_key(sanitized_key)
-        return f"`{cleaned_key}`" if needs_quoting else cleaned_key
+        return self._clean_property_key(str(property_key).strip("`"))
 
-    def _format_value(self, value: Any) -> str:
+    @staticmethod
+    def _param_value(value: Any) -> Any:
         """
-        Format a value for use in a Cypher query, including sanitization and quoting.
+        Convert a value to a Neo4j-storable parameter, keeping scalar lists intact.
         """
-        if isinstance(value, str):
-            v = value.replace("'", "\\'")
-            return f"'{v}'"
-        elif isinstance(value, (int, float, bool)):
-            return str(value)
-        elif value is None:
-            return "null"
-        else:
-            v = str(value).replace("'", "\\'")
-            return f"'{v}'"
+        if value is None or isinstance(value, (str, int, float, bool)):
+            return value
+        if isinstance(value, list):
+            return [Neo4jClient._param_value(item) for item in value]
+        return str(value)
 
     def add_nodes(
         self,
@@ -263,39 +312,51 @@ class Neo4jClient(GraphClient):
                 if getattr(node, attr, None) is not None:
                     all_properties[attr] = getattr(node, attr)
 
-            property_assignments = []
+            plain_properties: dict[str, Any] = {}
+            parameters: dict[str, Any] = {"uuid": node.uuid}
+            property_assignments = ["n += $props"]
             for key, value in all_properties.items():
-                cypher_key = self._format_property_key(key)
-                escaped_value = self._format_value(value)
+                param_value = self._param_value(value)
                 if key == "description":
+                    parameters["description"] = param_value
                     property_assignments.append(
-                        f"n.{cypher_key} = CASE "
-                        f"WHEN n.{cypher_key} IS NULL OR n.{cypher_key} = '' THEN {escaped_value} "
-                        f"WHEN {escaped_value} IS NULL OR {escaped_value} = '' THEN n.{cypher_key} "
-                        f"WHEN toLower(n.{cypher_key}) CONTAINS toLower({escaped_value}) THEN n.{cypher_key} "
-                        f"WHEN toLower({escaped_value}) CONTAINS toLower(n.{cypher_key}) THEN {escaped_value} "
-                        f"ELSE n.{cypher_key} + ' | ' + {escaped_value} END"
+                        "n.description = CASE "
+                        "WHEN n.description IS NULL OR n.description = '' THEN $description "
+                        "WHEN $description IS NULL OR $description = '' THEN n.description "
+                        "WHEN toLower(n.description) CONTAINS toLower($description) THEN n.description "
+                        "WHEN toLower($description) CONTAINS toLower(n.description) THEN $description "
+                        "ELSE n.description + ' | ' + $description END"
                     )
-                elif key in {"source_chunk_ids", "aliases"}:
+                elif key in {"source_chunk_ids", "aliases", "ingest_task_ids"}:
+                    parameters[key] = param_value if param_value is not None else []
                     property_assignments.append(
-                        f"n.{cypher_key} = CASE "
-                        f"WHEN n.{cypher_key} IS NULL THEN {escaped_value} "
-                        f"WHEN {escaped_value} IS NULL THEN n.{cypher_key} "
-                        f"ELSE n.{cypher_key} + [x IN {escaped_value} WHERE NOT x IN n.{cypher_key}] END"
+                        f"n.{key} = coalesce(n.{key}, []) + "
+                        f"[x IN coalesce(${key}, []) WHERE NOT x IN coalesce(n.{key}, [])]"
                     )
                 else:
-                    property_assignments.append(f"n.{cypher_key} = {escaped_value}")
+                    plain_properties[self._property_key(key)] = param_value
+            if self._shared_database():
+                plain_properties["brain_id"] = brain_id
+                parameters["brain_id"] = brain_id
+            parameters["props"] = plain_properties
 
             properties_set = f"{', '.join(property_assignments)}"
 
-            labels_expression = ":".join(self._clean_labels(node.labels))
+            labels_expression = self._label_expression(node.labels)
+            merge_key = (
+                "{uuid: $uuid, brain_id: $brain_id}"
+                if self._shared_database()
+                else "{uuid: $uuid}"
+            )
             cypher_query = f"""
-    MERGE (n:{labels_expression} {{uuid: {self._format_value(node.uuid)}}})
+    MERGE (n:{labels_expression} {merge_key})
     SET {properties_set}
     RETURN n
             """
             try:
-                result = self._execute_query_with_retry(cypher_query, brain_id)
+                result = self._execute_query_with_retry(
+                    cypher_query, brain_id, parameters=parameters
+                )
                 results.append(result)
             except Exception as e:
                 print(f"Error adding node: {e} - {cypher_query}")
@@ -348,30 +409,115 @@ class Neo4jClient(GraphClient):
         if not subject.uuid or not to_object.uuid or not predicate.uuid:
             raise ValueError("Subject, object, and predicate uuids are required for upsert")
 
-        extra_ops = ""
+        extra_properties: dict[str, Any] = {}
         for obj in objects:
             for attr in attributes:
                 value = getattr(obj, attr, None)
                 if value:
-                    extra_ops += f"""
-            SET r['{attr}'] = {self._format_value(value)}
-            """
+                    extra_properties[attr] = self._param_value(value)
 
-        rel_type = ":".join(self._clean_labels([predicate.name]))
+        rel_type = self._label_expression([predicate.name])
+        subj_labels = self._label_expression(subject.labels)
+        obj_labels = self._label_expression(to_object.labels)
+        row = {
+            "subject_uuid": subject.uuid,
+            "object_uuid": to_object.uuid,
+            "predicate_uuid": predicate.uuid,
+            "description": self._param_value(predicate.description),
+            "v_id": self._param_value((predicate.properties or {}).get("v_id")),
+            "flow_key": self._param_value(predicate.flow_key),
+            "extra_properties": extra_properties,
+        }
+        batch = getattr(self, "_rel_batch", None)
+        if batch is not None and getattr(batch, "active", False):
+            groups = getattr(batch, "groups", None)
+            if groups is None:
+                batch.groups = {}
+                groups = batch.groups
+            groups.setdefault((subj_labels, obj_labels, rel_type), []).append(row)
+            return ""
+
+        brain_a = self._shared_brain_clause("a")
+        brain_b = self._shared_brain_clause("b")
         cypher_query = f"""
-        MATCH (a) WHERE a['uuid'] = {self._format_value(subject.uuid)}
-        MATCH (b) WHERE b['uuid'] = {self._format_value(to_object.uuid)}
-        MERGE (a)-[r:{rel_type} {{uuid: {self._format_value(predicate.uuid)}}}]->(b)
-        SET r['description'] = {self._format_value(predicate.description)},
-            r['v_id'] = {self._format_value((predicate.properties or {}).get("v_id"))},
-            r['flow_key'] = {self._format_value(predicate.flow_key)}
-        {extra_ops}
+        MATCH (a:{subj_labels} {{uuid: $subject_uuid}})
+        MATCH (b:{obj_labels} {{uuid: $object_uuid}})
+        WHERE 1 = 1{brain_a}{brain_b}
+        MERGE (a)-[r:{rel_type} {{uuid: $predicate_uuid}}]->(b)
+        SET r['description'] = $description,
+            r['v_id'] = $v_id,
+            r['flow_key'] = $flow_key
+        SET r += $extra_properties
         RETURN a, b, r
         """
+        parameters = dict(row)
+        if self._shared_database():
+            parameters["brain_id"] = brain_id
 
         self.ensure_database(brain_id)
-        result = self.driver.execute_query(cypher_query, database_=brain_id)
+        result = self.driver.execute_query(
+            cypher_query, parameters_=parameters, database_=brain_id
+        )
         return result
+
+    _REL_UNWIND_CHUNK = 500
+
+    def batch_writes(self, brain_id: str):
+        """Buffer add_relationship MERGEs and UNWIND-flush on exit. Ingest time only."""
+
+        @contextmanager
+        def _batch():
+            if getattr(self, "_rel_batch", None) is None:
+                self._rel_batch = threading.local()
+            batch = self._rel_batch
+            if getattr(batch, "active", False):
+                yield
+                return
+            batch.active = True
+            batch.brain_id = brain_id
+            batch.groups = {}
+            try:
+                yield
+                self._flush_rel_batch()
+            finally:
+                batch.active = False
+                batch.groups = None
+                batch.brain_id = None
+
+        return _batch()
+
+    def _flush_rel_batch(self) -> int:
+        batch = getattr(self, "_rel_batch", None)
+        groups = getattr(batch, "groups", None) if batch is not None else None
+        brain_id = getattr(batch, "brain_id", None) if batch is not None else None
+        if not groups or not brain_id:
+            return 0
+        self.ensure_database(brain_id)
+        chunk = max(1, int(self._REL_UNWIND_CHUNK))
+        written = 0
+        brain_a = self._shared_brain_clause("a")
+        brain_b = self._shared_brain_clause("b")
+        for (subj_labels, obj_labels, rel_type), rows in groups.items():
+            query = f"""
+            UNWIND $rows AS row
+            MATCH (a:{subj_labels} {{uuid: row.subject_uuid}})
+            MATCH (b:{obj_labels} {{uuid: row.object_uuid}})
+            WHERE 1 = 1{brain_a}{brain_b}
+            MERGE (a)-[r:{rel_type} {{uuid: row.predicate_uuid}}]->(b)
+            SET r['description'] = row.description,
+                r['v_id'] = row.v_id,
+                r['flow_key'] = row.flow_key
+            SET r += row.extra_properties
+            """
+            for offset in range(0, len(rows), chunk):
+                slice_rows = rows[offset : offset + chunk]
+                self.driver.execute_query(
+                    query,
+                    parameters_=self._query_params(brain_id, rows=slice_rows),
+                    database_=brain_id,
+                )
+                written += len(slice_rows)
+        return written
 
     def search_graph(self, nodes: list[Node], brain_id: str) -> list[Node]:
         """
@@ -381,28 +527,47 @@ class Neo4jClient(GraphClient):
             return []
 
         queries = []
-        for node in nodes:
-            query = f"""MATCH (n:{":".join(self._clean_labels(node.labels))}) WHERE n['name'] = {self._format_value(node.name)}
+        parameters: dict[str, Any] = {}
+        if self._shared_database():
+            parameters["brain_id"] = brain_id
+        brain_n = self._shared_brain_clause("n")
+        neighbor_where = (
+            "WHERE m IS NULL OR m.brain_id = $brain_id"
+            if self._shared_database()
+            else ""
+        )
+        for index, node in enumerate(nodes):
+            parameters[f"name_{index}"] = node.name
+            query = f"""MATCH (n:{self._label_expression(node.labels)}) WHERE n['name'] = $name_{index}{brain_n}
     OPTIONAL MATCH (n)-[r*1]-(m)
+    {neighbor_where}
     RETURN n, r, m"""
             queries.append(query)
 
         cypher_query = " UNION ".join(queries)
         self.ensure_database(brain_id)
-        result = self.driver.execute_query(cypher_query, database_=brain_id)
+        result = self.driver.execute_query(
+            cypher_query, parameters_=parameters, database_=brain_id
+        )
         return result
 
     def node_text_search(self, text: str, brain_id: str) -> list[Node]:
         """
         Search the graph for nodes by partial text match into the name of the nodes.
         """
+        brain_clause = self._shared_brain_clause("n")
         cypher_query = f"""
         MATCH (n) 
-        WHERE toLower(n['name']) CONTAINS toLower({self._format_value(text)})
+        WHERE toLower(n['name']) CONTAINS toLower($text)
+        {brain_clause}
         RETURN n
         """
         self.ensure_database(brain_id)
-        result = self.driver.execute_query(cypher_query, database_=brain_id)
+        result = self.driver.execute_query(
+            cypher_query,
+            parameters_=self._query_params(brain_id, text=text),
+            database_=brain_id,
+        )
         return [
             Node(
                 uuid=node.get("uuid", "") or "",
@@ -426,23 +591,34 @@ class Neo4jClient(GraphClient):
         """
         Get nodes by their UUIDs with optional relationships.
         """
+        brain_n = self._shared_brain_clause("n")
         cypher_query = f"""
-        MATCH (n) WHERE n['uuid'] IN ["{'","'.join(uuids)}"]
+        MATCH (n) WHERE n['uuid'] IN $uuids
+        {brain_n}
         """
+        parameters: dict[str, Any] = self._query_params(brain_id, uuids=list(uuids))
 
         if with_relationships:
-            if relationships_type and len(relationships_type) > 0:
-                rel_pattern = "|".join([f"`{rt}`" for rt in relationships_type])
-                cypher_query += f"""
-                            OPTIONAL MATCH (n)-[r:{rel_pattern}*1..{relationships_depth}]-(m)
-                            """
-            else:
-                cypher_query += f"""
-                OPTIONAL MATCH (n)-[r*1..{relationships_depth}]-(m)
+            depth = max(int(relationships_depth or 1), 1)
+            cypher_query += f"""
+                OPTIONAL MATCH (n)-[r*1..{depth}]-(m)
                 """
+            conditions = []
+            if self._shared_database():
+                conditions.append("(m IS NULL OR m.brain_id = $brain_id)")
+            if relationships_type and len(relationships_type) > 0:
+                conditions.append(
+                    "all(rel IN r WHERE type(rel) IN $relationship_types)"
+                )
+                parameters["relationship_types"] = list(relationships_type)
             if preferred_labels and len(preferred_labels) > 0:
+                conditions.append(
+                    "any(lbl IN labels(m) WHERE lbl IN $preferred_labels)"
+                )
+                parameters["preferred_labels"] = self._clean_labels(preferred_labels)
+            if conditions:
                 cypher_query += f"""
-                WHERE any(lbl IN labels(m) WHERE lbl IN ["{'","'.join(self._clean_labels(preferred_labels))}"])
+                WHERE {" AND ".join(conditions)}
                 """
             cypher_query += """
             WITH n, r, m
@@ -458,7 +634,9 @@ class Neo4jClient(GraphClient):
             cypher_query += ", r, m['uuid'] as m_uuid, m['name'] as m_name, labels(m) as m_labels, m['description'] as m_description, properties(m) as m_properties"
 
         self.ensure_database(brain_id)
-        result = self.driver.execute_query(cypher_query, database_=brain_id)
+        result = self.driver.execute_query(
+            cypher_query, parameters_=parameters, database_=brain_id
+        )
 
         if with_relationships:
             return [
@@ -534,17 +712,36 @@ class Neo4jClient(GraphClient):
         Returns:
             Node or None: The matching node, or `None` if no node with the given UUID exists.
         """
-        cypher_query = """
-        MATCH (n) WHERE n['uuid'] = $uuid
+        brain_clause = self._shared_brain_clause("n")
+        return_clause = """
         RETURN n['uuid'] as uuid, n['name'] as name, labels(n) as labels, n['description'] as description,
         properties(n) as properties,
         n['polarity'] as polarity, n['happened_at'] as happened_at, n['last_updated'] as last_updated,
         n['observations'] as observations, n['metadata'] as metadata
         """
+        typed_query = f"""
+        MATCH (n:{self._node_uuid_label_union()}) WHERE n['uuid'] = $uuid
+        {brain_clause}
+        {return_clause}
+        """
+        unlabeled_query = f"""
+        MATCH (n) WHERE n['uuid'] = $uuid
+        {brain_clause}
+        {return_clause}
+        """
         self.ensure_database(brain_id)
+        params = self._query_params(brain_id, uuid=uuid)
         result = self.driver.execute_query(
-            cypher_query, parameters_={"uuid": uuid}, database_=brain_id
+            typed_query,
+            parameters_=params,
+            database_=brain_id,
         )
+        if not result.records:
+            result = self.driver.execute_query(
+                unlabeled_query,
+                parameters_=params,
+                database_=brain_id,
+            )
         if not result.records or len(result.records) == 0:
             return None
         return Node(
@@ -566,15 +763,40 @@ class Neo4jClient(GraphClient):
         Returns:
             list[Node]: Nodes with identifiers, names, labels, descriptions, and properties; includes, when available, polarity, happened_at, last_updated, observations, and metadata.
         """
-        cypher_query = f"""
-        MATCH (n) WHERE n['uuid'] IN ["{'","'.join(uuids)}"]
+        brain_clause = self._shared_brain_clause("n")
+        return_clause = """
         RETURN n['uuid'] as uuid, n['name'] as name, labels(n) as labels, n['description'] as description,
         properties(n) as properties,
         n['polarity'] as polarity, n['happened_at'] as happened_at, n['last_updated'] as last_updated,
         n['observations'] as observations, n['metadata'] as metadata
         """
+        typed_query = f"""
+        MATCH (n:{self._node_uuid_label_union()}) WHERE n['uuid'] IN $uuids
+        {brain_clause}
+        {return_clause}
+        """
+        unlabeled_query = f"""
+        MATCH (n) WHERE n['uuid'] IN $uuids
+        {brain_clause}
+        {return_clause}
+        """
         self.ensure_database(brain_id)
-        result = self.driver.execute_query(cypher_query, database_=brain_id)
+        want = list(uuids)
+        typed = self.driver.execute_query(
+            typed_query,
+            parameters_=self._query_params(brain_id, uuids=want),
+            database_=brain_id,
+        )
+        records = list(typed.records)
+        found = {record.get("uuid") for record in records if record.get("uuid")}
+        missing = [uuid for uuid in want if uuid not in found]
+        if missing:
+            unlabeled = self.driver.execute_query(
+                unlabeled_query,
+                parameters_=self._query_params(brain_id, uuids=missing),
+                database_=brain_id,
+            )
+            records.extend(unlabeled.records)
         return [
             Node(
                 uuid=record.get("uuid", ""),
@@ -609,7 +831,7 @@ class Neo4jClient(GraphClient):
                     else {}
                 ),
             )
-            for record in result.records
+            for record in records
         ]
 
     def get_by_identification_params(
@@ -639,12 +861,15 @@ class Neo4jClient(GraphClient):
 
         for idx, (key, value) in enumerate(params_dict.items()):
             param_name = f"param_{idx}"
-            where_clauses.append(f"n.{self._format_property_key(key)} = ${param_name}")
+            key_name = f"key_{idx}"
+            where_clauses.append(f"n[${key_name}] = ${param_name}")
+            query_params[key_name] = self._property_key(key)
             query_params[param_name] = value
 
-        labels_str = (
-            (":" + ":".join(self._clean_labels(entity_types))) if entity_types else ""
-        )
+        if self._shared_database():
+            where_clauses.append("n.brain_id = $brain_id")
+            query_params["brain_id"] = brain_id
+        labels_str = (":" + self._label_expression(entity_types)) if entity_types else ""
         where_str = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
 
         cypher_query = f"""
@@ -700,23 +925,18 @@ class Neo4jClient(GraphClient):
         else:
             node_uuids = [node.uuid for node in nodes]
 
-        uuids_list = '", "'.join(node_uuids)
-        cypher_query = f"""
-        MATCH (n)-[r]-(c)
-        WHERE n['uuid'] IN ["{uuids_list}"]
-        """
-
+        extra = ""
         if same_type_only:
-            cypher_query += " AND size([l IN labels(n) WHERE l IN labels(c)]) > 0"
-
+            extra += " AND size([l IN labels(n) WHERE l IN labels(c)]) > 0"
+        parameters: dict[str, Any] = {"uuids": list(node_uuids)}
         if of_types:
-            cypher_query += (
-                " AND ANY(l IN labels(c) WHERE l IN ["
-                + ",".join(f"'{t}'" for t in self._clean_labels(of_types))
-                + "])"
-            )
-
-        cypher_query += """
+            extra += " AND ANY(l IN labels(c) WHERE l IN $of_types)"
+            parameters["of_types"] = self._clean_labels(of_types)
+        if limit:
+            parameters["limit"] = int(limit)
+        brain_n = self._shared_brain_clause("n")
+        brain_c = self._shared_brain_clause("c")
+        return_clause = """
         RETURN n['uuid'] as uuid, n['name'] as name, labels(n) as labels, n['description'] as description,
         properties(n) as properties,
         n['polarity'] as polarity, n['happened_at'] as happened_at, n['last_updated'] as last_updated,
@@ -725,17 +945,47 @@ class Neo4jClient(GraphClient):
         type(r) AS rel_type, r['description'] AS rel_description, properties(r) AS rel_properties, r['flow_key'] as rel_flowkey, r['uuid'] as rel_uuid,
         c['uuid'] AS c_uuid, c['name'] AS c_name, labels(c) AS c_labels, c['description'] AS c_description, properties(c) AS c_properties
         """
-        if limit:
-            cypher_query += f" LIMIT {limit}"
-
+        limit_clause = " LIMIT $limit" if limit else ""
+        typed_query = f"""
+        MATCH (n:{self._node_uuid_label_union()})
+        WHERE n['uuid'] IN $uuids
+        {brain_n}
+        MATCH (n)-[r]-(c)
+        WHERE 1 = 1{brain_c}{extra}
+        {return_clause}
+        {limit_clause}
+        """
+        unlabeled_query = f"""
+        MATCH (n)-[r]-(c)
+        WHERE n['uuid'] IN $uuids
+        {brain_n}{brain_c}{extra}
+        {return_clause}
+        {limit_clause}
+        """
         self.ensure_database(brain_id)
-        result = self.driver.execute_query(cypher_query, database_=brain_id)
+        typed = self.driver.execute_query(
+            typed_query,
+            parameters_=self._query_params(brain_id, **parameters),
+            database_=brain_id,
+        )
+        records = list(typed.records)
+        found = {record.get("uuid") for record in records if record.get("uuid")}
+        missing = [uuid for uuid in node_uuids if uuid not in found]
+        if missing:
+            fallback_params = dict(parameters)
+            fallback_params["uuids"] = missing
+            unlabeled = self.driver.execute_query(
+                unlabeled_query,
+                parameters_=self._query_params(brain_id, **fallback_params),
+                database_=brain_id,
+            )
+            records.extend(unlabeled.records)
 
         neighbors_dict: Dict[str, List[Tuple[Predicate, Node]]] = {
             uuid: [] for uuid in node_uuids
         }
 
-        for record in result.records:
+        for record in records:
             source_uuid = record["uuid"]
             neighbor = (
                 Predicate(
@@ -772,10 +1022,9 @@ class Neo4jClient(GraphClient):
         """
         Get the neighbor node tuples by their UUIDs.
         """
-        b_uuids_str = ",".join([f'"{nid}"' for nid in b_uuids])
-        cypher_query = f"""
+        cypher_query = """
         MATCH (n)-[r]-(m)
-        WHERE n['uuid'] = '{a_uuid}' AND m['uuid'] IN [{b_uuids_str}]
+        WHERE n['uuid'] = $a_uuid AND m['uuid'] IN $b_uuids
         RETURN
             n['uuid'] as n_uuid, n['name'] as n_name, labels(n) as n_labels,
             n['description'] as n_description, properties(n) as n_properties,
@@ -783,7 +1032,11 @@ class Neo4jClient(GraphClient):
             m['description'] as m_description, properties(m) as m_properties, r as rel
         """
         self.ensure_database(brain_id)
-        result = self.driver.execute_query(cypher_query, database_=brain_id)
+        result = self.driver.execute_query(
+            cypher_query,
+            parameters_={"a_uuid": a_uuid, "b_uuids": list(b_uuids)},
+            database_=brain_id,
+        )
 
         if not result.records:
             if os.getenv("DEBUG") == "true":
@@ -857,20 +1110,21 @@ class Neo4jClient(GraphClient):
         """
         Get the connected nodes by their UUIDs.
         """
-        labels_str = ""
-        if with_labels:
-            labels_list = ",".join([f"'{label}'" for label in with_labels])
-            labels_str = f"AND ANY(l IN labels(m) WHERE l IN [{labels_list}])"
-        identification_str = ""
+        conditions = []
+        parameters: dict[str, Any] = {}
         if node:
-            identification_str = f"WHERE n['uuid'] = '{node.uuid}'"
+            conditions.append("n['uuid'] = $uuid")
+            parameters["uuid"] = node.uuid
         elif uuids:
-            uuids_str = ",".join([f'"{uuid}"' for uuid in uuids])
-            identification_str = f"WHERE n['uuid'] IN [{uuids_str}]"
+            conditions.append("n['uuid'] IN $uuids")
+            parameters["uuids"] = list(uuids)
+        if with_labels:
+            conditions.append("ANY(l IN labels(m) WHERE l IN $with_labels)")
+            parameters["with_labels"] = list(with_labels)
+        where_str = ("WHERE " + " AND ".join(conditions)) if conditions else ""
         cypher_query = f"""
         MATCH (n)-[r]-(m)
-        {identification_str}
-        {labels_str}
+        {where_str}
         RETURN
             m['uuid'] as uuid, m['name'] as name, labels(m) as labels, m['description'] as description, properties(m) as properties,
             r as rel, type(r) as rel_type, r['description'] as rel_description,
@@ -878,7 +1132,9 @@ class Neo4jClient(GraphClient):
             CASE WHEN startNode(r) = n THEN 'out' ELSE 'in' END AS direction
         """
         self.ensure_database(brain_id)
-        result = self.driver.execute_query(cypher_query, database_=brain_id)
+        result = self.driver.execute_query(
+            cypher_query, parameters_=parameters, database_=brain_id
+        )
         return [
             (
                 Node(
@@ -920,62 +1176,61 @@ class Neo4jClient(GraphClient):
         Search the relationships of the graph.
         """
         filters = []
+        parameters: dict[str, Any] = {"skip": int(skip), "limit": int(limit)}
         if relationship_types:
-            filters.append(
-                "type(r) IN [" + ",".join(f"'{t}'" for t in relationship_types) + "]"
-            )
+            filters.append("type(r) IN $relationship_types")
+            parameters["relationship_types"] = list(relationship_types)
         if from_node_labels:
-            filters.append(
-                "ANY(lbl IN labels(n) WHERE lbl IN ["
-                + ",".join(
-                    f"'{label}'" for label in self._clean_labels(from_node_labels)
-                )
-                + "])"
-            )
+            filters.append("ANY(lbl IN labels(n) WHERE lbl IN $from_node_labels)")
+            parameters["from_node_labels"] = self._clean_labels(from_node_labels)
         if to_node_labels:
-            filters.append(
-                "ANY(lbl IN labels(m) WHERE lbl IN ["
-                + ",".join(f"'{label}'" for label in self._clean_labels(to_node_labels))
-                + "])"
-            )
+            filters.append("ANY(lbl IN labels(m) WHERE lbl IN $to_node_labels)")
+            parameters["to_node_labels"] = self._clean_labels(to_node_labels)
         if relationship_uuids:
-            filters.append(
-                "r['uuid'] IN [" + ",".join(f"'{u}'" for u in relationship_uuids) + "]"
-            )
+            filters.append("r['uuid'] IN $relationship_uuids")
+            parameters["relationship_uuids"] = list(relationship_uuids)
         if query_text:
+            parameters["query_text"] = str(query_text)
             if query_search_target == "all":
                 filters.append(
-                    f"(toLower(coalesce(n['name'], n['name'], '')) CONTAINS toLower('{query_text}') OR "
-                    f"toLower(coalesce(m['name'], m['name'], '')) CONTAINS toLower('{query_text}') OR "
-                    f"toLower(coalesce(r['description'], r['description'], '')) CONTAINS toLower('{query_text}'))"
+                    "(toLower(coalesce(n['name'], '')) CONTAINS toLower($query_text) OR "
+                    "toLower(coalesce(m['name'], '')) CONTAINS toLower($query_text) OR "
+                    "toLower(coalesce(r['description'], '')) CONTAINS toLower($query_text))"
                 )
             elif query_search_target == "node_name":
-                filters.append(f"toLower(n['name']) CONTAINS toLower('{query_text}')")
+                filters.append("toLower(n['name']) CONTAINS toLower($query_text)")
+            elif query_search_target == "to_node_name":
+                filters.append("toLower(m['name']) CONTAINS toLower($query_text)")
             elif query_search_target == "relationship_description":
                 filters.append(
-                    f"toLower(r['description']) CONTAINS toLower('{query_text}')"
+                    "toLower(r['description']) CONTAINS toLower($query_text)"
                 )
             elif query_search_target == "relationship_name":
-                filters.append(f"toLower(r['name']) CONTAINS toLower('{query_text}')")
+                filters.append("toLower(type(r)) CONTAINS toLower($query_text)")
+        where_str = ("WHERE " + " AND ".join(filters)) if filters else ""
         cypher_query = f"""
         MATCH (n)-[r]->(m)
-        {"WHERE " + " AND ".join(filters) if filters else ""}
+        {where_str}
         RETURN n['uuid'] AS n_uuid, n['name'] AS n_name, labels(n) AS n_labels,
             n['description'] AS n_description, properties(n) AS n_properties,
             r AS rel, type(r) AS rel_type, r['description'] AS rel_description,
             m['uuid'] AS m_uuid, m['name'] AS m_name, labels(m) AS m_labels,
             m['description'] AS m_description, properties(m) AS m_properties
-        SKIP {skip}
-        LIMIT {limit}
+        SKIP $skip
+        LIMIT $limit
         """
         cypher_count = f"""
-        MATCH (n)-[r]-(m)
-        {"WHERE " + " AND ".join(filters) if filters else ""}
+        MATCH (n)-[r]->(m)
+        {where_str}
         RETURN count(r) AS total
         """
         self.ensure_database(brain_id)
-        result = self.driver.execute_query(cypher_query, database_=brain_id)
-        count_result = self.driver.execute_query(cypher_count, database_=brain_id)
+        result = self.driver.execute_query(
+            cypher_query, parameters_=parameters, database_=brain_id
+        )
+        count_result = self.driver.execute_query(
+            cypher_count, parameters_=parameters, database_=brain_id
+        )
         total = 0
         if count_result and count_result.records:
             total = count_result.records[0].get("total") or 0
@@ -1077,38 +1332,44 @@ class Neo4jClient(GraphClient):
         Search the entities of the graph.
         """
         filters = []
+        parameters: dict[str, Any] = {"skip": int(skip), "limit": int(limit)}
+        if self._shared_database():
+            filters.append("n.brain_id = $brain_id")
+            parameters["brain_id"] = brain_id
         if node_labels:
-            filters.append(
-                "ANY(lbl IN labels(n) WHERE lbl IN ["
-                + ",".join(f"'{label}'" for label in self._clean_labels(node_labels))
-                + "])"
-            )
+            filters.append("ANY(lbl IN labels(n) WHERE lbl IN $node_labels)")
+            parameters["node_labels"] = self._clean_labels(node_labels)
         if node_uuids:
-            filters.append(
-                f"n['uuid'] IN [{','.join(self._format_value(u) for u in node_uuids)}]"
-            )
+            filters.append("n['uuid'] IN $node_uuids")
+            parameters["node_uuids"] = list(node_uuids)
         if query_text:
             filters.append(
-                f"(toLower(coalesce(n['name'], n['name'], '')) CONTAINS toLower({self._format_value(query_text)}))"
+                "(toLower(coalesce(n['name'], '')) CONTAINS toLower($query_text))"
             )
+            parameters["query_text"] = str(query_text)
+        where_str = ("WHERE " + " AND ".join(filters)) if filters else ""
         cypher_query = f"""
         MATCH (n)
-        {"WHERE " + " AND ".join(filters) if filters else ""}
+        {where_str}
         RETURN n['uuid'] as uuid, n['name'] as name, labels(n) as labels, n['description'] as description,
         properties(n) as properties,
         n['polarity'] as polarity, n['happened_at'] as happened_at, n['last_updated'] as last_updated,
         n['observations'] as observations, n['metadata'] as metadata
-        SKIP {skip}
-        LIMIT {limit}
+        SKIP $skip
+        LIMIT $limit
         """
         cypher_count = f"""
         MATCH (n)
-        {"WHERE " + " AND ".join(filters) if filters else ""}
+        {where_str}
         RETURN count(n) AS total
         """
         self.ensure_database(brain_id)
-        result = self._execute_query_with_retry(cypher_query, brain_id)
-        count_result = self._execute_query_with_retry(cypher_count, brain_id)
+        result = self._execute_query_with_retry(
+            cypher_query, brain_id, parameters=parameters
+        )
+        count_result = self._execute_query_with_retry(
+            cypher_count, brain_id, parameters=parameters
+        )
         total = 0
         if count_result and count_result.records:
             total = count_result.records[0].get("total") or 0
@@ -1152,16 +1413,20 @@ class Neo4jClient(GraphClient):
         Deprecate a relationship from the graph.
         """
         cypher_query = f"""
-        MATCH (a:{":".join(self._clean_labels(subject.labels))}) WHERE a['name'] = '{subject.name}'
-        MATCH (b:{":".join(self._clean_labels(object.labels))}) WHERE b['name'] = '{object.name}'
-        MATCH (a)-[r:{":".join(self._clean_labels([predicate.name]))}]->(b)
+        MATCH (a:{self._label_expression(subject.labels)}) WHERE a['name'] = $subject_name
+        MATCH (b:{self._label_expression(object.labels)}) WHERE b['name'] = $object_name
+        MATCH (a)-[r:{self._label_expression([predicate.name])}]->(b)
         SET r['deprecated'] = true
         RETURN a['uuid'] as a_uuid, a['name'] as a_name, labels(a) as a_labels, a['description'] as a_description, properties(a) as a_properties,
             b['uuid'] as b_uuid, b['name'] as b_name, labels(b) as b_labels, b['description'] as b_description, properties(b) as b_properties,
             r['uuid'] as r_uuid, type(r) as r_type, r['description'] as r_description, properties(r) as r_properties
         """
         self.ensure_database(brain_id)
-        result = self.driver.execute_query(cypher_query, database_=brain_id)
+        result = self.driver.execute_query(
+            cypher_query,
+            parameters_={"subject_name": subject.name, "object_name": object.name},
+            database_=brain_id,
+        )
         if result.records:
             return (
                 Node(
@@ -1210,48 +1475,38 @@ class Neo4jClient(GraphClient):
             Node | Predicate | None: A `Node` when a node was updated, a `Predicate` when a relationship was updated, or `None` if no matching entity was found.
         """
 
-        property_set_operations = []
-        for property, value in new_properties.items():
-            cypher_key = self._format_property_key(property)
-            key_str = cypher_key.strip("`")
-            formatted_value = self._format_value(value)
-            property_set_operations.append(f"t['{key_str}'] = {formatted_value}")
+        property_changes: dict[str, Any] = {}
+        for property, value in (new_properties or {}).items():
+            property_changes[self._property_key(property)] = self._param_value(value)
+        for property in properties_to_remove or []:
+            property_changes[self._property_key(property)] = None
 
-        property_remove_operations = []
-        for property in properties_to_remove:
-            cypher_key = self._format_property_key(property)
-            key_str = cypher_key.strip("`")
-            property_remove_operations.append(f"t['{key_str}']")
-
-        properties_set_op = (
-            f"SET {', '.join(property_set_operations)}"
-            if property_set_operations
-            else ""
-        )
-        properties_remove_op = (
-            f"REMOVE {', '.join(property_remove_operations)}"
-            if property_remove_operations
-            else ""
-        )
+        properties_op = "SET t += $properties" if property_changes else ""
 
         if updating == "node":
+            brain_clause = self._shared_brain_clause("t")
             cypher_query = f"""
             MATCH (t) WHERE t['uuid'] = $uuid
-            {properties_set_op}
-            {properties_remove_op}
+            {brain_clause}
+            {properties_op}
             RETURN t['uuid'] as uuid, t['name'] as name, labels(t) as labels, t['description'] as description, properties(t) as properties
             """
         elif updating == "relationship":
+            brain_nm = self._shared_brain_clause("n", "m")
             cypher_query = f"""
-            MATCH ()-[t]->() WHERE t['uuid'] = $uuid
-            {properties_set_op}
-            {properties_remove_op}
+            MATCH (n)-[t]->(m) WHERE t['uuid'] = $uuid
+            {brain_nm}
+            {properties_op}
             RETURN t, type(t) AS rel_type, t['description'] AS rel_description, properties(t) as properties
             """
 
         self.ensure_database(brain_id)
         result = self.driver.execute_query(
-            cypher_query, parameters_={"uuid": uuid}, database_=brain_id
+            cypher_query,
+            parameters_=self._query_params(
+                brain_id, uuid=uuid, properties=property_changes
+            ),
+            database_=brain_id,
         )
 
         if result.records:
@@ -1324,6 +1579,108 @@ class Neo4jClient(GraphClient):
         result = self.driver.execute_query(cypher_query, database_=brain_id)
         return [record["property"] for record in result.records]
 
+    @staticmethod
+    def _escape_cypher_name(name: str) -> str:
+        return "`" + str(name).replace("`", "``") + "`"
+
+    def get_graph_summary(self, brain_id: str) -> GraphSummary:
+        """
+        Count nodes, relationships, nodes per label and relationships per type.
+
+        Every count is a single-label or single-type pattern, which Neo4j answers
+        from its count store instead of scanning the graph.
+
+        Parameters:
+            brain_id (str): Target database name to summarize.
+
+        Returns:
+            GraphSummary: Totals plus per-label and per-type counts.
+        """
+        self.ensure_database(brain_id)
+        tokens_result = self.driver.execute_query(
+            """
+            CALL db.labels() YIELD label
+            RETURN 'label' AS kind, label AS name
+            UNION ALL
+            CALL db.relationshipTypes() YIELD relationshipType
+            RETURN 'type' AS kind, relationshipType AS name
+            """,
+            database_=brain_id,
+        )
+        labels: list[str] = []
+        rel_types: list[str] = []
+        for record in tokens_result.records:
+            name = record.get("name")
+            if not name:
+                continue
+            if record.get("kind") == "label":
+                labels.append(name)
+            else:
+                rel_types.append(name)
+
+        shared = self._shared_database()
+        parameters: dict[str, str] = {}
+        if shared:
+            parameters["brain_id"] = brain_id
+            node_match = "(n {brain_id: $brain_id})"
+            rel_match = "(n {brain_id: $brain_id})-[r]->()"
+            label_match = (
+                "(n:{label} {{brain_id: $brain_id}})"
+            )
+            type_match = (
+                "(n {{brain_id: $brain_id}})-[r:{rel}]->()"
+            )
+        else:
+            node_match = "(n)"
+            rel_match = "()-[r]->()"
+            label_match = "(n:{label})"
+            type_match = "()-[r:{rel}]->()"
+        parts = [
+            f"MATCH {node_match} WITH count(n) AS count "
+            "RETURN 'nodes' AS kind, '' AS name, count",
+            f"MATCH {rel_match} WITH count(r) AS count "
+            "RETURN 'relationships' AS kind, '' AS name, count",
+        ]
+        for index, label in enumerate(labels):
+            parameters[f"label_{index}"] = label
+            escaped = self._escape_cypher_name(label)
+            pattern = label_match.format(label=escaped)
+            parts.append(
+                f"MATCH {pattern} WITH count(n) AS count "
+                f"RETURN 'label' AS kind, $label_{index} AS name, count"
+            )
+        for index, rel_type in enumerate(rel_types):
+            parameters[f"type_{index}"] = rel_type
+            escaped = self._escape_cypher_name(rel_type)
+            pattern = type_match.format(rel=escaped)
+            parts.append(
+                f"MATCH {pattern} WITH count(r) AS count "
+                f"RETURN 'type' AS kind, $type_{index} AS name, count"
+            )
+        counts_result = self.driver.execute_query(
+            "\nUNION ALL\n".join(parts),
+            parameters_=parameters,
+            database_=brain_id,
+        )
+        nodes = 0
+        relationships = 0
+        label_counts: dict[str, int] = {}
+        rel_type_counts: dict[str, int] = {}
+        for record in counts_result.records:
+            kind = record.get("kind")
+            count = int(record.get("count") or 0)
+            if kind == "nodes":
+                nodes = count
+            elif kind == "relationships":
+                relationships = count
+            elif kind == "label":
+                label_counts[record.get("name")] = count
+            elif kind == "type":
+                rel_type_counts[record.get("name")] = count
+        return GraphSummary.from_counts(
+            nodes, relationships, label_counts, rel_type_counts
+        )
+
     def update_node(
         self,
         uuid: str,
@@ -1351,7 +1708,7 @@ class Neo4jClient(GraphClient):
         Returns:
             Node or None: The updated Node when the update succeeds, the existing Node if no changes were requested, or `None` if the node does not exist or no update occurred.
         """
-        operations = []
+        property_changes: dict[str, Any] = {}
 
         existing_node = None
         if new_properties:
@@ -1360,12 +1717,10 @@ class Neo4jClient(GraphClient):
                 return None
 
         if new_name:
-            operations.append(f"n['name'] = {self._format_value(new_name)}")
+            property_changes["name"] = self._param_value(new_name)
 
         if new_description:
-            operations.append(
-                f"n['description'] = {self._format_value(new_description)}"
-            )
+            property_changes["description"] = self._param_value(new_description)
 
         if new_properties and existing_node:
             existing_properties = existing_node.properties or {}
@@ -1378,55 +1733,73 @@ class Neo4jClient(GraphClient):
                     or existing_value != new_value
                 ):
                     key_str = self._clean_property_key(property_key)
-                    formatted_value = self._format_value(new_value)
-                    operations.append(f"n['{key_str}'] = {formatted_value}")
+                    property_changes[key_str] = self._param_value(new_value)
         elif new_properties:
             for property_key, value in new_properties.items():
                 key_str = self._clean_property_key(property_key)
-                formatted_value = self._format_value(value)
-                operations.append(f"n['{key_str}'] = {formatted_value}")
+                property_changes[key_str] = self._param_value(value)
 
-        set_clause = f"SET {', '.join(operations)}" if operations else ""
+        for prop in properties_to_remove or []:
+            property_changes[self._clean_property_key(prop)] = None
 
-        remove_clause = ""
-        if properties_to_remove:
-            remove_operations = [
-                f"n['{self._clean_property_key(prop)}']"
-                for prop in properties_to_remove
-            ]
-            remove_clause = f"REMOVE {', '.join(remove_operations)}"
+        set_clause = "SET n += $properties" if property_changes else ""
 
         labels_clause = ""
         if new_labels:
-            cleaned_labels = self._clean_labels(new_labels)
+            new_labels_expression = self._label_expression(new_labels)
             node_for_labels = existing_node
             if not node_for_labels:
                 node_for_labels = self.get_by_uuid(uuid, brain_id)
             if node_for_labels:
-                current_labels = node_for_labels.labels or []
+                current_labels = [
+                    label
+                    for label in self._clean_labels(node_for_labels.labels or [])
+                    if label
+                ]
                 if current_labels:
-                    cleaned_current = self._clean_labels(current_labels)
-                    remove_labels = ":".join(cleaned_current)
-                    labels_clause = f"REMOVE n:{remove_labels}\n"
-            labels_clause += f"SET n:{':'.join(cleaned_labels)}"
+                    labels_clause = (
+                        f"REMOVE n:{self._label_expression(current_labels)}\n"
+                    )
+            labels_clause += f"SET n:{new_labels_expression}"
 
-        if not set_clause and not remove_clause and not labels_clause:
+        if not set_clause and not labels_clause:
             return existing_node if existing_node else self.get_by_uuid(uuid, brain_id)
 
-        cypher_query = f"""
-        MATCH (n)
-        WHERE n['uuid'] = $uuid
-        {set_clause}
-        {remove_clause}
-        {labels_clause}
+        brain_clause = self._shared_brain_clause("n")
+        return_clause = """
         RETURN n['uuid'] as uuid, n['name'] as name, labels(n) as labels,
             n['description'] as description, properties(n) as properties
         """
+        typed_query = f"""
+        MATCH (n:{self._node_uuid_label_union()})
+        WHERE n['uuid'] = $uuid
+        {brain_clause}
+        {set_clause}
+        {labels_clause}
+        {return_clause}
+        """
+        unlabeled_query = f"""
+        MATCH (n)
+        WHERE n['uuid'] = $uuid
+        {brain_clause}
+        {set_clause}
+        {labels_clause}
+        {return_clause}
+        """
 
         self.ensure_database(brain_id)
+        params = self._query_params(brain_id, uuid=uuid, properties=property_changes)
         result = self.driver.execute_query(
-            cypher_query, parameters_={"uuid": uuid}, database_=brain_id
+            typed_query,
+            parameters_=params,
+            database_=brain_id,
         )
+        if not result.records:
+            result = self.driver.execute_query(
+                unlabeled_query,
+                parameters_=params,
+                database_=brain_id,
+            )
 
         if result.records:
             return Node(
@@ -1523,15 +1896,20 @@ class Neo4jClient(GraphClient):
         Returns:
             bool: True if a node matching the UUID, name, and labels exists, False otherwise.
         """
+        brain_clause = "AND n.brain_id = $brain_id" if self._shared_database() else ""
         cypher_query = f"""
-        MATCH (n:{":".join(self._clean_labels(labels))})
+        MATCH (n:{self._label_expression(labels)})
         WHERE n['name'] = $name
         AND n['uuid'] = $uuid
+        {brain_clause}
         RETURN n
         """
         self.ensure_database(brain_id)
+        parameters = {"uuid": uuid, "name": name}
+        if self._shared_database():
+            parameters["brain_id"] = brain_id
         result = self.driver.execute_query(
-            cypher_query, parameters_={"uuid": uuid, "name": name}, database_=brain_id
+            cypher_query, parameters_=parameters, database_=brain_id
         )
         return len(result.records) > 0
 
@@ -1581,9 +1959,11 @@ class Neo4jClient(GraphClient):
         path_visited = path_visited.copy()
         path_visited.add(node_uuid)
 
-        cypher_query = """
+        brain_clause = self._shared_brain_clause("n", "m")
+        cypher_query = f"""
         MATCH (n)-[r]-(m)
         WHERE n['uuid'] = $uuid
+        {brain_clause}
         RETURN 
             r as rel,
             type(r) as rel_type,
@@ -1610,7 +1990,7 @@ class Neo4jClient(GraphClient):
         self.ensure_database(brain_id)
         result = self.driver.execute_query(
             cypher_query,
-            parameters_={"uuid": node_uuid},
+            parameters_=self._query_params(brain_id, uuid=node_uuid),
             database_=brain_id,
         )
 
@@ -1673,26 +2053,62 @@ class Neo4jClient(GraphClient):
             node_uuids = nodes
         else:
             node_uuids = [node.uuid for node in nodes]
-        uuids_list = '", "'.join(node_uuids)
-        cypher_query = f"""
-        MATCH (n)-[r]-(m)-[r2]-(b)
-        WHERE n['uuid'] IN ["{uuids_list}"]
-        AND r2['flow_key'] = r['flow_key']
-        AND type(r) <> 'HUB_BRIDGE'
-        AND type(r2) <> 'HUB_BRIDGE'
-        RETURN
+        brain_seed = (
+            "AND n.brain_id = $brain_id AND m.brain_id = $brain_id"
+            if self._shared_database()
+            else ""
+        )
+        brain_event = (
+            "AND m.brain_id = $brain_id AND n.brain_id = $brain_id"
+            if self._shared_database()
+            else ""
+        )
+        brain_other = (
+            "AND (b IS NULL OR b.brain_id = $brain_id)"
+            if self._shared_database()
+            else ""
+        )
+        fact_return = """
             n['uuid'] as n_uuid, n['name'] as n_name, labels(n) as n_labels, n['description'] as n_description, properties(n) as n_properties, n['polarity'] as n_polarity, n['metadata'] as n_metadata, n['happened_at'] as n_happened_at, n['last_updated'] as n_last_updated, n['observations'] as n_observations,
             r['uuid'] as r_uuid, type(r) as r_type, r['description'] as r_description, properties(r) as r_properties, r['flow_key'] as r_flow_key, r['last_updated'] as r_last_updated, r['observations'] as r_observations, r['amount'] as r_amount,
             CASE WHEN startNode(r) = n THEN 'out' ELSE 'in' END AS r_direction,
             m['uuid'] as m_uuid, m['name'] as m_name, labels(m) as m_labels, m['description'] as m_description, properties(m) as m_properties, m['polarity'] as m_polarity, m['metadata'] as m_metadata, m['happened_at'] as m_happened_at, m['last_updated'] as m_last_updated, m['observations'] as m_observations,
             r2['uuid'] as r2_uuid, type(r2) as r2_type, r2['description'] as r2_description, properties(r2) as r2_properties, r2['flow_key'] as r2_flow_key, r2['last_updated'] as r2_last_updated, r2['observations'] as r2_observations, r2['amount'] as r2_amount,
-            CASE WHEN startNode(r2) = m THEN 'out' ELSE 'in' END AS r2_direction,
+            CASE WHEN r2 IS NULL THEN 'neutral' WHEN startNode(r2) = m THEN 'out' ELSE 'in' END AS r2_direction,
             b['uuid'] as b_uuid, b['name'] as b_name, labels(b) as b_labels, b['description'] as b_description, properties(b) as b_properties, b['polarity'] as b_polarity, b['metadata'] as b_metadata, b['happened_at'] as b_happened_at, b['last_updated'] as b_last_updated, b['observations'] as b_observations
         """
+        cypher_query = f"""
+        MATCH (n)-[r]-(m)
+        WHERE n['uuid'] IN $node_uuids
+        AND type(r) <> 'HUB_BRIDGE'
+        AND 'EVENT' IN labels(m)
+        {brain_seed}
+        OPTIONAL MATCH (m)-[r2]-(b)
+        WHERE r2['flow_key'] = r['flow_key']
+        AND type(r2) <> 'HUB_BRIDGE'
+        AND b['uuid'] <> n['uuid']
+        {brain_other}
+        RETURN {fact_return}
+        UNION
+        MATCH (m)-[r]-(n)
+        WHERE m['uuid'] IN $node_uuids
+        AND type(r) <> 'HUB_BRIDGE'
+        AND 'EVENT' IN labels(m)
+        {brain_event}
+        OPTIONAL MATCH (m)-[r2]-(b)
+        WHERE r2['flow_key'] = r['flow_key']
+        AND type(r2) <> 'HUB_BRIDGE'
+        AND b['uuid'] <> n['uuid']
+        {brain_other}
+        RETURN {fact_return}
+        """
         self.ensure_database(brain_id)
+        parameters: dict[str, Any] = {"node_uuids": list(node_uuids)}
+        if self._shared_database():
+            parameters["brain_id"] = brain_id
         result = self.driver.execute_query(
             cypher_query,
-            parameters_={"node_uuids": node_uuids},
+            parameters_=parameters,
             database_=brain_id,
         )
         return [
@@ -1736,10 +2152,10 @@ class Neo4jClient(GraphClient):
                     uuid=record.get("r2_uuid", "") or "",
                     name=record.get("r2_type", "") or "",
                     description=record.get("r2_description", "") or "",
-                    direction=record.get("r2_direction", "neutral"),
+                    direction=record.get("r2_direction") or "neutral",
                     properties=always_dict(record.get("r2_properties", {})),
                     flow_key=record.get("r2_flow_key", "") or "",
-                    last_updated=record.get("r2_last_updated", "") or "",
+                    last_updated=record.get("r2_last_updated") or datetime.now(timezone.utc),
                     observations=record.get("r2_observations", []) or [],
                     amount=record.get("r2_amount"),
                 ),
@@ -1749,10 +2165,10 @@ class Neo4jClient(GraphClient):
                     labels=record.get("b_labels", []) or [],
                     description=record.get("b_description", "") or "",
                     properties=always_dict(record.get("b_properties", {})),
-                    polarity=record.get("b_polarity", "neutral"),
+                    polarity=record.get("b_polarity") or "neutral",
                     metadata=always_dict(record.get("b_metadata", {})),
                     happened_at=record.get("b_happened_at", "") or "",
-                    last_updated=record.get("b_last_updated", "") or "",
+                    last_updated=record.get("b_last_updated") or datetime.now(timezone.utc),
                     observations=record.get("b_observations", []) or [],
                 ),
             )
@@ -1835,24 +2251,82 @@ class Neo4jClient(GraphClient):
             ]
         return res
 
-    def get_triples_by_uuid(
-        self, uuids: list[str], brain_id: str
-    ) -> List[Tuple[Node, Predicate, Node]]:
-        """
-        Get triples by its UUID.
-        """
-        cypher_query = f"""
-        MATCH (n)-[r]-(m) WHERE r['uuid'] IN [{",".join([f'"{uuid}"' for uuid in uuids])}]
-        RETURN 
-            n['uuid'] as n_uuid, n['name'] as n_name, labels(n) as n_labels, n['description'] as n_description, properties(n) as n_properties,
-            r['uuid'] as r_uuid, type(r) as r_type, r['description'] as r_description, properties(r) as r_properties,
-            m['uuid'] as m_uuid, m['name'] as m_name, labels(m) as m_labels, m['description'] as m_description, properties(m) as m_properties
-        """
-        self.ensure_database(brain_id)
-        result = self.driver.execute_query(
-            cypher_query,
-            database_=brain_id,
+    _NODE_UUID_LOOKUP_LABELS = (
+        "EVENT",
+        "PERSON",
+        "CONCEPT",
+        "INSTRUCTION",
+        "DATE",
+        "LOCATION",
+        "ORGANIZATION",
+        "USER",
+        "PRODUCT",
+        "TOOL",
+        "ACTOR",
+        "ENTITY",
+        "PLACE",
+        "TIME",
+        "DOCUMENT",
+        "SESSION",
+        "TOPIC",
+        "FEATURE",
+        "PROJECT",
+        "ITEM",
+        "OBJECT",
+        "PHRASE",
+        "PREFERENCE",
+        "ACTIVITY",
+        "BENEFIT",
+        "ACTION",
+        "TECHNIQUE",
+        "RESOURCE",
+        "SKILL",
+        "LANGUAGE",
+        "APPLICATION",
+        "MATERIAL",
+        "TIP",
+        "PLATFORM",
+        "GOAL",
+        "PODCAST",
+        "INGREDIENT",
+        "APP",
+        "STRATEGY",
+        "FOOD",
+    )
+
+    _REL_UUID_LOOKUP_TYPES = (
+        "MADE",
+        "INITIATED",
+        "PERFORMED",
+        "EXPERIENCED",
+        "COVERED",
+        "TARGETED",
+        "AFFECTED",
+        "RESULTED",
+        "OCCURRED",
+        "WITHIN",
+        "OCCURRED_WITHIN",
+        "HUB_BRIDGE",
+        "USES",
+        "SUGGESTED",
+    )
+
+    def _node_uuid_label_union(self) -> str:
+        return "|".join(
+            self._escape_identifier(name) for name in self._NODE_UUID_LOOKUP_LABELS
         )
+
+    def _rel_uuid_type_union(self, extra: list[str] | None = None) -> str:
+        names: list[str] = list(self._REL_UUID_LOOKUP_TYPES)
+        if extra:
+            names.extend(self._clean_labels(extra))
+        seen: list[str] = []
+        for name in names:
+            if name and name not in seen:
+                seen.append(name)
+        return "|".join(self._escape_identifier(name) for name in seen)
+
+    def _triples_from_rel_records(self, records) -> List[Tuple[Node, Predicate, Node]]:
         return [
             (
                 Node(
@@ -1876,16 +2350,121 @@ class Neo4jClient(GraphClient):
                     properties=record.get("m_properties", {}) or {},
                 ),
             )
-            for record in result.records
+            for record in records
         ]
+
+    def get_triples_by_uuid(
+        self,
+        uuids: list[str],
+        brain_id: str,
+        rel_types: list[str] | None = None,
+    ) -> List[Tuple[Node, Predicate, Node]]:
+        want = [uuid for uuid in uuids or [] if uuid]
+        if not want:
+            return []
+        brain_nm = self._shared_brain_clause("n", "m")
+        return_clause = """
+            n['uuid'] as n_uuid, n['name'] as n_name, labels(n) as n_labels, n['description'] as n_description, properties(n) as n_properties,
+            r['uuid'] as r_uuid, type(r) as r_type, r['description'] as r_description, properties(r) as r_properties,
+            m['uuid'] as m_uuid, m['name'] as m_name, labels(m) as m_labels, m['description'] as m_description, properties(m) as m_properties
+        """
+        typed_query = f"""
+        MATCH (n)-[r:{self._rel_uuid_type_union(rel_types)}]-(m) WHERE r['uuid'] IN $uuids
+        {brain_nm}
+        RETURN {return_clause}
+        """
+        self.ensure_database(brain_id)
+        typed = self.driver.execute_query(
+            typed_query,
+            parameters_=self._query_params(brain_id, uuids=list(want)),
+            database_=brain_id,
+        )
+        triples = self._triples_from_rel_records(typed.records)
+        found = {
+            record.get("r_uuid") for record in typed.records if record.get("r_uuid")
+        }
+        missing = [uuid for uuid in want if uuid not in found]
+        if not missing:
+            return triples
+        unlabeled_query = f"""
+        MATCH (n)-[r]-(m) WHERE r['uuid'] IN $uuids
+        {brain_nm}
+        RETURN {return_clause}
+        """
+        unlabeled = self.driver.execute_query(
+            unlabeled_query,
+            parameters_=self._query_params(brain_id, uuids=list(missing)),
+            database_=brain_id,
+        )
+        triples.extend(self._triples_from_rel_records(unlabeled.records))
+        return triples
+
+    def nodes_and_edges_citing(self, brain_id: str, chunk_ids: list[str], edge_uuids: list[str]):
+        self.ensure_database(brain_id)
+        wanted = [str(item) for item in chunk_ids if item]
+        known = [str(item) for item in edge_uuids if item]
+        brain_clause = self._shared_brain_clause("n")
+        node_rows = self.driver.execute_query(
+            f"""
+            MATCH (n)
+            WHERE any(cid IN coalesce(n.source_chunk_ids, []) WHERE cid IN $chunk_ids)
+            {brain_clause}
+            RETURN n['uuid'] AS uuid, n['name'] AS name, labels(n) AS labels,
+                   n['description'] AS description, properties(n) AS properties
+            """,
+            parameters_=self._query_params(brain_id, chunk_ids=wanted),
+            database_=brain_id,
+        )
+        nodes = [
+            Node(
+                uuid=str(record.get("uuid") or ""),
+                name=str(record.get("name") or ""),
+                labels=list(record.get("labels") or []),
+                description=record.get("description") or "",
+                properties=record.get("properties") or {},
+            )
+            for record in node_rows.records
+            if record.get("uuid")
+        ]
+        edge_clause = self._shared_brain_clause("a", "b")
+        edge_rows = self.driver.execute_query(
+            f"""
+            MATCH (a)-[r]->(b)
+            WHERE r.uuid IN $edge_uuids
+               OR any(cid IN coalesce(r.source_chunk_ids, []) WHERE cid IN $chunk_ids)
+               OR any(cid IN coalesce(r.properties.source_chunk_ids, []) WHERE cid IN $chunk_ids)
+            {edge_clause}
+            RETURN a['uuid'] AS tail, b['uuid'] AS tip, type(r) AS rel_type,
+                   r['description'] AS description, properties(r) AS properties
+            """,
+            parameters_=self._query_params(brain_id, chunk_ids=wanted, edge_uuids=known),
+            database_=brain_id,
+        )
+        triples = []
+        for record in edge_rows.records:
+            properties = record.get("properties") or {}
+            rel_uuid = str(properties.get("uuid") or "")
+            triples.append(
+                (
+                    Node(uuid=str(record.get("tail") or ""), name="", labels=[], properties={}),
+                    Predicate(
+                        uuid=rel_uuid,
+                        name=str(record.get("rel_type") or ""),
+                        description=str(record.get("description") or ""),
+                        properties=properties,
+                    ),
+                    Node(uuid=str(record.get("tip") or ""), name="", labels=[], properties={}),
+                )
+            )
+        return nodes, triples
 
     def remove_nodes(self, uuids: list[str], brain_id: str) -> list[Node]:
         """
         Remove nodes from the graph.
         """
-        cypher_query = f"""
-        MATCH (n) WHERE n['uuid'] IN [{",".join([f'"{uuid}"' for uuid in uuids])}]
-        WITH n, {{
+        cypher_query = """
+        MATCH (n) WHERE n['uuid'] IN $uuids
+        WITH n, {
         uuid: n['uuid'],
         name: n['name'],
         labels: labels(n),
@@ -1896,13 +2475,14 @@ class Neo4jClient(GraphClient):
         happened_at: n['happened_at'],
         last_updated: n['last_updated'],
         observations: n['observations']
-        }} AS node
+        } AS node
         DELETE n
         RETURN node
         """
         self.ensure_database(brain_id)
         result = self.driver.execute_query(
             cypher_query,
+            parameters_={"uuids": list(uuids)},
             database_=brain_id,
         )
         return [Node(**record.get("node", {})) for record in result.records]
@@ -1934,31 +2514,37 @@ class Neo4jClient(GraphClient):
         return_list = "n_uuid, n_name, n_labels, n_description, n_properties, r_uuid, r_type, r_description, r_properties, m_uuid, m_name, m_labels, m_description, m_properties"
         if by_rel_uuid:
             cypher = f"""
-            MATCH (n)-[r]-(m) WHERE r['uuid'] IN [{",".join([self._format_value(u) for u in by_rel_uuid])}]
+            MATCH (n)-[r]->(m) WHERE r['uuid'] IN $rel_uuids
             WITH n, r, m, {with_fields.strip()}
             DELETE r
             RETURN {return_list}
             """
-            result = self.driver.execute_query(cypher, database_=brain_id)
+            result = self.driver.execute_query(
+                cypher, parameters_={"rel_uuids": by_rel_uuid}, database_=brain_id
+            )
             for record in result.records:
                 deleted.append(self._record_to_triple(record))
         for tail, pred, head in by_tip_tail:
-            tail_match = self._node_match_cypher("n", tail)
-            head_match = self._node_match_cypher("m", head)
+            tail_match, tail_params = self._node_match_cypher("n", tail)
+            head_match, head_params = self._node_match_cypher("m", head)
             rel_type = pred.get("name")
             if rel_type:
-                rel_part = f"[r:{':'.join(self._clean_labels([rel_type]))}]"
+                rel_part = f"[r:{self._label_expression([rel_type])}]"
             else:
                 rel_part = "[r]"
             cypher = f"""
             MATCH {tail_match}
             MATCH {head_match}
-            MATCH (n){rel_part}-(m)
+            MATCH (n)-{rel_part}-(m)
             WITH n, r, m, {with_fields.strip()}
             DELETE r
             RETURN {return_list}
             """
-            result = self.driver.execute_query(cypher, database_=brain_id)
+            result = self.driver.execute_query(
+                cypher,
+                parameters_={**tail_params, **head_params},
+                database_=brain_id,
+            )
             for record in result.records:
                 deleted.append(self._record_to_triple(record))
         return deleted
@@ -1988,21 +2574,30 @@ class Neo4jClient(GraphClient):
             ),
         )
 
-    def _node_match_cypher(self, alias: str, node: NodeDict) -> str:
+    def _node_match_cypher(
+        self, alias: str, node: NodeDict
+    ) -> Tuple[str, dict[str, Any]]:
         if not node:
-            return f"({alias})"
+            return f"({alias})", {}
         if node.get("uuid"):
             return (
-                f"({alias}) WHERE {alias}['uuid'] = {self._format_value(node['uuid'])}"
+                f"({alias}) WHERE {alias}['uuid'] = ${alias}_uuid",
+                {f"{alias}_uuid": node["uuid"]},
             )
         labels = node.get("labels") or []
         name = node.get("name") or ""
         if labels:
-            labels_part = ":".join(self._clean_labels(labels))
-            return f"({alias}:{labels_part}) WHERE {alias}['name'] = {self._format_value(name)}"
+            labels_part = self._label_expression(labels)
+            return (
+                f"({alias}:{labels_part}) WHERE {alias}['name'] = ${alias}_name",
+                {f"{alias}_name": name},
+            )
         if name:
-            return f"({alias}) WHERE {alias}['name'] = {self._format_value(name)}"
-        return f"({alias})"
+            return (
+                f"({alias}) WHERE {alias}['name'] = ${alias}_name",
+                {f"{alias}_name": name},
+            )
+        return f"({alias})", {}
 
     def list_relationships(
         self, subject: str, object: str, brain_id: str
@@ -2010,14 +2605,18 @@ class Neo4jClient(GraphClient):
         """
         List the relationships between the subject and object.
         """
-        cypher_query = f"""
-        MATCH (n)-[r]-(m) WHERE n['uuid'] = {self._format_value(subject)} AND m['uuid'] = {self._format_value(object)}
+        cypher_query = """
+        MATCH (n)-[r]-(m) WHERE n['uuid'] = $subject AND m['uuid'] = $object
         RETURN n['uuid'] as n_uuid, n['name'] as n_name, labels(n) as n_labels, n['description'] as n_description, properties(n) as n_properties, n['polarity'] as n_polarity, n['metadata'] as n_metadata, n['happened_at'] as n_happened_at, n['last_updated'] as n_last_updated, n['observations'] as n_observations,
         r['uuid'] as r_uuid, type(r) as r_type, r['description'] as r_description, properties(r) as r_properties, r['flow_key'] as r_flow_key, r['last_updated'] as r_last_updated, r['observations'] as r_observations, r['amount'] as r_amount,
         m['uuid'] as m_uuid, m['name'] as m_name, labels(m) as m_labels, m['description'] as m_description, properties(m) as m_properties, m['polarity'] as m_polarity, m['metadata'] as m_metadata, m['happened_at'] as m_happened_at, m['last_updated'] as m_last_updated, m['observations'] as m_observations
         """
         self.ensure_database(brain_id)
-        result = self.driver.execute_query(cypher_query, database_=brain_id)
+        result = self.driver.execute_query(
+            cypher_query,
+            parameters_={"subject": subject, "object": object},
+            database_=brain_id,
+        )
         return [
             (
                 Node(
@@ -2069,14 +2668,15 @@ class Neo4jClient(GraphClient):
         if not unique:
             return []
         self.ensure_database(brain_id)
-        uuids_list = '", "'.join(unique)
+        brain_clause = self._shared_brain_clause("n", "m", "b")
         cypher_query = f"""
         MATCH (n)-[r]-(m)-[r2]-(b)
-        WHERE m['uuid'] IN ["{uuids_list}"]
+        WHERE m['uuid'] IN $event_uuids
         AND r2['flow_key'] = r['flow_key']
         AND type(r) <> 'HUB_BRIDGE'
         AND type(r2) <> 'HUB_BRIDGE'
         AND 'EVENT' IN labels(m)
+        {brain_clause}
         RETURN
             n['uuid'] as n_uuid, n['name'] as n_name, labels(n) as n_labels, n['description'] as n_description, properties(n) as n_properties, n['polarity'] as n_polarity, n['metadata'] as n_metadata, n['happened_at'] as n_happened_at, n['last_updated'] as n_last_updated, n['observations'] as n_observations,
             r['uuid'] as r_uuid, type(r) as r_type, r['description'] as r_description, properties(r) as r_properties, r['flow_key'] as r_flow_key, r['last_updated'] as r_last_updated, r['observations'] as r_observations, r['amount'] as r_amount,
@@ -2089,7 +2689,7 @@ class Neo4jClient(GraphClient):
         """
         result = self.driver.execute_query(
             cypher_query,
-            parameters_={"event_uuids": unique},
+            parameters_=self._query_params(brain_id, event_uuids=unique),
             database_=brain_id,
         )
         return [
@@ -2156,24 +2756,97 @@ class Neo4jClient(GraphClient):
             for record in result.records
         ]
 
+    _HUB_BRIDGE_UNWIND_CHUNK = 2000
+
+    def _hub_bridge_lock(self, brain_id: str) -> threading.Lock:
+        """Serialize same-brain hub-bridge rebuilds in this process.
+
+        Packed-batch persist concurrency 2 otherwise DELETE+MERGE the same
+        entity clique at once (ingest time, not tokens).
+        """
+        guard = getattr(self, "_hub_bridge_guard", None)
+        if guard is None:
+            self._hub_bridge_guard = threading.Lock()
+            self._hub_bridge_locks: dict[str, threading.Lock] = {}
+            guard = self._hub_bridge_guard
+        with guard:
+            locks = self._hub_bridge_locks
+            lock = locks.get(brain_id)
+            if lock is None:
+                lock = threading.RLock()
+                locks[brain_id] = lock
+            return lock
+
+    def _merge_hub_bridges(self, brain_id: str, bridges) -> int:
+        """UNWIND-batch EVENT–EVENT HUB_BRIDGE MERGEs. No extra Architect tokens."""
+        if not bridges:
+            return 0
+        merge_brain = self._shared_brain_clause("a", "b")
+        query = f"""
+        UNWIND $rows AS row
+        MATCH (a:EVENT {{uuid: row.event_a}})
+        MATCH (b:EVENT {{uuid: row.event_b}})
+        WHERE 1 = 1
+        {merge_brain}
+        MERGE (a)-[r:HUB_BRIDGE {{
+            shared_entity: row.shared_entity
+        }}]->(b)
+        SET r.shared_entity_name = row.shared_entity_name,
+            r.weight = row.weight,
+            r.uuid = row.bridge_uuid
+        """
+        chunk = max(1, int(self._HUB_BRIDGE_UNWIND_CHUNK))
+        for offset in range(0, len(bridges), chunk):
+            rows = []
+            for bridge in bridges[offset : offset + chunk]:
+                rows.append(
+                    {
+                        "event_a": bridge.event_a,
+                        "event_b": bridge.event_b,
+                        "shared_entity": bridge.shared_entity,
+                        "shared_entity_name": bridge.shared_entity_name,
+                        "weight": float(bridge.weight),
+                        "bridge_uuid": (
+                            f"hub-bridge:{bridge.event_a}:{bridge.event_b}:"
+                            f"{bridge.shared_entity}"
+                        ),
+                    }
+                )
+            self.driver.execute_query(
+                query,
+                parameters_=self._query_params(brain_id, rows=rows),
+                database_=brain_id,
+            )
+        return len(bridges)
+
     def rebuild_hub_bridge_index(self, brain_id: str) -> int:
+        with self._hub_bridge_lock(brain_id):
+            return self._rebuild_hub_bridge_index_unlocked(brain_id)
+
+    def _rebuild_hub_bridge_index_unlocked(self, brain_id: str) -> int:
         from src.core.saving.hub_bridges import (
             bridges_from_memberships,
             entity_event_memberships,
         )
 
         self.ensure_database(brain_id)
-        cypher_rows = """
+        brain_clause = self._shared_brain_clause("event", "entity")
+        cypher_rows = f"""
         MATCH (event)-[r]-(entity)
         WHERE 'EVENT' IN labels(event)
           AND NOT 'EVENT' IN labels(entity)
           AND type(r) <> 'HUB_BRIDGE'
+          {brain_clause}
         RETURN event['uuid'] AS event_uuid,
                entity['uuid'] AS entity_uuid,
                entity['name'] AS entity_name,
                type(r) AS rel_name
         """
-        result = self.driver.execute_query(cypher_rows, database_=brain_id)
+        result = self.driver.execute_query(
+            cypher_rows,
+            parameters_=self._query_params(brain_id),
+            database_=brain_id,
+        )
         rows = [
             (
                 str(record.get("event_uuid") or ""),
@@ -2184,38 +2857,31 @@ class Neo4jClient(GraphClient):
             for record in result.records
         ]
         bridges = bridges_from_memberships(entity_event_memberships(rows))
+        if self._shared_database():
+            delete_query = (
+                "MATCH (a)-[r:HUB_BRIDGE]->(b) "
+                "WHERE a.brain_id = $brain_id AND b.brain_id = $brain_id "
+                "DELETE r"
+            )
+        else:
+            delete_query = "MATCH ()-[r:HUB_BRIDGE]->() DELETE r"
         self.driver.execute_query(
-            "MATCH ()-[r:HUB_BRIDGE]->() DELETE r",
+            delete_query,
+            parameters_=self._query_params(brain_id),
             database_=brain_id,
         )
-        for bridge in bridges:
-            self.driver.execute_query(
-                """
-                MATCH (a {uuid: $event_a}), (b {uuid: $event_b})
-                WHERE 'EVENT' IN labels(a) AND 'EVENT' IN labels(b)
-                MERGE (a)-[r:HUB_BRIDGE {
-                    shared_entity: $shared_entity
-                }]->(b)
-                SET r.shared_entity_name = $shared_entity_name,
-                    r.weight = $weight,
-                    r.uuid = $bridge_uuid
-                """,
-                parameters_={
-                    "event_a": bridge.event_a,
-                    "event_b": bridge.event_b,
-                    "shared_entity": bridge.shared_entity,
-                    "shared_entity_name": bridge.shared_entity_name,
-                    "weight": float(bridge.weight),
-                    "bridge_uuid": (
-                        f"hub-bridge:{bridge.event_a}:{bridge.event_b}:"
-                        f"{bridge.shared_entity}"
-                    ),
-                },
-                database_=brain_id,
-            )
+        self._merge_hub_bridges(brain_id, bridges)
         return len(bridges)
 
     def refresh_hub_bridges_for_entities(
+        self, brain_id: str, entity_uuids: list[str]
+    ) -> int:
+        with self._hub_bridge_lock(brain_id):
+            return self._refresh_hub_bridges_for_entities_unlocked(
+                brain_id, entity_uuids
+            )
+
+    def _refresh_hub_bridges_for_entities_unlocked(
         self, brain_id: str, entity_uuids: list[str]
     ) -> int:
         from src.core.saving.hub_bridges import (
@@ -2225,15 +2891,17 @@ class Neo4jClient(GraphClient):
 
         touched = sorted({str(u) for u in entity_uuids if u})
         if not touched:
-            return self.rebuild_hub_bridge_index(brain_id)
+            return self._rebuild_hub_bridge_index_unlocked(brain_id)
 
         self.ensure_database(brain_id)
-        cypher_rows = """
+        brain_clause = self._shared_brain_clause("event", "entity")
+        cypher_rows = f"""
         MATCH (event)-[r]-(entity)
         WHERE 'EVENT' IN labels(event)
           AND NOT 'EVENT' IN labels(entity)
           AND type(r) <> 'HUB_BRIDGE'
           AND entity['uuid'] IN $entity_uuids
+          {brain_clause}
         RETURN event['uuid'] AS event_uuid,
                entity['uuid'] AS entity_uuid,
                entity['name'] AS entity_name,
@@ -2241,7 +2909,7 @@ class Neo4jClient(GraphClient):
         """
         result = self.driver.execute_query(
             cypher_rows,
-            parameters_={"entity_uuids": touched},
+            parameters_=self._query_params(brain_id, entity_uuids=touched),
             database_=brain_id,
         )
         rows = [
@@ -2254,40 +2922,25 @@ class Neo4jClient(GraphClient):
             for record in result.records
         ]
         bridges = bridges_from_memberships(entity_event_memberships(rows))
+        if self._shared_database():
+            delete_query = (
+                "MATCH (a)-[r:HUB_BRIDGE]->(b) "
+                "WHERE r.shared_entity IN $entity_uuids "
+                "AND a.brain_id = $brain_id AND b.brain_id = $brain_id "
+                "DELETE r"
+            )
+        else:
+            delete_query = (
+                "MATCH ()-[r:HUB_BRIDGE]->() "
+                "WHERE r.shared_entity IN $entity_uuids "
+                "DELETE r"
+            )
         self.driver.execute_query(
-            """
-            MATCH ()-[r:HUB_BRIDGE]->()
-            WHERE r.shared_entity IN $entity_uuids
-            DELETE r
-            """,
-            parameters_={"entity_uuids": touched},
+            delete_query,
+            parameters_=self._query_params(brain_id, entity_uuids=touched),
             database_=brain_id,
         )
-        for bridge in bridges:
-            self.driver.execute_query(
-                """
-                MATCH (a {uuid: $event_a}), (b {uuid: $event_b})
-                WHERE 'EVENT' IN labels(a) AND 'EVENT' IN labels(b)
-                MERGE (a)-[r:HUB_BRIDGE {
-                    shared_entity: $shared_entity
-                }]->(b)
-                SET r.shared_entity_name = $shared_entity_name,
-                    r.weight = $weight,
-                    r.uuid = $bridge_uuid
-                """,
-                parameters_={
-                    "event_a": bridge.event_a,
-                    "event_b": bridge.event_b,
-                    "shared_entity": bridge.shared_entity,
-                    "shared_entity_name": bridge.shared_entity_name,
-                    "weight": float(bridge.weight),
-                    "bridge_uuid": (
-                        f"hub-bridge:{bridge.event_a}:{bridge.event_b}:"
-                        f"{bridge.shared_entity}"
-                    ),
-                },
-                database_=brain_id,
-            )
+        self._merge_hub_bridges(brain_id, bridges)
         return len(bridges)
 
     def get_hub_bridges(
@@ -2301,10 +2954,12 @@ class Neo4jClient(GraphClient):
         if not unique:
             return []
         self.ensure_database(brain_id)
+        brain_clause = self._shared_brain_clause("a", "b")
         result = self.driver.execute_query(
-            """
+            f"""
             MATCH (a)-[r:HUB_BRIDGE]-(b)
-            WHERE a['uuid'] IN $uuids OR b['uuid'] IN $uuids
+            WHERE (a['uuid'] IN $uuids OR b['uuid'] IN $uuids)
+            {brain_clause}
             RETURN a['uuid'] AS event_a,
                    b['uuid'] AS event_b,
                    r.shared_entity AS shared_entity,
@@ -2312,7 +2967,7 @@ class Neo4jClient(GraphClient):
                    r.weight AS weight
             ORDER BY a['uuid'], b['uuid'], r.shared_entity
             """,
-            parameters_={"uuids": unique},
+            parameters_=self._query_params(brain_id, uuids=unique),
             database_=brain_id,
         )
         bridges: list[HubBridge] = []
@@ -2338,6 +2993,88 @@ class Neo4jClient(GraphClient):
                 )
             )
         return bridges
+
+    def _page_records(self, result):
+        records = getattr(result, "records", None)
+        if records is not None:
+            return records
+        if isinstance(result, tuple):
+            return result[0]
+        return result or []
+
+    def page_nodes(self, brain_id: str, *, limit: int, offset: int) -> list[Node]:
+        from src.lib.graph_records import node_from_parts
+
+        if limit <= 0:
+            return []
+        self.ensure_database(brain_id)
+        where = "WHERE n.brain_id = $brain_id" if self._shared_database() else ""
+        result = self.driver.execute_query(
+            f"""
+            MATCH (n)
+            {where}
+            RETURN n.uuid AS uuid, n.name AS name, labels(n) AS labels,
+                   n.description AS description, n.happened_at AS happened_at,
+                   properties(n) AS properties
+            ORDER BY n.uuid
+            SKIP $offset LIMIT $limit
+            """,
+            parameters_=self._query_params(brain_id, offset=offset, limit=limit),
+            database_=brain_id,
+        )
+        nodes = []
+        for record in self._page_records(result):
+            properties = dict(record["properties"] or {})
+            nodes.append(
+                node_from_parts(
+                    uuid=record["uuid"],
+                    name=record["name"],
+                    labels=record["labels"],
+                    description=record["description"],
+                    happened_at=record["happened_at"],
+                    properties=properties,
+                )
+            )
+        return nodes
+
+    def page_relationships(self, brain_id: str, *, limit: int, offset: int) -> list[dict]:
+        from src.lib.graph_records import relationship_from_parts
+
+        if limit <= 0:
+            return []
+        self.ensure_database(brain_id)
+        where = (
+            "WHERE a.brain_id = $brain_id AND b.brain_id = $brain_id"
+            if self._shared_database()
+            else ""
+        )
+        result = self.driver.execute_query(
+            f"""
+            MATCH (a)-[r]->(b)
+            {where}
+            RETURN r.uuid AS uuid, type(r) AS name, a.uuid AS source_uuid,
+                   b.uuid AS target_uuid, r.description AS description,
+                   r.flow_key AS flow_key, properties(r) AS properties
+            ORDER BY r.uuid
+            SKIP $offset LIMIT $limit
+            """,
+            parameters_=self._query_params(brain_id, offset=offset, limit=limit),
+            database_=brain_id,
+        )
+        relationships = []
+        for record in self._page_records(result):
+            relationships.append(
+                relationship_from_parts(
+                    uuid=record["uuid"],
+                    name=record["name"],
+                    source_uuid=record["source_uuid"],
+                    target_uuid=record["target_uuid"],
+                    description=record["description"],
+                    flow_key=record["flow_key"],
+                    properties=dict(record["properties"] or {}),
+                )
+            )
+        return relationships
 
 
 _neo4j_client = Neo4jClient()

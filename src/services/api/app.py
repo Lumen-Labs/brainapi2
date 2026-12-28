@@ -17,6 +17,7 @@ from fastapi.routing import APIRoute
 from uvicorn import run
 
 from src.constants.data import BRAIN_VERSION
+from src.core.plugins.policy import enforce_plugin_results as _enforce_plugin_results
 from src.services.api.console_static import SPAStaticFiles
 from src.services.api.errors import install_error_handlers
 from src.services.api.openapi import install_openapi_contract
@@ -26,8 +27,13 @@ from src.services.api.middlewares.brains import BrainMiddleware
 from src.services.api.routes.ingest import ingest_router
 from src.services.api.routes.meta import meta_router
 from src.services.api.routes.model import model_router
+from src.services.api.routes.brain_plugins import brain_plugins_router
+from src.services.api.routes.plugin_broker import plugin_broker_router
+from src.services.api.routes.plugin_status import plugin_status_router
+from src.services.api.routes.sandbox_plugins import sandbox_plugins_router
 from src.services.api.routes.public import public_router
 from src.services.api.routes.retrieve import retrieve_router
+from src.services.api.routes.spreadsheets import router as spreadsheets_router
 from src.services.api.routes.system import system_router
 from src.services.api.routes.tasks import tasks_router
 from src.lib.tracing.middleware import TraceMiddleware
@@ -62,18 +68,6 @@ def _cors_allowed_origins() -> list[str]:
     return configured
 
 
-def _enforce_plugin_results(results: dict[str, bool]) -> None:
-    failed = sorted(name for name, loaded in results.items() if not loaded)
-    if not failed:
-        return
-    default_policy = "fail" if _production_mode() else "warn"
-    policy = os.getenv("PLUGIN_FAILURE_POLICY", default_policy).strip().lower()
-    if policy not in {"fail", "warn"}:
-        raise RuntimeError("PLUGIN_FAILURE_POLICY must be 'fail' or 'warn'")
-    if policy == "fail":
-        raise RuntimeError(f"Required plugins failed to load: {', '.join(failed)}")
-
-
 def stable_operation_id(route: APIRoute) -> str:
     """Generate function-calling-safe IDs that are stable across schema exports."""
 
@@ -95,10 +89,14 @@ async def lifespan(app: FastAPI):
     start_runtime_monitoring("brainapi-api")
     ctx = PluginContext.from_app(app)
     loader = PluginLoader(plugins_dir=PLUGINS_DIR, context=ctx)
-    results = loader.load_all()
+    results = loader.load_all(prune_dependencies=True)
+    app.state.plugins_dir = PLUGINS_DIR
+    app.state.plugin_report = loader.write_status("api")
 
     _log_plugin_banner(loader, results)
     _enforce_plugin_results(results)
+    await _activate_sandboxed_plugins()
+    await _warm_english_model()
 
     for event_name, handlers in ctx._event_handlers.items():
         if event_name == "startup":
@@ -119,6 +117,33 @@ async def lifespan(app: FastAPI):
 def _is_coroutine(fn):
     import asyncio
     return asyncio.iscoroutinefunction(fn)
+
+
+async def _activate_sandboxed_plugins() -> None:
+    import asyncio
+
+    from src.core.plugins.sandbox import discover_sandbox_plugins, get_dispatcher
+
+    try:
+        names = await asyncio.to_thread(discover_sandbox_plugins, get_dispatcher())
+    except Exception:
+        logger.exception("Sandboxed plugin discovery failed")
+        return
+    if names:
+        logger.info("Sandboxed plugins active: %s", ", ".join(sorted(names)))
+
+
+async def _warm_english_model() -> None:
+    import asyncio
+
+    from src.utils.nlp.spacy import _spacy_manager
+
+    try:
+        await asyncio.to_thread(_spacy_manager.get_model, "en")
+    except Exception:
+        logger.warning(
+            "English language model is not installed; entity extraction will be skipped"
+        )
 
 
 def _log_plugin_banner(loader, results: dict[str, bool]):
@@ -192,10 +217,15 @@ app.add_middleware(
 app.add_middleware(TraceMiddleware, service_name="brainapi-api")
 
 app.include_router(ingest_router)
+app.include_router(spreadsheets_router)
 app.include_router(retrieve_router)
 app.include_router(meta_router)
 app.include_router(model_router)
 app.include_router(system_router)
+app.include_router(plugin_status_router)
+app.include_router(brain_plugins_router)
+app.include_router(plugin_broker_router)
+app.include_router(sandbox_plugins_router)
 app.include_router(tasks_router)
 app.include_router(public_router)
 install_openapi_contract(app)

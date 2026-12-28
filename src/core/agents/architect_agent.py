@@ -30,6 +30,7 @@ from src.adapters.cache import CacheAdapter
 from src.adapters.embeddings import EmbeddingsAdapter, VectorStoreAdapter
 from src.adapters.graph import GraphAdapter
 from src.adapters.llm import LLMAdapter
+from src.core.saving.pipeline_runtime import routing_stage
 from src.config import config
 from src.constants.agents import (
     ArchitectAgentEntity,
@@ -44,6 +45,7 @@ from src.constants.prompts.architect_agent import (
     ARCHITECT_AGENT_COARSE_TOOLER_CREATE_RELATIONSHIPS_PROMPT,
     ARCHITECT_AGENT_CREATE_RELATIONSHIPS_PROMPT,
     ARCHITECT_AGENT_SYSTEM_PROMPT,
+    BATCH_ARCHITECT_SYSTEM_PROMPT,
     ARCHITECT_AGENT_TOOLER_COARSE_SYSTEM_PROMPT,
     ARCHITECT_AGENT_TOOLER_CREATE_RELATIONSHIPS_PROMPT,
     ARCHITECT_AGENT_TOOLER_SYSTEM_PROMPT,
@@ -66,6 +68,7 @@ from src.core.agents.tools.architect_agent.ArchitectAgentGetRemainingEntitiesToP
 from src.core.agents.tools.architect_agent.ArchitectAgentMarkEntitiesAsUsedTool import (
     ArchitectAgentMarkEntitiesAsUsedTool,
 )
+from src.constants.prompts.concept_policy import resolve_agent_prompt
 from src.core.plugins.prompts import prompt_registry
 from src.core.saving.identity import (
     stable_flow_key,
@@ -86,6 +89,87 @@ from src.utils.similarity.vectors import cosine_similarity
 HISTORY_MAX_MESSAGES = 25
 HISTORY_MAX_MESSAGES_DELETE = 8
 MAX_RECURSION_LIMIT = 100
+
+
+def _event_description_for_prompt(name, description) -> Optional[str]:
+    desc = (description or "").strip()
+    if not desc:
+        return None
+    label = (name or "").strip()
+    if not label:
+        return desc
+    folded_desc = desc.casefold().rstrip(".,;:!")
+    folded_name = label.casefold().rstrip(".,;:!")
+    if folded_desc == folded_name:
+        return None
+    return desc
+
+
+def scout_entity_prompt_payload(entity) -> dict:
+    payload = {
+        "uuid": entity.uuid,
+        "type": entity.type,
+        "name": entity.name,
+    }
+    kind = getattr(entity, "node_kind", None)
+    if kind:
+        payload["node_kind"] = kind
+    happened_at = getattr(entity, "happened_at", None)
+    if happened_at:
+        payload["happened_at"] = happened_at
+    type_name = (getattr(entity, "type", None) or "").upper()
+    if (kind or "").lower() == "event" or type_name == "EVENT":
+        description = _event_description_for_prompt(
+            getattr(entity, "name", None),
+            getattr(entity, "description", None),
+        )
+        if description:
+            payload["description"] = description
+    return payload
+
+
+def compact_scout_entity_prompt_payloads(entities) -> tuple[str, dict[str, str]]:
+    index_to_uuid: dict[str, str] = {}
+    payloads = []
+    for index, entity in enumerate(entities or []):
+        payload = scout_entity_prompt_payload(entity)
+        alias = str(index)
+        entity_uuid = getattr(entity, "uuid", None)
+        if entity_uuid:
+            index_to_uuid[alias] = str(entity_uuid)
+        payload["uuid"] = alias
+        payloads.append(payload)
+    packed = json.dumps(payloads, separators=(",", ":"), ensure_ascii=False)
+    return packed, index_to_uuid
+
+
+def format_scout_entity_prompt_payloads(entities) -> str:
+    packed, _aliases = compact_scout_entity_prompt_payloads(entities)
+    return packed
+
+
+def remap_batch_extract_aliases(extracted, index_to_uuid: dict[str, str]):
+    if extracted is None or not index_to_uuid:
+        return extracted
+
+    def remap_value(value):
+        if isinstance(value, int):
+            value = str(value)
+        if isinstance(value, str):
+            return index_to_uuid.get(value, value)
+        uuid_value = getattr(value, "uuid", None)
+        if uuid_value is not None:
+            mapped = index_to_uuid.get(str(uuid_value))
+            if mapped:
+                value.uuid = mapped
+        return value
+
+    for rel in getattr(extracted, "relationships", None) or []:
+        rel.tail = remap_value(rel.tail)
+        rel.tip = remap_value(rel.tip)
+    for node in getattr(extracted, "new_nodes", None) or []:
+        remap_value(node)
+    return extracted
 
 
 def _ingestion_partial_node_entity(node) -> ArchitectAgentEntity:
@@ -284,10 +368,10 @@ class ArchitectAgent:
 
     _SYSTEM_PROMPT_BUILDERS: dict[tuple[str, str], Callable[[str], str]] = {
         ("single", "granular"): lambda extra: prompt_registry.get(
-            "ARCHITECT_AGENT_SYSTEM_PROMPT", ARCHITECT_AGENT_SYSTEM_PROMPT
+            "BATCH_ARCHITECT_SYSTEM_PROMPT", BATCH_ARCHITECT_SYSTEM_PROMPT
         ).format(extra_system_prompt=extra),
         ("single", "coarse"): lambda extra: prompt_registry.get(
-            "ARCHITECT_AGENT_SYSTEM_PROMPT", ARCHITECT_AGENT_SYSTEM_PROMPT
+            "BATCH_ARCHITECT_SYSTEM_PROMPT", BATCH_ARCHITECT_SYSTEM_PROMPT
         ).format(extra_system_prompt=extra),
         ("tooler", "granular"): lambda extra: prompt_registry.get(
             "ARCHITECT_AGENT_TOOLER_SYSTEM_PROMPT", ARCHITECT_AGENT_TOOLER_SYSTEM_PROMPT
@@ -425,10 +509,18 @@ class ArchitectAgent:
 
         size = max(1, int(batch_size or 20))
         max_llm_calls = max(0, int(getattr(config, "ingest_janitor_max_llm_calls", 2)))
-        llm_calls = 0
-        for i in range(0, len(need), size):
-            if llm_calls >= max_llm_calls:
-                remaining = len(need) - i
+        from collections import deque
+
+        from src.core.saving.ingest_limits import invocation_limits, is_size_error
+
+        batches = deque(
+            (need[i : i + size], False) for i in range(0, len(need), size)
+        )
+        logical_calls = 0
+        while batches:
+            batch, is_subdivision = batches.popleft()
+            if not is_subdivision and logical_calls >= max_llm_calls:
+                remaining = len(batch) + sum(len(remaining) for remaining, _ in batches)
                 print(
                     "[DEBUG (run_batched_janitor)]: janitor LLM budget exhausted "
                     f"max_calls={max_llm_calls}; dropping remaining ambiguous={remaining}"
@@ -438,7 +530,8 @@ class ArchitectAgent:
                         f"janitor_budget_exhausted:{remaining}"
                     )
                 break
-            batch = need[i : i + size]
+            if not is_subdivision:
+                logical_calls += 1
             input_rels = [
                 _ArchitectAgentRelationship(
                     tip=rel.tip,
@@ -448,21 +541,28 @@ class ArchitectAgent:
                     properties=getattr(rel, "properties", {}) or {},
                     **(
                         {"amount": rel.amount}
-                        if getattr(rel, "amount", None)
+                        if getattr(rel, "amount", None) is not None
                         else {}
                     ),
                 )
                 for rel in batch
             ]
-            response = janitor_agent.run_atomic_janitor(
-                input_relationships=input_rels,
-                text=text,
-                targeting=targeting,
-                brain_id=brain_id,
-                timeout=300,
-                max_retries=3,
-            )
-            llm_calls += 1
+            try:
+                response = janitor_agent.run_atomic_janitor(
+                    input_relationships=input_rels,
+                    text=text,
+                    targeting=targeting,
+                    brain_id=brain_id,
+                    timeout=300,
+                    max_retries=3,
+                )
+            except Exception as exc:
+                if invocation_limits.get() is None or not is_size_error(exc) or len(batch) <= 1:
+                    raise
+                middle = len(batch) // 2
+                batches.appendleft((batch[middle:], True))
+                batches.appendleft((batch[:middle], True))
+                continue
             if cost_ledger is not None:
                 cost_ledger.janitor_ran += 1
 
@@ -526,7 +626,7 @@ class ArchitectAgent:
                         properties=getattr(rel, "properties", {}) or {},
                         **(
                             {"amount": getattr(rel, "amount", None)}
-                            if getattr(rel, "amount", None)
+                            if getattr(rel, "amount", None) is not None
                             else {}
                         ),
                     )
@@ -684,8 +784,15 @@ class ArchitectAgent:
             raise ValueError(
                 f"Unsupported architect configuration: type={type_}, mode={mode}"
             )
-        return self._SYSTEM_PROMPT_BUILDERS[key](resolved_extra_system_prompt)
+        from src.constants.prompts.concept_policy import apply_node_policy_to_prompt
+        from src.core.saving.node_policy import get_active_node_policy
 
+        return apply_node_policy_to_prompt(
+            self._SYSTEM_PROMPT_BUILDERS[key](resolved_extra_system_prompt),
+            get_active_node_policy(),
+        )
+
+    @routing_stage("architect")
     def run(
         self,
         text: str,
@@ -742,7 +849,7 @@ class ArchitectAgent:
             messages_list.append(
                 {
                     "role": "user",
-                    "content": prompt_registry.get(
+                    "content": resolve_agent_prompt(
                         "ARCHITECT_AGENT_CREATE_RELATIONSHIPS_PROMPT",
                         ARCHITECT_AGENT_CREATE_RELATIONSHIPS_PROMPT,
                     ).format(
@@ -970,7 +1077,7 @@ class ArchitectAgent:
                 name=rel.name,
                 description=rel.description,
                 properties=getattr(rel, "properties", {}) or {},
-                **({"amount": rel.amount} if getattr(rel, "amount", None) else {}),
+                **({"amount": rel.amount} if getattr(rel, "amount", None) is not None else {}),
             )
             for rel in relationships
         ]
@@ -1041,7 +1148,7 @@ class ArchitectAgent:
                             properties=getattr(rel, "properties", {}),
                             **(
                                 {"amount": getattr(rel, "amount", None)}
-                                if getattr(rel, "amount", None)
+                                if getattr(rel, "amount", None) is not None
                                 else {}
                             ),
                         )
@@ -1120,7 +1227,7 @@ class ArchitectAgent:
                         properties=getattr(rel, "properties", {}),
                         **(
                             {"amount": getattr(rel, "amount", None)}
-                            if getattr(rel, "amount", None)
+                            if getattr(rel, "amount", None) is not None
                             else {}
                         ),
                     )
@@ -1141,6 +1248,7 @@ class ArchitectAgent:
         )
         return wrong_relationships, janitor_new_entities
 
+    @routing_stage("architect")
     def run_structured(
         self,
         text: str,
@@ -1247,7 +1355,7 @@ class ArchitectAgent:
                     "role": "user",
                     "content": fix_content
                     if fix_content is not None
-                    else prompt_registry.get(
+                    else resolve_agent_prompt(
                         "STRUCTURED_ARCHITECT_AGENT_CREATE_RELATIONSHIPS_PROMPT",
                         STRUCTURED_ARCHITECT_AGENT_CREATE_RELATIONSHIPS_PROMPT,
                     ).format(
@@ -1475,7 +1583,7 @@ class ArchitectAgent:
             if not wrong_relationships or janitor_iteration >= max_janitor_iterations:
                 break
 
-            fix_content = prompt_registry.get(
+            fix_content = resolve_agent_prompt(
                 "STRUCTURED_ARCHITECT_AGENT_FIX_RELATIONSHIPS_PROMPT",
                 STRUCTURED_ARCHITECT_AGENT_FIX_RELATIONSHIPS_PROMPT,
             ).format(
@@ -1528,6 +1636,7 @@ class ArchitectAgent:
             relationships=relationships_to_persist,
         )
 
+    @routing_stage("architect")
     def run_batch_extract(
         self,
         text: str,
@@ -1572,10 +1681,9 @@ class ArchitectAgent:
             mode=mode,
         )
 
-        entity_payload = [
-            strip_properties([entity.model_dump(mode="json")])[0]
-            for entity in entities
-        ]
+        entity_payload, scout_alias_to_uuid = compact_scout_entity_prompt_payloads(
+            entities
+        )
         targeting_block = (
             f"""
 The information is related to the following node; connect relationships to it
@@ -1638,21 +1746,29 @@ Description: {targeting.description}
             response = _with_timeout()
             schema_calls += 1
             structured = response.get("structured_response")
+            if isinstance(structured, BatchExtractResponse):
+                return structured
             if isinstance(structured, dict):
                 try:
-                    structured = BatchExtractResponse.model_validate(structured)
+                    return BatchExtractResponse.model_validate(structured)
                 except Exception:
-                    structured = None
-            if structured is None:
-                fallback = parse_structured_from_messages(
-                    response.get("messages", []), BatchExtractResponse
-                )
-                structured = fallback
-            if structured is None:
-                structured = BatchExtractResponse(relationships=[], new_nodes=[])
-            return structured
+                    from src.core.agents.core.schema_utils import salvage_model_list_fields
 
-        primary_prompt = prompt_registry.get(
+                    salvaged = salvage_model_list_fields(
+                        BatchExtractResponse, structured
+                    )
+                    if salvaged is not None:
+                        return salvaged
+            fallback = parse_structured_from_messages(
+                response.get("messages", []), BatchExtractResponse
+            )
+            if fallback is not None:
+                return fallback
+            return BatchExtractResponse(relationships=[], new_nodes=[])
+
+        from src.constants.prompts.concept_policy import resolve_agent_prompt
+
+        primary_prompt = resolve_agent_prompt(
             "BATCH_ARCHITECT_EXTRACT_PROMPT",
             BATCH_ARCHITECT_EXTRACT_PROMPT,
         ).format(
@@ -1660,22 +1776,30 @@ Description: {targeting.description}
             entities=entity_payload,
             targeting=targeting_block,
         )
-        extracted = _invoke(primary_prompt)
+        extracted = remap_batch_extract_aliases(
+            _invoke(primary_prompt), scout_alias_to_uuid
+        )
         validation = validate_batch_extract(
             extracted, source_text=text, scout_entities=entities
         )
         primary_validation = validation
 
-        if validation.rejected and schema_calls < max_schema_calls:
-            repair_prompt = prompt_registry.get(
+        if not validation.usable and schema_calls < max_schema_calls:
+            repair_errors = "\n".join(validation.reasons) or (
+                "schema extract was empty or unparseable; "
+                "emit at least one grounded relationship"
+            )
+            repair_prompt = resolve_agent_prompt(
                 "BATCH_ARCHITECT_REPAIR_PROMPT",
                 BATCH_ARCHITECT_REPAIR_PROMPT,
             ).format(
-                errors="\n".join(validation.reasons),
+                errors=repair_errors,
                 text=text,
                 entities=entity_payload,
             )
-            extracted = _invoke(repair_prompt)
+            extracted = remap_batch_extract_aliases(
+                _invoke(repair_prompt), scout_alias_to_uuid
+            )
             repair_calls += 1
             repaired_validation = validate_batch_extract(
                 extracted, source_text=text, scout_entities=entities
@@ -1729,7 +1853,7 @@ Description: {targeting.description}
                             "tail": rel.tail.model_dump(mode="json"),
                             "tip": rel.tip.model_dump(mode="json"),
                             "name": rel.name,
-                            "description": rel.description,
+                            "description": rel.description or rel.source_span,
                             "amount": rel.amount,
                             "properties": props,
                         }
@@ -1778,6 +1902,7 @@ Description: {targeting.description}
 
         return list(self.relationships_set) if self.relationships_set else accepted_rels
 
+    @routing_stage("architect")
     def run_tooler(
         self,
         text: str,
@@ -1859,7 +1984,7 @@ Description: {targeting.description}
             )
             content = ""
             if mode == "granular":
-                content = prompt_registry.get(
+                content = resolve_agent_prompt(
                     "ARCHITECT_AGENT_TOOLER_CREATE_RELATIONSHIPS_PROMPT",
                     ARCHITECT_AGENT_TOOLER_CREATE_RELATIONSHIPS_PROMPT,
                 ).format(
@@ -1878,7 +2003,7 @@ Description: {targeting.description}
                     ),
                 )
             if mode == "coarse":
-                content = prompt_registry.get(
+                content = resolve_agent_prompt(
                     "ARCHITECT_AGENT_COARSE_TOOLER_CREATE_RELATIONSHIPS_PROMPT",
                     ARCHITECT_AGENT_COARSE_TOOLER_CREATE_RELATIONSHIPS_PROMPT,
                 ).format(

@@ -7,11 +7,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from json_repair import repair_json
-from openai import AzureOpenAI, OpenAI
 from scipy.stats import kendalltau
 
 from beam.config import Settings
 from beam.prompts import LLM_EQUIVALENCE_SYSTEM, build_rubric_judge_prompt
+from bench_llm import make_chat_client
 
 
 @dataclass
@@ -34,18 +34,8 @@ class JudgeResult:
     total_tokens: int | None = None
 
 
-def _make_openai_client(settings: Settings) -> OpenAI | AzureOpenAI:
-    settings.require_judge_llm()
-    if settings.judge_azure_endpoint:
-        return AzureOpenAI(
-            api_key=settings.judge_api_key,
-            azure_endpoint=settings.judge_azure_endpoint,
-            api_version=settings.judge_azure_api_version,
-        )
-    kwargs: dict[str, Any] = {"api_key": settings.judge_api_key}
-    if settings.judge_base_url:
-        kwargs["base_url"] = settings.judge_base_url
-    return OpenAI(**kwargs)
+def _make_openai_client(settings: Settings) -> Any:
+    return make_chat_client(settings, role="judge")
 
 
 def parse_json_response(response: str) -> dict[str, Any]:
@@ -77,7 +67,7 @@ def parse_json_response(response: str) -> dict[str, Any]:
 
 
 def _chat(
-    client: OpenAI | AzureOpenAI,
+    client: Any,
     *,
     model_name: str,
     messages: list[dict[str, str]],

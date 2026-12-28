@@ -14,11 +14,11 @@ All harnesses talk to a running BrainAPI over HTTP only (no `src/` imports, exce
 
 ### LoCoMo
 
-Typical flow: `download` → `ingest` → `evaluate` → `report` via `./locomo.sh` or `.venv/bin/python -m locomo`.
+Typical flow: `download` → `ingest` → `evaluate` → `report` via `./locomo.sh` or `.venv/bin/python -m locomo`. Full-10 throwaway ingest uses `--brain-prefix locomobeat` so derived ids are `locomobeatconv26` etc. Never ingest into published `locomoconv26*` / `kimilocf9a` / `kimilocf9c`.
 
 ### LongMemEval
 
-Typical flow: `download` → `ingest` → `evaluate` → `report` via `./longmemeval.sh` or `.venv/bin/python -m longmemeval`. Protocol: `docs/research/09-longmemeval-protocol.md`.
+Typical flow: `download` → `ingest` → `evaluate` → `report` via `./longmemeval.sh` or `.venv/bin/python -m longmemeval`. Protocol: `docs/research/09-longmemeval-protocol.md`. LME-500 keeps **one logical brain per question** (`brain_id_for`); share physical Milvus with `MILVUS_SINGLE_DATABASE`. Do not dump 500 haystacks into one logical brain. `--brain` is throwaway single-question only. `--brain-prefix` namespaces A/B slices without collapsing questions onto one logical brain.
 
 ### RecSys
 
@@ -67,7 +67,7 @@ Typical flow: `download` → `ingest` → `evaluate` → `report` via `./beam.sh
 - Download sample 1 once `.env` exists: `./beam.sh download --size 10M` then `./beam.sh dataset-stats --size 10M` (read `n_turns` before any ETA). Ingest/eval still need live API + explicit go (`scripts/run_beam_10m_1_ingest_eval.sh`).
 - Ingest turns only — never probing questions, rubrics, or ideal answers.
 - Scoring: rubric LLM-judge (`judge_prompt_variant: beam-rubric-v1-question-aware`); headline = mean of 10 ability means; `event_ordering` uses `tau_norm`.
-- Brain IDs: `beam{size}{convid}` → e.g. `beam100k1`, `beam10m1`.
+- Brain IDs: `beam{size}{convid}` → e.g. `beam100k1`, `beam10m1`. Multi-chat throwaway ingest uses `--brain-prefix beambeat` (`beambeat1m1`), never `beam1m1clean` / `beam10m1clean`.
 - Protocol: [`docs/research/10-beam-protocol.md`](../docs/research/10-beam-protocol.md).
 - Ingest parallelism: prefer `--concurrency 2` (≤4); resume skips permanent embed-8192 fails. See protocol “Parallel ingest” + `scripts/run_beam_1m_1_ingest_eval.sh` / `scripts/run_beam_10m_1_ingest_eval.sh` (`BEAM_INGEST_CONCURRENCY`). Do not wipe live eval brains.
 

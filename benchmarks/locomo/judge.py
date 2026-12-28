@@ -6,10 +6,9 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from openai import AzureOpenAI, OpenAI
-
 from locomo.config import Settings
-from locomo.prompts import build_judge_messages
+from bench_llm import make_chat_client
+from locomo.prompts import JUDGE_PROTOCOL_STRICT, build_judge_messages
 
 
 @dataclass
@@ -24,37 +23,50 @@ class JudgeResult:
     total_tokens: int | None
 
 
-def _make_openai_client(settings: Settings) -> OpenAI | AzureOpenAI:
-    settings.require_judge_llm()
-    if settings.judge_azure_endpoint:
-        return AzureOpenAI(
-            api_key=settings.judge_api_key,
-            azure_endpoint=settings.judge_azure_endpoint,
-            api_version=settings.judge_azure_api_version,
-        )
-    kwargs: dict[str, Any] = {"api_key": settings.judge_api_key}
-    if settings.judge_base_url:
-        kwargs["base_url"] = settings.judge_base_url
-    return OpenAI(**kwargs)
+def _make_openai_client(settings: Settings) -> Any:
+    return make_chat_client(settings, role="judge")
+
+
+def _correct_from_payload(data: dict[str, Any]) -> tuple[bool, str] | None:
+    reason = str(data.get("reason") or data.get("reasoning") or "")
+    if "label" in data:
+        label = str(data.get("label") or "").strip().upper()
+        if label == "CORRECT":
+            return True, reason
+        if label == "WRONG":
+            return False, reason
+    if "correct" in data:
+        return bool(data.get("correct")), reason
+    return None
 
 
 def _parse_judge_payload(raw: str) -> tuple[bool, str]:
     text = raw.strip()
     try:
         data = json.loads(text)
-        return bool(data.get("correct")), str(data.get("reason", ""))
+        parsed = _correct_from_payload(data) if isinstance(data, dict) else None
+        if parsed is not None:
+            return parsed
     except json.JSONDecodeError:
         match = re.search(r"\{.*\}", text, re.DOTALL)
         if match:
             try:
                 data = json.loads(match.group(0))
-                return bool(data.get("correct")), str(data.get("reason", ""))
+                parsed = (
+                    _correct_from_payload(data) if isinstance(data, dict) else None
+                )
+                if parsed is not None:
+                    return parsed
             except json.JSONDecodeError:
                 pass
     lowered = text.lower()
     if '"correct": true' in lowered or "correct: true" in lowered:
         return True, text
+    if '"label": "correct"' in lowered:
+        return True, text
     if '"correct": false' in lowered or "correct: false" in lowered:
+        return False, text
+    if '"label": "wrong"' in lowered:
         return False, text
     return False, f"unparseable judge output: {text[:200]}"
 
@@ -67,11 +79,18 @@ def judge_answer(
     *,
     model: str | None = None,
     adversarial: bool = False,
+    protocol: str = JUDGE_PROTOCOL_STRICT,
+    category: int | None = None,
 ) -> JudgeResult:
     client = _make_openai_client(settings)
     model_name = model or settings.judge_model
     messages = build_judge_messages(
-        question, gold, prediction, adversarial=adversarial
+        question,
+        gold,
+        prediction,
+        adversarial=adversarial,
+        protocol=protocol,
+        category=category,
     )
     started = time.perf_counter()
     response = client.chat.completions.create(

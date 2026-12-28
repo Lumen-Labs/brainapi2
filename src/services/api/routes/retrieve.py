@@ -208,7 +208,7 @@ async def get_relationships(
         from_node_labels (Optional[str]): Comma-separated source node labels to filter.
         to_node_labels (Optional[str]): Comma-separated target node labels to filter.
         query_text (Optional[str]): Text to match against relationships or nodes.
-        query_search_target (Optional[str]): Target of the text query, such as "all", "source", or "target".
+        query_search_target (Optional[str]): Target of the text query: "all", "node_name" (source), "to_node_name" (target), "relationship_description", or "relationship_name".
         limit (int): Maximum number of relationships to return.
         skip (int): Number of relationships to skip.
         brain_id (str): Brain (dataset) identifier.
@@ -754,3 +754,8 @@ async def get_vectors_list(
     return await list_vectors_controller(
         store, brain_id, limit, skip, include_embeddings
     )
+
+
+# Keep versioned exploration routes on the existing authenticated retrieval surface.
+from src.services.api.routes.explore import explore_router
+retrieve_router.include_router(explore_router)

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from beam.config import ABILITY_NAMES
+from bench_tokens import summarize_reader_tokens
 
 
 def ability_score(row: dict[str, Any]) -> float | None:
@@ -72,6 +73,13 @@ def aggregate_answers(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "mean": mean_lat,
             "n": len(lat_sorted),
         },
+        "reader_tokens": summarize_reader_tokens(
+            [
+                float(row["reader_tokens"])
+                for row in rows
+                if row.get("reader_tokens") is not None
+            ]
+        ),
         "total_llm_tokens": total_tokens,
     }
 

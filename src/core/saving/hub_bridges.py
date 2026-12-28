@@ -71,12 +71,45 @@ def entity_event_memberships(
     return membership
 
 
+_MAX_EVENTS_PER_ENTITY_BRIDGE = 48
+
+
+def select_entity_event_ids(
+    event_ids: Sequence[str], max_events: int = _MAX_EVENTS_PER_ENTITY_BRIDGE
+) -> list[str]:
+    """Keep first, last, and evenly spaced interiors.
+
+    Product retrieve expands at most `cross_event_bridges=3` neighbors per
+    hub. A full C(n,2) clique for a 978-event "User" node is ingest time,
+    not Architect tokens, and a lexicographic prefix is a worse sample.
+    """
+    unique = sorted({str(e) for e in event_ids if str(e).strip()})
+    cap = max(2, int(max_events))
+    n = len(unique)
+    if n <= cap:
+        return unique
+    indexes: list[int] = []
+    for step in range(cap):
+        idx = int(round(step * (n - 1) / (cap - 1)))
+        if not indexes or indexes[-1] != idx:
+            indexes.append(idx)
+    used = set(indexes)
+    for idx in range(n):
+        if len(indexes) >= cap:
+            break
+        if idx not in used:
+            indexes.append(idx)
+            used.add(idx)
+    indexes.sort()
+    return [unique[i] for i in indexes]
+
+
 def bridges_from_memberships(
     membership: Mapping[str, Mapping[str, str]],
 ) -> list[HubBridge]:
     bridges: dict[tuple[str, str, str], HubBridge] = {}
     for entity_id, events in membership.items():
-        event_ids = sorted(str(e) for e in events.keys() if e)
+        event_ids = select_entity_event_ids(events.keys())
         if len(event_ids) < 2:
             continue
         entity_name = ""

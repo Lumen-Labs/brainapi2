@@ -8,19 +8,29 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 -----
 """
 
+import asyncio
 import os
-from fastapi import Request
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette import status
 
+from fastapi import Request
+from starlette import status
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from src.services.managed_keys import AccessError, scoped_token
 from src.services.api.console_static import is_console_path
 from src.services.api.errors import error_response
-from src.services.kg_agent.main import cache_adapter
+from src.services.api.middlewares.scoped import authorize_rest
 from src.services.data.main import data_adapter
+from src.utils.tokens import pat_matches
 
 
 class BrainPATMiddleware(BaseHTTPMiddleware):
-    excluded_prefixes: set[str] = {"/console", "/docs", "/redoc", "/demo"}
+    excluded_prefixes: set[str] = {
+        "/console",
+        "/docs",
+        "/redoc",
+        "/demo",
+        "/plugin-broker",
+    }
     auth_exempt_paths: set[str] = {
         "/health",
         "/openapi.json",
@@ -28,6 +38,15 @@ class BrainPATMiddleware(BaseHTTPMiddleware):
     }
 
     async def dispatch(self, request: Request, call_next):
+        try:
+            token = scoped_token(request.headers)
+            if token:
+                await authorize_rest(request, token)
+        except AccessError as exc:
+            return error_response(request, status_code=exc.status, detail=str(exc))
+        if token:
+            return await call_next(request)
+
         if request.method == "OPTIONS":
             return await call_next(request)
 
@@ -55,7 +74,7 @@ class BrainPATMiddleware(BaseHTTPMiddleware):
             )
         system_pat = os.getenv("BRAINPAT_TOKEN")
         if request.url.path.startswith("/system") or request.url.path == "/":
-            if brainpat == system_pat:
+            if pat_matches(brainpat, system_pat):
                 return await call_next(request)
             return error_response(
                 request,
@@ -73,26 +92,14 @@ class BrainPATMiddleware(BaseHTTPMiddleware):
                 message="A brain identifier is required.",
                 resolution="Send X-Brain-ID with the intended alphanumeric brain name.",
             )
-        cachepat_key = f"brainpat:{brain_id}"
-        if brainpat == system_pat:
+        if pat_matches(brainpat, system_pat):
             return await call_next(request)
         try:
-            cached_brainpat = cache_adapter.get(key=cachepat_key, brain_id="system")
-
-            # Logic --------------------------------------------------
-            if not cached_brainpat:
-                stored_brain = data_adapter.get_brain(name_key=brain_id)
-                if not stored_brain or stored_brain.pat != brainpat:
-                    return error_response(
-                        request,
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Invalid or missing BrainPAT header",
-                    )
-                cached_brainpat = stored_brain.pat
-                cache_adapter.set(
-                    key=cachepat_key, value=stored_brain.pat, brain_id="system"
-                )
-            elif cached_brainpat != brainpat:
+            # A stale cache entry must never authorize a rotated or deleted PAT.
+            stored_brain = await asyncio.to_thread(
+                data_adapter.get_brain, name_key=brain_id
+            )
+            if not stored_brain or not pat_matches(brainpat, stored_brain.pat):
                 return error_response(
                     request,
                     status_code=status.HTTP_401_UNAUTHORIZED,

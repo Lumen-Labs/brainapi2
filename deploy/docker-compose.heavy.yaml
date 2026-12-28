@@ -6,6 +6,7 @@ x-brainapi-common: &brainapi-common
     - ${BRAINAPI_ENV_FILE:?BRAINAPI_ENV_FILE is required}
   environment: &brainapi-environment
     ENV: production
+    BRAIN_PAT_ENCRYPTION_KEY: ${BRAIN_PAT_ENCRYPTION_KEY:?BRAIN_PAT_ENCRYPTION_KEY is required}
     PLUGIN_FAILURE_POLICY: ${PLUGIN_FAILURE_POLICY:-fail}
     REDIS_HOST: redis
     REDIS_PORT: "6379"

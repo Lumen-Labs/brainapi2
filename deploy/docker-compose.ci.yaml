@@ -1,6 +1,7 @@
 # CI-only provider override. This file is never part of a production deployment.
 x-ci-model-environment: &ci-model-environment
   BRAINPAT_TOKEN: ${BRAINPAT_TOKEN:?BRAINPAT_TOKEN is required}
+  BRAIN_PAT_ENCRYPTION_KEY: ${BRAIN_PAT_ENCRYPTION_KEY:?BRAIN_PAT_ENCRYPTION_KEY is required}
   LLM_SMALL_PROVIDER: openai
   LLM_LARGE_PROVIDER: openai
   EMBEDDINGS_PROVIDER: openai

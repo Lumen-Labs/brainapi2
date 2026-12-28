@@ -8,6 +8,36 @@ import httpx
 
 from beam.config import TERMINAL_TASK_STATUSES, Settings
 
+# In-flight Architect/persist stages. Soft wait timeout must not fail these:
+# a TimeoutError is recorded as `failed` and resume re-submits, doubling ingest tokens.
+SOFT_TIMEOUT_EXEMPT_STATUSES = frozenset(
+    {
+        "persisting",
+        "started",
+        "consolidating",
+        "source",
+        "enriching",
+        "embedding",
+        "processing",
+        "running",
+    }
+)
+
+
+def keep_waiting_after_soft_timeout(
+    status: str | None,
+    *,
+    elapsed_s: float,
+    timeout_s: float,
+    hard_timeout_s: float | None = None,
+) -> bool:
+    if elapsed_s <= timeout_s:
+        return True
+    cap = hard_timeout_s if hard_timeout_s is not None else timeout_s * 4.0
+    if elapsed_s > cap:
+        return False
+    return (status or "").strip().lower() in SOFT_TIMEOUT_EXEMPT_STATUSES
+
 
 @dataclass
 class TimedResult:
@@ -49,13 +79,14 @@ class BrainAPIClient:
         *,
         json: dict | None = None,
         params: dict | None = None,
+        headers: dict[str, str] | None = None,
     ) -> TimedResult:
         last_error: Exception | None = None
         for attempt in range(self.max_retries):
             started = time.perf_counter()
             try:
                 response = self._client.request(
-                    method, path, json=json, params=params
+                    method, path, json=json, params=params, headers=headers
                 )
                 latency_ms = (time.perf_counter() - started) * 1000
                 if response.status_code in (429, 500, 502, 503, 504):
@@ -78,6 +109,20 @@ class BrainAPIClient:
                 time.sleep(wait)
         raise RuntimeError(f"Request failed after retries: {method} {path}: {last_error}")
 
+    def create_brain(
+        self,
+        brain_id: str,
+        *,
+        ingest_node_policy: str | None = None,
+        ingest_pipeline_mode: str | None = None,
+    ) -> TimedResult:
+        body: dict[str, Any] = {"brain_id": brain_id}
+        if ingest_node_policy:
+            body["ingest_node_policy"] = ingest_node_policy
+        if ingest_pipeline_mode:
+            body["ingest_pipeline_mode"] = ingest_pipeline_mode
+        return self._request("POST", "/system/brains", json=body)
+
     def ingest_text(
         self,
         text: str,
@@ -86,6 +131,7 @@ class BrainAPIClient:
         observate_for: list[str] | None = None,
         preferred_extraction_entities: list[str] | None = None,
         source_timestamp: str | None = None,
+        group_tracking: str | None = None,
     ) -> TimedResult:
         body = {
             "data": {"data_type": "text", "text_data": text},
@@ -102,6 +148,8 @@ class BrainAPIClient:
         }
         if source_timestamp:
             body["source_timestamp"] = source_timestamp
+        if group_tracking:
+            body["group_tracking"] = group_tracking
         return self._request("POST", "/ingest/", json=body)
 
     def get_task(self, task_id: str, brain_id: str) -> TimedResult:
@@ -126,23 +174,36 @@ class BrainAPIClient:
                     data=result.data,
                     latency_ms=(time.perf_counter() - started) * 1000,
                 )
-            if time.perf_counter() - started > timeout_s:
+            elapsed_s = time.perf_counter() - started
+            if not keep_waiting_after_soft_timeout(
+                status,
+                elapsed_s=elapsed_s,
+                timeout_s=timeout_s,
+            ):
                 raise TimeoutError(
                     f"Task {task_id} did not finish within {timeout_s}s "
                     f"(last status={status})"
                 )
             time.sleep(poll_interval_s)
 
+    def get_ingest_group(self, group_tracking: str, brain_id: str) -> TimedResult:
+        return self._request(
+            "GET",
+            f"/meta/ingest-groups/{group_tracking}",
+            params={"brain_id": brain_id},
+            headers={"X-Brain-ID": brain_id},
+        )
+
     def retrieve_context(
         self,
         text: str,
         brain_id: str,
         *,
-        historical_limit: int = 10,
-        max_passages: int = 8,
+        historical_limit: int = 16,
+        max_passages: int = 16,
         max_facts: int = 40,
         apply_fact_filter: bool = True,
-        use_ppr: bool = False,
+        use_ppr: bool = True,
         sufficiency_retry: bool = False,
         cross_event_bridges: int = 3,
     ) -> TimedResult:

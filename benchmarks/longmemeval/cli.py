@@ -21,7 +21,17 @@ from longmemeval.dataset import (
     resolve_variant_settings,
 )
 from longmemeval.evaluate import evaluate_questions
-from longmemeval.ingest import ensure_run_dir, ingest_questions, write_manifest
+from longmemeval.ingest import (
+    ensure_run_dir,
+    ingest_questions,
+    save_group_cost,
+    write_manifest,
+)
+from bench_group import (
+    group_tracking_from_run_id,
+    sanitize_brain_prefix,
+    sanitize_group_tracking,
+)
 from longmemeval.metrics import selftest_metrics, tokenize
 from longmemeval.prompts import ANSWER_SYSTEM
 from longmemeval.provenance import build_provenance
@@ -126,6 +136,14 @@ def cmd_ingest(args: argparse.Namespace, settings: Settings) -> int:
         question_types=question_types,
     )
     run_id, run_dir = ensure_run_dir(settings, args.run)
+    group_tracking = sanitize_group_tracking(args.group_tracking) or (
+        group_tracking_from_run_id(run_id, "lme")
+        if not args.no_group_tracking
+        else None
+    )
+    brain_prefix = sanitize_brain_prefix(args.brain_prefix)
+    if args.brain and brain_prefix:
+        raise SystemExit("--brain and --brain-prefix cannot be combined")
     write_manifest(
         run_dir,
         {
@@ -139,10 +157,29 @@ def cmd_ingest(args: argparse.Namespace, settings: Settings) -> int:
             "limit_sessions": args.limit_sessions,
             "dry_run": args.dry_run,
             "brainapi_url": settings.brainapi_url,
+            "brain_override": args.brain,
+            "brain_prefix": brain_prefix,
+            "group_tracking": group_tracking,
             **build_provenance(settings),
         },
     )
-    ingest_questions(
+    if not args.dry_run:
+        brain_ids = (
+            [args.brain]
+            if args.brain
+            else [
+                brain_id_for(str(q["question_id"]), prefix=brain_prefix)
+                for q in questions
+            ]
+        )
+        with BrainAPIClient(settings) as client:
+            for brain_id in dict.fromkeys(brain_ids):
+                try:
+                    client.create_brain(brain_id, ingest_node_policy="atomic")
+                    console.print(f"[dim]Ensured brain {brain_id} (atomic)[/dim]")
+                except Exception as exc:
+                    console.print(f"[dim]create_brain {brain_id}: {exc}[/dim]")
+    records = ingest_questions(
         settings,
         questions,
         run_dir=run_dir,
@@ -151,7 +188,25 @@ def cmd_ingest(args: argparse.Namespace, settings: Settings) -> int:
         dry_run=args.dry_run,
         resume=not args.no_resume,
         task_timeout_s=args.timeout,
+        brain_override=args.brain,
+        brain_prefix=brain_prefix,
+        group_tracking=group_tracking,
     )
+    if group_tracking and not args.dry_run:
+        brain_ids = [record.brain_id for record in records] or (
+            [args.brain]
+            if args.brain
+            else [
+                brain_id_for(str(q["question_id"]), prefix=brain_prefix)
+                for q in questions
+            ]
+        )
+        save_group_cost(
+            settings,
+            run_dir=run_dir,
+            group_tracking=group_tracking,
+            brain_ids=brain_ids,
+        )
     console.print(f"[green]Run directory:[/green] {run_dir}")
     return 0
 
@@ -208,6 +263,9 @@ def cmd_evaluate(args: argparse.Namespace, settings: Settings) -> int:
         question_types=question_types,
     )
     run_id, run_dir = ensure_run_dir(settings, args.run)
+    brain_prefix = sanitize_brain_prefix(args.brain_prefix)
+    if args.brain and brain_prefix:
+        raise SystemExit("--brain and --brain-prefix cannot be combined")
     if settings.judge_shares_answer_family:
         console.print(
             f"[yellow]Warning: judge model ({settings.judge_model}) is the same "
@@ -225,12 +283,14 @@ def cmd_evaluate(args: argparse.Namespace, settings: Settings) -> int:
             "concurrency": args.concurrency,
             "limit": args.limit,
             "brainapi_url": settings.brainapi_url,
+            "brain_override": args.brain,
+            "brain_prefix": brain_prefix,
             **build_provenance(settings),
             "historical_limit": args.historical_limit,
             "max_passages": args.max_passages,
             "max_facts": args.max_facts,
             "apply_fact_filter": not args.no_fact_filter,
-            "use_ppr": args.use_ppr,
+            "use_ppr": not bool(getattr(args, "no_ppr", False)),
             "sufficiency_retry": args.sufficiency_retry,
         },
     )
@@ -244,8 +304,10 @@ def cmd_evaluate(args: argparse.Namespace, settings: Settings) -> int:
         max_passages=args.max_passages,
         max_facts=args.max_facts,
         apply_fact_filter=not args.no_fact_filter,
-        use_ppr=args.use_ppr,
+        use_ppr=not bool(getattr(args, "no_ppr", False)),
         sufficiency_retry=args.sufficiency_retry,
+        brain_override=args.brain,
+        brain_prefix=brain_prefix,
     )
     report = write_report(run_dir)
     print_report_table(report)
@@ -353,6 +415,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_ingest.add_argument("--dry-run", action="store_true")
     p_ingest.add_argument("--no-resume", action="store_true")
     p_ingest.add_argument("--timeout", type=float, default=900.0)
+    p_ingest.add_argument(
+        "--brain",
+        default=None,
+        help="Override the derived brain id (single --question-id only)",
+    )
+    p_ingest.add_argument(
+        "--brain-prefix",
+        default=None,
+        help="Alphanumeric namespace for derived brain ids (multi-question throwaway)",
+    )
+    p_ingest.add_argument(
+        "--group-tracking",
+        default=None,
+        help="Ingest-cost rollup key (default: sanitized --run id)",
+    )
+    p_ingest.add_argument(
+        "--no-group-tracking",
+        action="store_true",
+        help="Do not stamp group_tracking on ingest requests",
+    )
     p_ingest.set_defaults(func=cmd_ingest)
 
     p_answer = sub.add_parser("answer-once", help="Retrieve + answer one question")
@@ -372,12 +454,32 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--limit", type=int, default=None)
     p_eval.add_argument("--concurrency", type=int, default=2)
     p_eval.add_argument("--no-resume", action="store_true")
-    p_eval.add_argument("--historical-limit", type=int, default=10)
-    p_eval.add_argument("--max-passages", type=int, default=8)
+    p_eval.add_argument("--historical-limit", type=int, default=16)
+    p_eval.add_argument("--max-passages", type=int, default=16)
     p_eval.add_argument("--max-facts", type=int, default=40)
     p_eval.add_argument("--no-fact-filter", action="store_true")
-    p_eval.add_argument("--use-ppr", action="store_true")
+    p_eval.add_argument(
+        "--use-ppr",
+        action="store_true",
+        default=True,
+        help="Enable PPR re-ranking (default on; use --no-ppr to disable)",
+    )
+    p_eval.add_argument(
+        "--no-ppr",
+        action="store_true",
+        help="Disable PPR re-ranking",
+    )
     p_eval.add_argument("--sufficiency-retry", action="store_true")
+    p_eval.add_argument(
+        "--brain",
+        default=None,
+        help="Override the derived brain id (single --question-id only)",
+    )
+    p_eval.add_argument(
+        "--brain-prefix",
+        default=None,
+        help="Alphanumeric namespace for derived brain ids (multi-question throwaway)",
+    )
     p_eval.set_defaults(func=cmd_evaluate)
 
     p_report = sub.add_parser("report", help="Rebuild report from a run directory")

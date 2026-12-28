@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
@@ -17,6 +18,25 @@ from locomo.dataset import brain_id_for, iter_ingest_units
 
 console = Console()
 _write_lock = threading.Lock()
+_GROUP_TRACKING_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+
+
+def group_tracking_from_run_id(run_id: str) -> str:
+    key = re.sub(r"[^A-Za-z0-9._:-]+", "-", str(run_id or "")).strip("-._:")[:128]
+    return key or "locomo"
+
+
+def sanitize_group_tracking(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if not _GROUP_TRACKING_RE.fullmatch(text):
+        raise SystemExit(
+            "group_tracking must be 1-128 characters matching [A-Za-z0-9._:-]"
+        )
+    return text
 
 
 @dataclass
@@ -60,14 +80,30 @@ def append_jsonl(path: Path, row: dict[str, Any]) -> None:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+def _latest_rows(ingest_path: Path) -> dict[str, dict[str, Any]]:
+    last: dict[str, dict[str, Any]] = {}
+    for row in load_jsonl(ingest_path):
+        key = f"{row.get('sample_id')}::{row.get('unit_id')}"
+        last[key] = row
+    return last
+
+
 def completed_unit_ids(ingest_path: Path) -> set[str]:
     done = set()
-    for row in load_jsonl(ingest_path):
+    for key, row in _latest_rows(ingest_path).items():
         status = row.get("status")
         if status in {"completed", "partial_failed", "dry_run"}:
-            key = f"{row.get('sample_id')}::{row.get('unit_id')}"
             done.add(key)
     return done
+
+
+def submitted_unit_tasks(ingest_path: Path) -> dict[str, str]:
+    pending: dict[str, str] = {}
+    for key, row in _latest_rows(ingest_path).items():
+        task_id = row.get("task_id")
+        if row.get("status") == "submitted" and task_id:
+            pending[key] = str(task_id)
+    return pending
 
 
 def ingest_samples(
@@ -82,18 +118,23 @@ def ingest_samples(
     resume: bool = True,
     task_timeout_s: float = 900.0,
     brain_override: str | None = None,
+    brain_prefix: str | None = None,
+    group_tracking: str | None = None,
 ) -> list[IngestRecord]:
     run_dir.mkdir(parents=True, exist_ok=True)
     ingest_path = run_dir / "ingest.jsonl"
     already_done = completed_unit_ids(ingest_path) if resume else set()
+    pending_tasks = submitted_unit_tasks(ingest_path) if resume else {}
 
     if brain_override and len(samples) > 1:
         raise SystemExit("--brain can only be used with a single --sample")
+    if brain_override and brain_prefix:
+        raise SystemExit("--brain and --brain-prefix cannot be combined")
 
     jobs: list[dict[str, Any]] = []
     for sample in samples:
         sample_id = str(sample["sample_id"])
-        brain_id = brain_override or brain_id_for(sample_id)
+        brain_id = brain_override or brain_id_for(sample_id, prefix=brain_prefix)
         for unit in iter_ingest_units(
             sample, granularity=granularity, limit_sessions=limit_sessions
         ):
@@ -105,6 +146,7 @@ def ingest_samples(
                     "sample_id": sample_id,
                     "brain_id": brain_id,
                     "unit": unit,
+                    "task_id": pending_tasks.get(key),
                 }
             )
 
@@ -140,15 +182,41 @@ def ingest_samples(
             return record
 
         with BrainAPIClient(settings) as client:
+            task_id = job.get("task_id")
+            submit_latency_ms = None
             try:
-                submitted = client.ingest_text(
-                    unit["text"],
-                    job["brain_id"],
-                    source_timestamp=unit.get("source_timestamp"),
-                )
-                task_id = (submitted.data or {}).get("task_id")
                 if not task_id:
-                    raise RuntimeError(f"No task_id in ingest response: {submitted.data}")
+                    submitted = client.ingest_text(
+                        unit["text"],
+                        job["brain_id"],
+                        source_timestamp=unit.get("source_timestamp"),
+                        group_tracking=group_tracking,
+                    )
+                    task_id = (submitted.data or {}).get("task_id")
+                    submit_latency_ms = submitted.latency_ms
+                    if not task_id:
+                        raise RuntimeError(
+                            f"No task_id in ingest response: {submitted.data}"
+                        )
+                    append_jsonl(
+                        ingest_path,
+                        asdict(
+                            IngestRecord(
+                                sample_id=job["sample_id"],
+                                brain_id=job["brain_id"],
+                                unit_id=unit["unit_id"],
+                                session_key=unit["session_key"],
+                                task_id=task_id,
+                                status="submitted",
+                                error=None,
+                                submit_latency_ms=submit_latency_ms,
+                                wait_latency_ms=None,
+                                granularity=granularity,
+                                dry_run=False,
+                                timestamp=_utc_now(),
+                            )
+                        ),
+                    )
                 waited = client.wait_for_task(
                     task_id, job["brain_id"], timeout_s=task_timeout_s
                 )
@@ -166,7 +234,7 @@ def ingest_samples(
                     task_id=task_id,
                     status=status,
                     error=error,
-                    submit_latency_ms=submitted.latency_ms,
+                    submit_latency_ms=submit_latency_ms,
                     wait_latency_ms=waited.latency_ms,
                     granularity=granularity,
                     dry_run=False,
@@ -182,10 +250,10 @@ def ingest_samples(
                     brain_id=job["brain_id"],
                     unit_id=unit["unit_id"],
                     session_key=unit["session_key"],
-                    task_id=None,
+                    task_id=task_id,
                     status="failed",
                     error=str(exc),
-                    submit_latency_ms=None,
+                    submit_latency_ms=submit_latency_ms,
                     wait_latency_ms=None,
                     granularity=granularity,
                     dry_run=False,
@@ -231,3 +299,30 @@ def write_manifest(run_dir: Path, manifest: dict[str, Any]) -> None:
     if "created_at" not in existing:
         existing["created_at"] = _utc_now()
     path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+
+
+def write_group_cost(
+    settings: Settings,
+    *,
+    run_dir: Path,
+    group_tracking: str,
+    brain_ids: list[str],
+) -> Path | None:
+    if not group_tracking or not brain_ids:
+        return None
+    payload: dict[str, Any] = {
+        "group_tracking": group_tracking,
+        "brains": {},
+        "updated_at": _utc_now(),
+    }
+    with BrainAPIClient(settings) as client:
+        for brain_id in dict.fromkeys(brain_ids):
+            try:
+                result = client.get_ingest_group(group_tracking, brain_id)
+                payload["brains"][brain_id] = result.data
+            except Exception as exc:
+                payload["brains"][brain_id] = {"error": str(exc)}
+    path = run_dir / "group_cost.json"
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    console.print(f"[green]Group cost:[/green] {path}")
+    return path

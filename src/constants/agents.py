@@ -8,9 +8,12 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 -----
 """
 
-from pydantic import BaseModel, Field
-from typing import Literal, Optional, List, Tuple
+from pydantic import BaseModel, BeforeValidator, Field, field_validator
+from typing import Annotated, Literal, Optional, List, Tuple
+import math
 import uuid
+
+_ALLOWED_POLARITY = frozenset({"positive", "negative", "neutral"})
 
 
 class ArchitectAgentEntity(BaseModel):
@@ -31,6 +34,16 @@ class ArchitectAgentEntity(BaseModel):
         default="neutral",
         description="The polarity of the entity.",
     )
+
+    @field_validator("polarity", mode="before")
+    @classmethod
+    def coerce_polarity(cls, value):
+        if value is None or value == "":
+            return "neutral"
+        text = str(value).strip().lower()
+        if text in _ALLOWED_POLARITY:
+            return text
+        return "neutral"
 
 
 class _ArchitectAgentNew(BaseModel):
@@ -59,6 +72,20 @@ class ArchitectAgentNew(BaseModel):
     description: Optional[str] = None
 
 
+def _relationship_amount(value):
+    """Keep numeric quantities and omit malformed model-generated amounts."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+RelationshipAmount = Annotated[Optional[float], BeforeValidator(_relationship_amount)]
+
+
 class _ArchitectAgentRelationship(BaseModel):
     """
     Architect agent relationship.
@@ -73,9 +100,9 @@ class _ArchitectAgentRelationship(BaseModel):
     tip: ArchitectAgentEntity = Field(
         description="The DESTINATION of the relationship (the object/target where the arrow points, e.g. the Event in 'Actor --MADE--> Event')."
     )
-    amount: Optional[float] = Field(
+    amount: RelationshipAmount = Field(
         default=None,
-        description="The amount of the relationship.",
+        description="A numeric quantity only. Use null when a quantity cannot be expressed as one number.",
     )
 
 

@@ -41,6 +41,18 @@ def count_source_tokens(text: str) -> tuple[int, str, bool]:
     return max(1, len(text) // 4), "estimate/chars_div_4", True
 
 
+def clip_source_text(text: str, max_tokens: int) -> str:
+    if max_tokens <= 0 or not text:
+        return ""
+    enc = _get_cl100k_encoding()
+    if enc is None:
+        return text[: max(1, max_tokens * 4)]
+    token_ids = enc.encode(text)
+    if len(token_ids) <= max_tokens:
+        return text
+    return enc.decode(token_ids[:max_tokens])
+
+
 @dataclass
 class StageCost:
     input_tokens: int = 0
@@ -114,6 +126,10 @@ class IngestCostLedger:
     architect_schema_calls: int = 0
     architect_repair_calls: int = 0
     escalate_reasons: list[str] = field(default_factory=list)
+    scout_list_sizes: list[int] = field(default_factory=list)
+    node_kind_histogram: dict[str, int] = field(default_factory=dict)
+    type_named_dropped: int = 0
+    ingest_node_policy: str = "atomic"
 
     def stage(self, name: str) -> StageCost:
         return getattr(self, name)
@@ -140,6 +156,36 @@ class IngestCostLedger:
             self.architect_escalations += 1
             if reason:
                 self.escalate_reasons.append(reason)
+
+    def record_scout_list(self, size: int) -> None:
+        self.scout_list_sizes.append(int(size or 0))
+
+    def record_node_kind_histogram(self, histogram: Optional[dict[str, Any]]) -> None:
+        for key, value in (histogram or {}).items():
+            count = int(value or 0)
+            if key == "type_named_dropped":
+                self.type_named_dropped += count
+                continue
+            self.node_kind_histogram[key] = (
+                self.node_kind_histogram.get(key, 0) + count
+            )
+
+    @property
+    def scout_list_size_median(self) -> Optional[float]:
+        if not self.scout_list_sizes:
+            return None
+        ordered = sorted(self.scout_list_sizes)
+        n = len(ordered)
+        mid = n // 2
+        if n % 2:
+            return float(ordered[mid])
+        return (ordered[mid - 1] + ordered[mid]) / 2.0
+
+    @property
+    def tokens_per_1k_source_chars(self) -> Optional[float]:
+        if self.source_chars <= 0:
+            return None
+        return round(self.total_llm_tokens / (self.source_chars / 1000.0), 3)
 
     @property
     def llm_source_multiplier(self) -> Optional[float]:
@@ -206,6 +252,11 @@ class IngestCostLedger:
         self.architect_schema_calls += other.architect_schema_calls
         self.architect_repair_calls += other.architect_repair_calls
         self.escalate_reasons.extend(other.escalate_reasons)
+        self.scout_list_sizes.extend(other.scout_list_sizes)
+        self.record_node_kind_histogram(other.node_kind_histogram)
+        self.type_named_dropped += other.type_named_dropped
+        if other.ingest_node_policy:
+            self.ingest_node_policy = other.ingest_node_policy
 
     def to_dict(self) -> dict[str, Any]:
         stages = {
@@ -251,6 +302,12 @@ class IngestCostLedger:
                 if self.architect_units
                 else None
             ),
+            "scout_list_sizes": list(self.scout_list_sizes),
+            "scout_list_size_median": self.scout_list_size_median,
+            "node_kind_histogram": dict(self.node_kind_histogram),
+            "type_named_dropped": self.type_named_dropped,
+            "ingest_node_policy": self.ingest_node_policy,
+            "tokens_per_1k_source_chars": self.tokens_per_1k_source_chars,
         }
 
     @classmethod
@@ -296,6 +353,16 @@ class IngestCostLedger:
         reasons = data.get("escalate_reasons") or []
         if isinstance(reasons, list):
             ledger.escalate_reasons = [str(r) for r in reasons]
+        sizes = data.get("scout_list_sizes") or []
+        if isinstance(sizes, list):
+            ledger.scout_list_sizes = [int(v or 0) for v in sizes]
+        histogram = data.get("node_kind_histogram") or {}
+        if isinstance(histogram, dict):
+            ledger.node_kind_histogram = {
+                str(k): int(v or 0) for k, v in histogram.items()
+            }
+        ledger.type_named_dropped = int(data.get("type_named_dropped") or 0)
+        ledger.ingest_node_policy = str(data.get("ingest_node_policy") or "atomic")
         return ledger
 
 
@@ -383,6 +450,13 @@ def estimate_tokens(text: str) -> int:
 @contextmanager
 def track_stage(ledger: IngestCostLedger, name: str) -> Iterator[StageCost]:
     stage = ledger.stage(name)
+    from src.core.saving.pipeline_runtime import _stage
+    token_name = _stage.set(name)
+    from src.core.saving.pipeline_runtime import _context
+    context = _context.get()
+    if context and context.get("section_id"):
+        from src.core.saving.ingest_manifest import update_section
+        update_section(context["brain_id"], context["task_id"], "started", stage=name)
     token_stage = _active_stage.set(stage)
     token_ledger = _active_ledger.set(ledger)
     started = time.perf_counter()
@@ -390,6 +464,7 @@ def track_stage(ledger: IngestCostLedger, name: str) -> Iterator[StageCost]:
         yield stage
     finally:
         stage.latency_ms += (time.perf_counter() - started) * 1000.0
+        _stage.reset(token_name)
         _active_stage.reset(token_stage)
         _active_ledger.reset(token_ledger)
 

@@ -14,6 +14,7 @@ from typing import Dict, List, Literal, Optional, Tuple
 from src.adapters.interfaces.graph import GraphClient, PredicateWithFlowKey
 from src.constants.embeddings import Vector
 from src.constants.kg import (
+    GraphSummary,
     IdentificationParams,
     Node,
     NodeDict,
@@ -31,6 +32,8 @@ from src.core.search.traverse import (
     MAX_TRAVERSE_HOPS,
     flatten_neighborhood,
 )
+from src.config import config
+from src.core.saving.janitor_hops import cap_first_degree, cap_second_degree
 from src.utils.normalization.list_reduction import reduce_list
 from src.utils.similarity.vectors import cosine_similarity
 
@@ -150,6 +153,15 @@ class GraphAdapter:
         Add nodes to the graph.
         """
         return self.graph.add_nodes(nodes, brain_id, identification_params, metadata)
+
+    def batch_writes(self, brain_id: str):
+        from contextlib import nullcontext
+
+        graph = self.graph
+        method = getattr(graph, "batch_writes", None) if graph is not None else None
+        if method is None:
+            return nullcontext()
+        return method(brain_id)
 
     def add_relationship(
         self,
@@ -446,6 +458,15 @@ class GraphAdapter:
         """
         return self.graph.get_graph_node_properties(brain_id)
 
+    def get_graph_summary(self, brain_id: str = "default") -> GraphSummary:
+        """
+        Count nodes, relationships, nodes per label and relationships per type for the specified brain.
+
+        Returns:
+            GraphSummary: Totals plus per-label and per-type counts, sorted by count descending.
+        """
+        return self.graph.get_graph_summary(brain_id)
+
     def update_node(
         self,
         uuid: str,
@@ -649,6 +670,12 @@ class GraphAdapter:
             ]
             all_filtered_fd_uuids.update(filtered_uuids)
 
+        hop_limit = int(getattr(config, "janitor_hop_top_k", 0) or 0)
+        if hop_limit > 0:
+            filtered_fd_by_origin, all_filtered_fd_uuids = cap_first_degree(
+                filtered_fd_by_origin, limit=hop_limit
+            )
+
         all_sd_nodes = (
             self.get_neighbors(list(all_filtered_fd_uuids), brain_id=brain_id)
             if len(all_filtered_fd_uuids) > 0
@@ -704,12 +731,17 @@ class GraphAdapter:
                     description=from_node.description,
                 )
 
-                second_degree = [
-                    (flatten_pred(sd[0]), flatten_node(sd[1]))
+                kept_sd = [
+                    sd
                     for sd in sd_list
                     if sd[1].uuid in reduced_uuids
                     and sd[1].uuid not in exclude_set
                     and sd[1].uuid != from_uuid
+                ]
+                if hop_limit > 0:
+                    kept_sd = cap_second_degree(kept_sd, limit=hop_limit)
+                second_degree = [
+                    (flatten_pred(sd[0]), flatten_node(sd[1])) for sd in kept_sd
                 ]
 
                 node_hops.append(
@@ -815,12 +847,28 @@ class GraphAdapter:
         return self.graph.get_nexts_by_flow_key(predicates, brain_id)
 
     def get_triples_by_uuid(
-        self, uuids: list[str], brain_id: str
+        self,
+        uuids: list[str],
+        brain_id: str,
+        rel_types: list[str] | None = None,
     ) -> List[Tuple[Node, Predicate, Node]]:
         """
         Get triples by its UUIDs.
         """
-        return self.graph.get_triples_by_uuid(uuids, brain_id)
+        return self.graph.get_triples_by_uuid(
+            uuids, brain_id, rel_types=rel_types
+        )
+
+    def nodes_and_edges_citing(
+        self,
+        brain_id: str,
+        chunk_ids: list[str],
+        edge_uuids: list[str] | None = None,
+    ):
+        method = getattr(self.graph, "nodes_and_edges_citing", None)
+        if method is None:
+            return [], []
+        return method(brain_id, chunk_ids, edge_uuids or [])
 
     def remove_nodes(self, uuids: list[str], brain_id: str = "default") -> list[Node]:
         """
@@ -885,6 +933,14 @@ class GraphAdapter:
         if listing is None:
             return []
         return list(listing(brain_id) or [])
+
+    def page_nodes(self, brain_id: str = "default", *, limit: int = 500, offset: int = 0) -> list:
+        return self.graph.page_nodes(brain_id, limit=limit, offset=offset)
+
+    def page_relationships(
+        self, brain_id: str = "default", *, limit: int = 500, offset: int = 0
+    ) -> list:
+        return self.graph.page_relationships(brain_id, limit=limit, offset=offset)
 
 
 _graph_adapter = GraphAdapter()

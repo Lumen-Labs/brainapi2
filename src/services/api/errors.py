@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
@@ -11,6 +12,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, JsonValue
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from src.lib.telemetry import capture_exception, own_response, should_report_http
 
 
 class ErrorInfo(BaseModel):
@@ -134,11 +137,30 @@ def error_response(
     )
 
 
+def _detail_code(detail: Any) -> str | None:
+    if isinstance(detail, Mapping):
+        for key in ("code", "error"):
+            value = detail.get(key)
+            if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_]+", value):
+                return value
+    if isinstance(detail, str) and re.fullmatch(r"[A-Za-z0-9_]+", detail):
+        return detail
+    return None
+
+
+def http_exception_code(exc: StarletteHTTPException) -> str:
+    return _detail_code(exc.detail) or _STATUS_DEFAULTS.get(exc.status_code, _STATUS_DEFAULTS[500])[0]
+
+
 def install_error_handlers(app: FastAPI) -> None:
     """Install handlers for framework, validation, and unexpected exceptions."""
 
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+        own_response()
+        code = http_exception_code(exc)
+        if should_report_http(exc.status_code, code):
+            capture_exception(exc, status=exc.status_code, code=code)
         return error_response(
             request,
             status_code=exc.status_code,
@@ -151,6 +173,7 @@ def install_error_handlers(app: FastAPI) -> None:
         request: Request,
         exc: RequestValidationError,
     ):
+        own_response()
         return error_response(
             request,
             status_code=422,
@@ -158,7 +181,9 @@ def install_error_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(Exception)
-    async def unexpected_exception_handler(request: Request, _exc: Exception):
+    async def unexpected_exception_handler(request: Request, exc: Exception):
+        own_response()
+        capture_exception(exc, status=500, code="INTERNAL_ERROR")
         return error_response(
             request,
             status_code=500,

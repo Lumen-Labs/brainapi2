@@ -75,8 +75,12 @@ class IngestionOrchestrationCollectionTests(unittest.TestCase):
             tip=ArchitectAgentEntity(uuid="b", name="Widget", type="PRODUCT"),
         )
 
+        from src.core.agents.scout_agent import ScoutEntity
+
         scout = MagicMock()
-        scout.run.return_value = MagicMock(entities=[])
+        scout._run_chunk.return_value = MagicMock(
+            entities=[ScoutEntity(name="Alice", type="PERSON", description="A person")]
+        )
         architect = MagicMock()
         architect.session_id = "sess-1"
         architect.take_pending_relationships.return_value = [rel]

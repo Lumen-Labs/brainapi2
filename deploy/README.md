@@ -16,6 +16,11 @@ Choose **heavy** or **light** when bringing up a new deployment.
 
 ## Quick start
 
+Set `BRAIN_PAT_ENCRYPTION_KEY` to 32 random bytes encoded in standard base64.
+Keep it in the deployment secret store across restarts and restores. For an
+existing registry, complete the [offline migration](../docs/brain-pat-storage.md)
+before starting the new services.
+
 ```bash
 # 1. Copy a profile template outside the repository and replace every secret.
 install -m 600 deploy/env.light.example /etc/brainapi/light.env
@@ -79,6 +84,39 @@ running stack, a profile/image mismatch, a checksum mismatch, or any non-empty
 target volume. Use a documented maintenance window and retain the generated
 manifest with the release artifacts. Light backups include the system registry
 plus an individual custom-format dump for every `brain_*` PostgreSQL database.
+
+### Export and import one brain
+
+On the light profile, the API can export a single brain while the stack runs
+and import it into this or another light server. Files use the open
+[Brain Archive Format](https://github.com/Lumen-Labs/brain-archive-format).
+All calls need the system key.
+
+```bash
+curl -X POST -H "BrainPAT: $BRAINPAT_TOKEN" \
+  https://HOST/system/brains/BRAIN/exports
+curl -H "BrainPAT: $BRAINPAT_TOKEN" https://HOST/system/exports/TASK_ID
+curl -H "BrainPAT: $BRAINPAT_TOKEN" -o BRAIN.brain \
+  https://HOST/system/exports/TASK_ID/download
+
+curl -X POST -H "BrainPAT: $BRAINPAT_TOKEN" \
+  -H "Content-Type: application/octet-stream" --upload-file BRAIN.brain \
+  "https://HOST/system/imports?brain_id=NEW_BRAIN"
+curl -H "BrainPAT: $BRAINPAT_TOKEN" https://HOST/system/imports/TASK_ID
+```
+
+- An export is readable by anyone who has the file. It never contains access
+  keys; an imported brain gets a new one.
+- An import creates a new brain and refuses a name that is in use. The brain
+  stays hidden until every record matches the archive.
+- If the server uses another embedding model, the import stops. Add
+  `&reembed=true` to embed every text again, which your provider charges for.
+- Ingestion history is not exported, so "purge this import" does not work for
+  data ingested before the export.
+- Exports and imports share the worker with ingestion, so they wait for running
+  ingestion tasks and the other way round.
+- Files are deleted after `BACKUP_RETENTION_HOURS` (24). Uploads are limited by
+  `BACKUP_MAX_UPLOAD_BYTES` and by `client_max_body_size` in nginx (both 10 GB).
 
 ## Production validation
 

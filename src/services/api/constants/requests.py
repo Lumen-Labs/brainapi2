@@ -8,9 +8,18 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 -----
 """
 
-from typing import Any, Dict, List, Literal, Optional, Tuple, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
+from urllib.parse import urlparse, urlsplit
 
-from pydantic import BaseModel, Field, field_serializer, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    StringConstraints,
+    ValidationInfo,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from src.constants.data import Observation, PartialNode, PartialPredicate, TextChunk
 from src.constants.kg import (
@@ -21,6 +30,7 @@ from src.constants.kg import (
     Relationship,
 )
 from src.constants.tasks.ingestion import IngestionTaskArgs
+from src.core.saving.ingest_groups import InvalidGroupTracking, normalize_group_tracking
 from src.core.search.entity_info import MatchPath
 
 
@@ -28,6 +38,77 @@ class IngestionRequestBody(IngestionTaskArgs):
     """
     Request body for the ingestion endpoint.
     """
+
+
+class IngestionUrlRequestBody(BaseModel):
+    progressive: bool = False
+
+    url: str = Field(description="Public https URL to crawl.")
+    max_pages: int = Field(
+        default=10,
+        ge=1,
+        le=999,
+        description="Maximum pages to crawl. Each cleaned page becomes one ingest job.",
+    )
+    allowed_domains: List[str] = Field(
+        default_factory=list,
+        description="Extra eTLD+1 hosts to include, max 20.",
+    )
+    allowed_path_prefixes: list[
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=2048)]
+    ] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Case-sensitive pathname prefixes. The seed must match a prefix when provided.",
+    )
+    group_tracking: Optional[str] = Field(
+        default=None,
+        description="Optional ingest-cost rollup key for this request (1-128 chars, [A-Za-z0-9._:-]).",
+    )
+    skip_enrichment: bool = Field(
+        default=False,
+        description="Persist cleaned page text and embeddings only. Skip Scout/Architect.",
+    )
+
+    @field_validator("url")
+    @classmethod
+    def require_https_url(cls, value: str) -> str:
+        parsed = urlparse((value or "").strip())
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise ValueError("url must be a public https URL")
+        return (value or "").strip()
+
+    @field_validator("allowed_domains")
+    @classmethod
+    def validate_allowed_domains(cls, value: List[str]) -> List[str]:
+        if value is None:
+            return []
+        if len(value) > 20:
+            raise ValueError("allowed_domains accepts at most 20 hosts")
+        return [item.strip() for item in value if item and str(item).strip()]
+
+    @field_validator("allowed_path_prefixes")
+    @classmethod
+    def validate_allowed_path_prefixes(
+        cls, value: list[str], info: ValidationInfo
+    ) -> list[str]:
+        for prefix in value:
+            if not prefix.startswith("/") or any(char in prefix for char in "?#\\"):
+                raise ValueError("Use path prefixes like /docs without a host, query, or fragment")
+        if value and (url := info.data.get("url")):
+            path = urlsplit(url).path or "/"
+            prefixes = [prefix.rstrip("/") for prefix in value]
+            if not any(path == prefix or path.startswith(prefix + "/") for prefix in prefixes):
+                raise ValueError("The seed URL must match one allowed path prefix")
+        return value
+
+    @field_validator("group_tracking", mode="before")
+    @classmethod
+    def _normalize_group_tracking(cls, value: Any) -> Optional[str]:
+        try:
+            return normalize_group_tracking(value, strict=True)
+        except InvalidGroupTracking as exc:
+            raise ValueError(str(exc)) from exc
 
 
 class IngestionStructuredDataElement(BaseModel):
@@ -195,6 +276,18 @@ class IngestionStructuredRequestBody(BaseModel):
     brain_id: str = Field(
         default="default", description="The brain identifier to store the data in."
     )
+    group_tracking: Optional[str] = Field(
+        default=None,
+        description="Optional ingest-cost rollup key for this request (1-128 chars, [A-Za-z0-9._:-]).",
+    )
+
+    @field_validator("group_tracking", mode="before")
+    @classmethod
+    def _normalize_group_tracking(cls, value):
+        try:
+            return normalize_group_tracking(value, strict=True)
+        except InvalidGroupTracking as exc:
+            raise ValueError(str(exc)) from exc
 
     @field_validator("anchor", mode="before")
     @classmethod
@@ -336,12 +429,28 @@ class RetrieveNeighborsWithIdentificationParamsRequestBody(BaseModel):
     )
 
 
+class MergeBrainsRequest(BaseModel):
+    """Request body for merging two brains into a new brain."""
+
+    brain_a: str
+    brain_b: str
+    output_brain_id: str
+
+
 class CreateBrainRequest(BaseModel):
     """
     Request body for the create brain endpoint.
     """
 
     brain_id: str
+    ingest_node_policy: Optional[str] = Field(
+        default=None,
+        description="Pinned at creation. Defaults to server INGEST_NODE_POLICY. Cannot be changed later or overridden per ingest request.",
+    )
+    ingest_pipeline_mode: Optional[str] = Field(
+        default=None,
+        description="Optional pinned pipeline mode for a fresh A/B brain.",
+    )
 
 
 class AddEntityRequest(BaseModel):
@@ -483,7 +592,15 @@ class GetContextResponse(BaseModel):
     text_context: str
     triples: List[GetContextTriple]
     historical_context: List[str] = []
+    historical_context_ids: List[Optional[str]] = Field(
+        default_factory=list,
+        description="Stable text chunk or structured data id for each historical_context entry, index-aligned.",
+    )
     source_passages: List[str] = []
+    source_passage_ids: List[Optional[str]] = Field(
+        default_factory=list,
+        description="Stable text chunk id for each source_passages entry, index-aligned.",
+    )
     graph_session_ids: Optional[List[str]] = None
     temporal_conflicts: Optional[List[dict[str, Any]]] = None
     paths: Optional[List[dict[str, Any]]] = None

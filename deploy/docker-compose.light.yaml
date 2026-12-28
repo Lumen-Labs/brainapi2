@@ -6,6 +6,7 @@ x-brainapi-common: &brainapi-common
     - ${BRAINAPI_ENV_FILE:?BRAINAPI_ENV_FILE is required}
   environment: &brainapi-environment
     ENV: production
+    BRAIN_PAT_ENCRYPTION_KEY: ${BRAIN_PAT_ENCRYPTION_KEY:?BRAIN_PAT_ENCRYPTION_KEY is required}
     PLUGIN_FAILURE_POLICY: ${PLUGIN_FAILURE_POLICY:-fail}
     REDIS_HOST: redis
     REDIS_PORT: "6379"
@@ -16,6 +17,9 @@ x-brainapi-common: &brainapi-common
     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
     POSTGRES_SYSTEM_DATABASE: ${POSTGRES_SYSTEM_DATABASE:-brainapi}
     POSTGRES_MAINTENANCE_DATABASE: postgres
+    BACKUPS_DIR: /app/backups
+    BACKUP_RETENTION_HOURS: ${BACKUP_RETENTION_HOURS:-24}
+    BACKUP_MAX_UPLOAD_BYTES: ${BACKUP_MAX_UPLOAD_BYTES:-10737418240}
     BRAINAPI_PLUGINS: ${BRAINAPI_PLUGINS:-}
     PLUGIN_REGISTRY_URL: ${PLUGIN_REGISTRY_URL:-}
     PLUGIN_PUBLISHER_ID: ${PLUGIN_PUBLISHER_ID:-}
@@ -90,6 +94,9 @@ services:
   brainapi:
     <<: *brainapi-common
     command: [-m, uvicorn, src.services.api.app:app, --host, 0.0.0.0, --port, "8000", --workers, "1", --timeout-keep-alive, "30", --limit-concurrency, "50"]
+    volumes:
+      - brainapi-plugins:/app/plugins
+      - brainapi-backups:/app/backups
     depends_on:
       redis: {condition: service_healthy}
       postgres: {condition: service_healthy}
@@ -106,6 +113,9 @@ services:
   brainapi-worker:
     <<: *brainapi-common
     command: [-m, celery, -A, src.workers.app, worker, --loglevel=info, --pool=threads, --without-gossip, --without-mingle, --concurrency=1, --max-tasks-per-child=50]
+    volumes:
+      - brainapi-plugins:/app/plugins
+      - brainapi-backups:/app/backups
     depends_on:
       redis: {condition: service_healthy}
       postgres: {condition: service_healthy}
@@ -151,3 +161,4 @@ volumes:
   redis-data:
   postgres-data:
   brainapi-plugins:
+  brainapi-backups:

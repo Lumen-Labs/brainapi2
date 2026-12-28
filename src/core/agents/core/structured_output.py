@@ -98,18 +98,23 @@ def parse_structured_output(
             return effective.model_validate(parsed)
         return TypeAdapter(effective).validate_python(parsed)
     except ValidationError:
-        list_field = get_single_list_field_name(effective)
-        if (
-            list_field
-            and isinstance(parsed, dict)
-            and len(parsed) == 1
-            and isinstance(parsed.get(list_field), list)
-        ):
-            fallback = validate_list_response_fallback(
-                effective, list_field, parsed[list_field]
-            )
+        if isinstance(parsed, dict):
+            from src.core.agents.core.schema_utils import salvage_model_list_fields
+
+            fallback = salvage_model_list_fields(effective, parsed)
             if fallback is not None:
                 return fallback
+            list_field = get_single_list_field_name(effective)
+            if (
+                list_field
+                and len(parsed) == 1
+                and isinstance(parsed.get(list_field), list)
+            ):
+                fallback = validate_list_response_fallback(
+                    effective, list_field, parsed[list_field]
+                )
+                if fallback is not None:
+                    return fallback
         raise
     return None
 
@@ -129,6 +134,11 @@ def finalize_structured_response(
             return effective.model_validate(structured_response)
         return TypeAdapter(effective).validate_python(structured_response)
     except ValidationError:
+        from src.core.agents.core.schema_utils import salvage_model_list_fields
+
+        fallback = salvage_model_list_fields(effective, structured_response)
+        if fallback is not None:
+            return fallback
         list_field = get_single_list_field_name(effective)
         if (
             list_field

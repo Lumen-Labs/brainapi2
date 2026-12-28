@@ -210,22 +210,36 @@ def _traverse_graph_sync(
     try:
         if not guard_brainpat(auth_token_var.get(), brain_id):
             return "Unauthorized"
-        if direction not in {"in", "out", "both"}:
-            return "Error: direction must be in, out, or both"
-        result = graph_adapter.traverse_graph(
-            brain_id=brain_id,
-            start_uuid=start_uuid or None,
-            start_name=start_name or None,
-            start_labels=start_labels,
-            depth=depth,
-            rel_types=rel_types,
-            node_labels=node_labels,
-            direction=direction,
-            limit=limit,
-        )
-        return json.dumps(result, default=str)
+        return _traversal_data(brain_id, start_uuid, start_name, start_labels, depth, rel_types, node_labels, direction, limit)
     except Exception as e:
         return f"Error traversing graph: {e}"
+
+
+def _traversal_data(
+    brain_id: str,
+    start_uuid: str,
+    start_name: str,
+    start_labels: list[str] | None,
+    depth: int,
+    rel_types: list[str] | None,
+    node_labels: list[str] | None,
+    direction: str,
+    limit: int,
+) -> Any:
+    if direction not in {"in", "out", "both"}:
+        return "Error: direction must be in, out, or both"
+    result = graph_adapter.traverse_graph(
+        brain_id=brain_id,
+        start_uuid=start_uuid or None,
+        start_name=start_name or None,
+        start_labels=start_labels,
+        depth=depth,
+        rel_types=rel_types,
+        node_labels=node_labels,
+        direction=direction,
+        limit=limit,
+    )
+    return json.dumps(result, default=str)
 
 
 @mcp.tool()
@@ -286,18 +300,22 @@ def _search_semantically_sync(query: str, brain_id: str) -> Any:
     try:
         if not guard_brainpat(auth_token_var.get(), brain_id):
             return "Unauthorized"
-        query_embedding = embeddings_adapter.embed_text(query)
-        data_vectors = vector_search.search_nodes(
-            query_embedding.embeddings,
-            brain_id=brain_id,
-            k=5,
-        )
-        triplets = graph_adapter.get_event_centric_neighbors(
-            [v.metadata.get("uuid") for v in data_vectors], brain_id=brain_id
-        )
-        return triplets
+        return _semantic_data(query, brain_id)
     except Exception as e:
         return f"Error executing graph operation: {e}"
+
+
+def _semantic_data(query: str, brain_id: str) -> Any:
+    query_embedding = embeddings_adapter.embed_text(query)
+    data_vectors = vector_search.search_nodes(
+        query_embedding.embeddings,
+        brain_id=brain_id,
+        k=5,
+    )
+    triplets = graph_adapter.get_event_centric_neighbors(
+        [v.metadata.get("uuid") for v in data_vectors], brain_id=brain_id
+    )
+    return triplets
 
 
 @mcp.tool()

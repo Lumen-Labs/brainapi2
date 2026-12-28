@@ -256,5 +256,91 @@ class GraphProvenanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(name.startswith("passages") for name in stage_names))
 
 
+class PassageIdTests(unittest.IsolatedAsyncioTestCase):
+    async def test_source_passage_ids_align_with_passages(self):
+        from src.services.api.controllers import retrieve as retrieve_mod
+
+        chunks = [
+            TextChunk(id="chunk-3", text="Session id: session_3. Graph evidence."),
+            TextChunk(id="chunk-dup", text="Passage one."),
+        ]
+        with _stubbed_adapters(
+            retrieve_mod,
+            [_fact(chunk_ids=["chunk-3"])],
+            chunks=chunks,
+            passages=[
+                ("p1", 0.1, "Passage one."),
+                ("p2", 0.2, "Passage two."),
+            ],
+        ):
+            response = await retrieve_mod.get_context(
+                GetContextRequestBody(
+                    text="Alice", brain_id="brain-a", max_facts=5, max_passages=5
+                )
+            )
+
+        self.assertEqual(
+            response.source_passages,
+            [
+                "Passage one.",
+                "Passage two.",
+                "Session id: session_3. Graph evidence.",
+            ],
+        )
+        self.assertEqual(response.source_passage_ids, ["p1", "p2", "chunk-3"])
+        self.assertEqual(response.historical_context, [])
+        self.assertEqual(response.historical_context_ids, [])
+        self.assertEqual(response.triples[0].source_chunk_ids, ["chunk-3"])
+
+    async def test_passage_ids_follow_max_passages_truncation(self):
+        from src.services.api.controllers import retrieve as retrieve_mod
+
+        with _stubbed_adapters(
+            retrieve_mod,
+            [],
+            passages=[(f"p{i}", 0.1 * i, f"Passage {i}.") for i in range(5)],
+        ):
+            response = await retrieve_mod.get_context(
+                GetContextRequestBody(
+                    text="Alice", brain_id="brain-a", max_passages=2
+                )
+            )
+
+        self.assertEqual(len(response.source_passages), 2)
+        self.assertEqual(
+            len(response.source_passage_ids), len(response.source_passages)
+        )
+        self.assertTrue(all(response.source_passage_ids))
+
+    async def test_historical_fallback_ids_cover_chunks_and_structured_data(self):
+        from src.constants.data import StructuredData
+        from src.services.api.controllers import retrieve as retrieve_mod
+
+        with _stubbed_adapters(retrieve_mod, [], passages=[]) as mock_data:
+            mock_data.get_last_text_chunks.return_value = [
+                TextChunk(id="chunk-old", text="Older note.")
+            ]
+            mock_data.get_last_structured_data.return_value = [
+                StructuredData(id="sd-1", data={"k": "v"}, types=["T"]),
+                StructuredData(id="sd-empty", data={}, types=["T"]),
+            ]
+            response = await retrieve_mod.get_context(
+                GetContextRequestBody(text="Alice", brain_id="brain-a")
+            )
+
+        self.assertEqual(response.historical_context, ["Older note.", '{"k": "v"}'])
+        self.assertEqual(response.historical_context_ids, ["chunk-old", "sd-1"])
+
+    def test_new_id_fields_are_additive_with_empty_defaults(self):
+        from src.services.api.constants.requests import GetContextResponse
+
+        legacy = GetContextResponse(text_context="", triples=[])
+        self.assertEqual(legacy.source_passage_ids, [])
+        self.assertEqual(legacy.historical_context_ids, [])
+        dumped = legacy.model_dump()
+        self.assertIn("source_passages", dumped)
+        self.assertIn("source_passage_ids", dumped)
+
+
 if __name__ == "__main__":
     unittest.main()

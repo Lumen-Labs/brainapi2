@@ -120,6 +120,14 @@ class PersonalizedPageRankTests(unittest.TestCase):
         self.assertGreater(scores["seed"], scores["far"])
         self.assertGreater(scores["a"], scores["far"])
 
+    def test_ppr_dangling_nodes_stay_linear(self):
+        adjacency = {"seed": ["a"], "a": ["seed"]}
+        for index in range(2500):
+            adjacency[f"iso{index}"] = []
+        scores = personalized_pagerank(adjacency, {"seed": 1.0}, iterations=20)
+        self.assertGreater(scores["seed"], scores["iso0"])
+        self.assertGreater(scores["a"], scores["iso100"])
+
 
 class ScoutChunkingTests(unittest.TestCase):
     def test_chunk_text_splits_long_input(self):

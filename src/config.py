@@ -19,7 +19,7 @@ from pathlib import Path
 _project_root = Path(__file__).resolve().parent.parent
 _env_name = os.getenv("ENV")
 _env_path = _project_root / f".env{'.' + _env_name if _env_name else ''}"
-dotenv.load_dotenv(dotenv_path=_env_path)
+dotenv.load_dotenv(dotenv_path=_env_path, override=bool(_env_name))
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +39,15 @@ def validate_pipeline_mode(mode: str | None) -> Literal["lightweight", "accurate
             f"Invalid PIPELINE_MODE: {mode!r}. Expected 'lightweight' or 'accurate'."
         )
     return mode
+
+
+def validate_ingest_node_policy(value: str | None) -> Literal["atomic", "concept"]:
+    normalized = (value or "atomic").strip().lower()
+    if normalized not in ("atomic", "concept"):
+        raise ValueError(
+            f"Invalid INGEST_NODE_POLICY: {value!r}. Expected 'atomic' or 'concept'."
+        )
+    return normalized  # type: ignore[return-value]
 
 
 def validate_ingest_architect_mode(
@@ -271,16 +280,25 @@ class GCPConfig:
 
 class BedrockConfig:
     def __init__(self):
-        self.region = os.getenv("BEDROCK_REGION")
-        self.access_key_id = os.getenv("BEDROCK_ACCESS_KEY_ID")
-        self.secret_access_key = os.getenv("BEDROCK_SECRET_ACCESS_KEY")
-        self.session_token = os.getenv("BEDROCK_SESSION_TOKEN")
+        self.region = os.getenv("BEDROCK_REGION") or os.getenv("AWS_REGION") or "us-east-1"
+        self.access_key_id = os.getenv("BEDROCK_ACCESS_KEY_ID") or None
+        self.secret_access_key = os.getenv("BEDROCK_SECRET_ACCESS_KEY") or None
+        self.session_token = os.getenv("BEDROCK_SESSION_TOKEN") or None
         self.small_llm_model = os.getenv("BEDROCK_SMALL_LLM_MODEL")
         self.large_llm_model = os.getenv("BEDROCK_LARGE_LLM_MODEL")
         self.embedding_model = os.getenv("BEDROCK_EMBEDDING_MODEL")
+        self.aws_profile = os.getenv("BEDROCK_AWS_PROFILE") or os.getenv("AWS_PROFILE")
+        self.reasoning_effort = os.getenv("BEDROCK_REASONING_EFFORT", "none")
+        self.max_tokens = int(os.getenv("BEDROCK_MAX_TOKENS", "8192"))
+        self.chat_provider = os.getenv("BEDROCK_CHAT_PROVIDER", "openai")
 
     def _validate_auth(self):
-        if [self.region, self.access_key_id, self.secret_access_key].count(None) > 0:
+        if not self.region:
+            raise ValueError("Bedrock region is not set")
+        has_keys = bool(self.access_key_id) and bool(self.secret_access_key)
+        if not has_keys and not (self.access_key_id or self.secret_access_key):
+            return
+        if not has_keys:
             raise ValueError("Bedrock authentication is not complete")
 
     def validate_llm(self, require_large: bool):
@@ -322,6 +340,7 @@ class Neo4jConfig:
         self.port = os.getenv("NEO4J_PORT")
         self.username = os.getenv("NEO4J_USERNAME")
         self.password = os.getenv("NEO4J_PASSWORD")
+        self.single_database = os.getenv("NEO4J_SINGLE_DATABASE") or None
 
         if [self.host, self.port, self.username, self.password].count(None) > 0:
             raise ValueError("Neo4j configuration is not complete")
@@ -387,6 +406,7 @@ class MilvusConfig:
         self.port = int(port_str) if port_str else None
         self.uri = os.getenv("MILVUS_URI")
         self.token = os.getenv("MILVUS_TOKEN")
+        self.single_database = os.getenv("MILVUS_SINGLE_DATABASE") or None
         if [self.host, self.port].count(None) > 0 and [self.uri, self.token].count(
             None
         ) > 0:
@@ -502,7 +522,7 @@ class SpacyConfig:
 
     def __init__(self):
         self.keep_models_in_memory = (
-            os.getenv("SPACY_KEEP_MODELS_IN_MEMORY", "false") == "true"
+            os.getenv("SPACY_KEEP_MODELS_IN_MEMORY", "true") == "true"
         )
 
 
@@ -653,6 +673,16 @@ class Config:
         )
         self.run_observations = os.getenv("RUN_OBSERVATIONS", "false") == "true"
         self.janitor_batch_size = int(os.getenv("JANITOR_BATCH_SIZE", "20"))
+        self.janitor_hop_top_k = int(os.getenv("JANITOR_HOP_TOP_K", "24"))
+        self.ingest_node_policy: Literal["atomic", "concept"] = (
+            validate_ingest_node_policy(os.getenv("INGEST_NODE_POLICY", "atomic"))
+        )
+        self.ingest_concept_soft_merge = (
+            os.getenv("INGEST_CONCEPT_SOFT_MERGE", "false") == "true"
+        )
+        self.ingest_max_new_tokens = int(os.getenv("INGEST_MAX_NEW_TOKENS", "0"))
+        if self.ingest_max_new_tokens < 0:
+            raise ValueError("INGEST_MAX_NEW_TOKENS must be zero or a positive integer")
         self.ingest_janitor_max_llm_calls = int(
             os.getenv("INGEST_JANITOR_MAX_LLM_CALLS", "2")
         )
@@ -682,7 +712,7 @@ class Config:
             os.getenv("INGEST_ARCHITECT_DENSE_ENTITY_THRESHOLD", "12")
         )
         self.ingest_architect_dense_max_chars = int(
-            os.getenv("INGEST_ARCHITECT_DENSE_MAX_CHARS", "1200")
+            os.getenv("INGEST_ARCHITECT_DENSE_MAX_CHARS", "4000")
         )
         self.ingest_architect_prior_context: Literal[
             "auto", "scratchpad", "raw"
@@ -695,6 +725,14 @@ class Config:
         self.docparser_endpoint = os.getenv("DOCPARSER_ENDPOINT")
         self.docparser_token = os.getenv("DOCPARSER_TOKEN")
         self.app_host = os.getenv("APP_HOST")
+        self.crawler_provider = os.getenv("CRAWLER_PROVIDER", "lumen").strip().lower()
+        self.lumen_crawler_key = (os.getenv("LUMEN_CRAWLER_KEY") or "").strip()
+        self.lumen_crawler_endpoint = (
+            os.getenv("LUMEN_CRAWLER_ENDPOINT") or "https://crawler.lumen-labs.ai"
+        ).rstrip("/")
+        self.crawler_poll_timeout_seconds = int(
+            os.getenv("CRAWLER_POLL_TIMEOUT_SECONDS", "900")
+        )
         self.pipeline_mode: Literal["lightweight", "accurate"] = validate_pipeline_mode(
             os.getenv("PIPELINE_MODE", "accurate")
         )
@@ -743,6 +781,12 @@ class Config:
             bm25_k1=self.search_bm25_k1,
             bm25_b=self.search_bm25_b,
         )
+
+    @property
+    def crawler_is_configured(self) -> bool:
+        if self.crawler_provider == "lumen":
+            return bool(self.lumen_crawler_key)
+        return False
 
     def search_fts_regconfig_for_brain(self, brain_id: str) -> str | None:
         bid = (brain_id or "").strip()

@@ -8,7 +8,7 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 -----
 """
 
-from typing import List, Literal, Tuple
+from typing import Any, List, Literal, Optional, Tuple
 from src.adapters.interfaces.data import DataClient, SearchResult
 from src.constants.data import Brain, KGChanges, Observation, StructuredData, TextChunk
 
@@ -35,6 +35,32 @@ class DataAdapter:
         """
         return self.data.save_text_chunk(text_chunk=text_chunk, brain_id=brain_id)
 
+    def delete_text_chunks(self, ids: List[str], brain_id: str = "default") -> None:
+        self.data.delete_text_chunks(ids, brain_id)
+
+    def set_text_chunk_task_ids(
+        self, chunk_id: str, task_ids: List[str], brain_id: str = "default"
+    ) -> None:
+        self.data.set_text_chunk_task_ids(chunk_id, task_ids, brain_id)
+
+    def delete_observations(
+        self,
+        ids: List[str],
+        brain_id: str = "default",
+        resource_ids: Optional[List[str]] = None,
+    ) -> None:
+        self.data.delete_observations(ids, brain_id, resource_ids)
+
+    def delete_structured_data(self, structured_id: str, brain_id: str = "default") -> None:
+        self.data.delete_structured_data(structured_id, brain_id)
+
+    def mark_text_chunks_superseded(
+        self, ids: List[str], superseded_at: str, brain_id: str = "default"
+    ) -> None:
+        self.data.mark_text_chunks_superseded(
+            ids=ids, superseded_at=superseded_at, brain_id=brain_id
+        )
+
     def save_observations(
         self, observations: List[Observation], brain_id: str = "default"
     ) -> List[Observation]:
@@ -43,11 +69,28 @@ class DataAdapter:
         """
         return self.data.save_observations(observations=observations, brain_id=brain_id)
 
-    def search(self, text: str, brain_id: str = "default") -> SearchResult:
+    def search(
+        self,
+        text: str,
+        brain_id: str = "default",
+        limit: int = 10,
+        whole_word: bool = False,
+    ) -> SearchResult:
         """
         Search data by text and return a list of text chunks and observations.
         """
-        return self.data.search(text=text, brain_id=brain_id)
+        try:
+            return self.data.search(
+                text=text,
+                brain_id=brain_id,
+                limit=limit,
+                whole_word=whole_word,
+            )
+        except TypeError:
+            try:
+                return self.data.search(text=text, brain_id=brain_id, limit=limit)
+            except TypeError:
+                return self.data.search(text=text, brain_id=brain_id)
 
     def search_bm25(
         self, text: str, brain_id: str = "default", limit: int = 10
@@ -95,11 +138,20 @@ class DataAdapter:
             structured_data=structured_data, brain_id=brain_id
         )
 
-    def create_brain(self, name_key: str) -> Brain:
+    def create_brain(
+        self,
+        name_key: str,
+        ingest_node_policy: str | None = None,
+        ingest_pipeline_mode: str | None = None,
+    ) -> Brain:
         """
         Create a new brain in the data client.
         """
-        return self.data.create_brain(name_key=name_key)
+        return self.data.create_brain(
+            name_key=name_key,
+            ingest_node_policy=ingest_node_policy,
+            ingest_pipeline_mode=ingest_pipeline_mode,
+        )
 
     def get_brain(self, name_key: str) -> Brain:
         """
@@ -112,6 +164,22 @@ class DataAdapter:
         Get a brain from the data client by its PAT.
         """
         return self.data.get_brain_by_pat(pat=pat)
+
+    def update_brain_pat(self, name_key: str, pat: str) -> Brain | None:
+        """
+        Replace a brain's PAT in the data client.
+        """
+        return self.data.update_brain_pat(name_key=name_key, pat=pat)
+
+    def set_brain_enabled_plugins(
+        self, name_key: str, plugins: List[str]
+    ) -> Brain | None:
+        """
+        Replace the brain's enabled plugin names in the data client.
+        """
+        return self.data.set_brain_enabled_plugins(
+            name_key=name_key, plugins=plugins
+        )
 
     def get_brains_list(self) -> List[Brain]:
         """
@@ -285,3 +353,38 @@ class DataAdapter:
         Get the last structured data from the data client.
         """
         return self.data.get_last_structured_data(brain_id=brain_id, limit=limit)
+
+    def credit_ingest_group(
+        self,
+        brain_id: str,
+        group_tracking: str,
+        task_id: str,
+        status: str,
+        cost: Optional[dict[str, Any]] = None,
+    ) -> bool:
+        return self.data.credit_ingest_group(
+            brain_id=brain_id,
+            group_tracking=group_tracking,
+            task_id=task_id,
+            status=status,
+            cost=cost,
+        )
+
+    def get_ingest_group(
+        self, brain_id: str, group_tracking: str
+    ) -> Optional[dict[str, Any]]:
+        return self.data.get_ingest_group(
+            brain_id=brain_id, group_tracking=group_tracking
+        )
+
+    def page_text_chunks(self, brain_id: str, *, limit: int, offset: int):
+        return self.data.page_text_chunks(brain_id, limit=limit, offset=offset)
+
+    def page_observations(self, brain_id: str, *, limit: int, offset: int):
+        return self.data.page_observations(brain_id, limit=limit, offset=offset)
+
+    def page_structured_data(self, brain_id: str, *, limit: int, offset: int):
+        return self.data.page_structured_data(brain_id, limit=limit, offset=offset)
+
+    def page_changelogs(self, brain_id: str, *, limit: int, offset: int):
+        return self.data.page_changelogs(brain_id, limit=limit, offset=offset)

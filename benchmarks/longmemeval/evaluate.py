@@ -19,6 +19,7 @@ from longmemeval.ingest import append_jsonl, load_jsonl
 from longmemeval.judge import judge_answer
 from longmemeval.prompts import enrich_paths_from_triples, flatten_path, flatten_triple
 from longmemeval.sota import merge_contexts, plan_gap_fill
+from bench_tokens import reader_tokens_from_context
 
 console = Console()
 _write_lock = threading.Lock()
@@ -59,6 +60,7 @@ class AnswerRecord:
     is_abstention: bool = False
     error: str | None = None
     timestamp: str = ""
+    reader_tokens: int | None = None
 
 
 def _utc_now() -> str:
@@ -159,22 +161,29 @@ def evaluate_questions(
     run_dir: Path,
     concurrency: int = 2,
     resume: bool = True,
-    historical_limit: int = 10,
-    max_passages: int = 8,
+    historical_limit: int = 16,
+    max_passages: int = 16,
     max_facts: int = 40,
     apply_fact_filter: bool = True,
-    use_ppr: bool = False,
+    use_ppr: bool = True,
     sufficiency_retry: bool = False,
+    brain_override: str | None = None,
+    brain_prefix: str | None = None,
 ) -> list[AnswerRecord]:
     run_dir.mkdir(parents=True, exist_ok=True)
     answers_path = run_dir / "answers.jsonl"
     already_done = completed_question_ids(answers_path) if resume else set()
+    if brain_override and len(questions) > 1:
+        raise SystemExit("--brain can only be used with a single --question-id")
+    if brain_override and brain_prefix:
+        raise SystemExit("--brain and --brain-prefix cannot be combined")
 
     jobs = [
         {
             "entry": entry,
             "question_id": str(entry["question_id"]),
-            "brain_id": brain_id_for(str(entry["question_id"])),
+            "brain_id": brain_override
+            or brain_id_for(str(entry["question_id"]), prefix=brain_prefix),
         }
         for entry in questions
         if str(entry["question_id"]) not in already_done
@@ -272,6 +281,7 @@ def evaluate_questions(
                 is_abstention=abstention,
                 error=None,
                 timestamp=_utc_now(),
+                reader_tokens=reader_tokens_from_context(context),
                 **channels,
             )
         except Exception as exc:

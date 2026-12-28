@@ -1,9 +1,8 @@
 import json
 import secrets
 import time
+from functools import cached_property
 from urllib.parse import urlencode
-
-from pydantic import AnyUrl
 
 from mcp.server.auth.provider import (
     AccessToken,
@@ -16,6 +15,10 @@ from mcp.server.auth.provider import (
     construct_redirect_uri,
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from pydantic import AnyUrl
+
+from src.utils.credential_cipher import CredentialCipher, CredentialError
+
 
 class BrainapiMcpOAuthProvider(
     OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken, AccessToken]
@@ -49,19 +52,32 @@ class BrainapiMcpOAuthProvider(
             redis_client = _redis_client.client
         self._redis = redis_client
 
-    def _key(self, *parts: str) -> str:
-        return "mcp:oauth:" + ":".join(parts)
+    @cached_property
+    def _cipher(self) -> CredentialCipher:
+        return CredentialCipher("mcp-oauth-v2")
 
-    def _get_text(self, key: str) -> str | None:
-        value = self._redis.get(key)
+    def _key(self, kind: str, identifier: str) -> str:
+        # Redis names can appear in diagnostics. Never use raw grant or client IDs.
+        digest = self._cipher.fingerprint(f"{kind}:{identifier}")
+        return f"mcp:secure-oauth:v2:{kind}:{digest}"
+
+    @staticmethod
+    def _ascii(value: str | bytes) -> str:
+        try:
+            return value.decode("ascii") if isinstance(value, bytes) else value
+        except UnicodeDecodeError:
+            raise CredentialError("Invalid OAuth storage record") from None
+
+    def _get_text(self, key: str, *, consume: bool = False) -> str | None:
+        value = self._redis.getdel(key) if consume else self._redis.get(key)
         if value is None:
             return None
-        if isinstance(value, bytes):
-            return value.decode("utf-8")
-        return value
+        return self._cipher.open(self._ascii(value), key)
 
     def _set_text(self, key: str, value: str, ttl: int | None = None) -> None:
-        self._redis.set(key, value, **({"ex": ttl} if ttl else {}))
+        self._redis.set(
+            key, self._cipher.seal(value, key), **({"ex": ttl} if ttl else {})
+        )
 
     def _set_model(self, key: str, value, ttl: int | None = None) -> None:
         if hasattr(value, "model_dump_json"):
@@ -106,20 +122,24 @@ class BrainapiMcpOAuthProvider(
         self, client_id: str, access_token: str, ttl: int
     ) -> None:
         key = self._client_access_key(client_id)
-        self._redis.sadd(key, access_token)
+        # A hash permits individual revocation without deterministic encryption.
+        field = self._cipher.fingerprint(access_token)
+        self._redis.hset(key, field, self._cipher.seal(access_token, f"{key}:{field}"))
         self._redis.expire(key, ttl)
 
     def _client_access_tokens(self, client_id: str) -> list[str]:
-        values = self._redis.smembers(self._client_access_key(client_id))
+        key = self._client_access_key(client_id)
         return [
-            value.decode("utf-8") if isinstance(value, bytes) else value
-            for value in values
+            self._cipher.open(self._ascii(value), f"{key}:{self._ascii(field)}")
+            for field, value in self._redis.hgetall(key).items()
         ]
 
     def _delete_access_token(self, token: str, client_id: str | None = None) -> None:
         self._redis.delete(self._access_key(token), self._access_pat_key(token))
         if client_id:
-            self._redis.srem(self._client_access_key(client_id), token)
+            self._redis.hdel(
+                self._client_access_key(client_id), self._cipher.fingerprint(token)
+            )
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         return self._get_model(self._client_key(client_id), OAuthClientInformationFull)
@@ -168,8 +188,7 @@ class BrainapiMcpOAuthProvider(
         self, client: OAuthClientInformationFull, authorization_code: AuthorizationCode
     ) -> OAuthToken:
         self._redis.delete(self._auth_code_key(authorization_code.code))
-        brainpat = self._get_text(self._code_pat_key(authorization_code.code))
-        self._redis.delete(self._code_pat_key(authorization_code.code))
+        brainpat = self._get_text(self._code_pat_key(authorization_code.code), consume=True)
         if not brainpat:
             raise TokenError(error="invalid_grant", error_description="missing credentials")
 
@@ -219,11 +238,8 @@ class BrainapiMcpOAuthProvider(
         refresh_token: RefreshToken,
         scopes: list[str],
     ) -> OAuthToken:
-        brainpat = self._get_text(self._refresh_pat_key(refresh_token.token))
-        self._redis.delete(
-            self._refresh_key(refresh_token.token),
-            self._refresh_pat_key(refresh_token.token),
-        )
+        brainpat = self._get_text(self._refresh_pat_key(refresh_token.token), consume=True)
+        self._redis.delete(self._refresh_key(refresh_token.token))
         if not brainpat:
             raise TokenError(error="invalid_grant", error_description="refresh token not found")
 

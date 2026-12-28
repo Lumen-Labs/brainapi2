@@ -155,6 +155,7 @@ class OkapiBm25Tests(unittest.TestCase):
         client._initialized_brains = {"brain-a"}
         client._search_ready_brains = set()
         client._search_alt_brains = set()
+        client._ingest_group_brains = {"brain-a"}
         client._lock = MagicMock()
         with patch.object(pgdata.config, "search_enabled", False):
             client._ensure_brain_schema("brain-a")
@@ -206,6 +207,7 @@ class OkapiBm25Tests(unittest.TestCase):
         client._initialized_brains = {"locomoconv26"}
         client._search_ready_brains = {"locomoconv26"}
         client._search_alt_brains = set()
+        client._ingest_group_brains = {"locomoconv26"}
         client._lock = MagicMock()
         with (
             patch.object(pgdata.config, "search_enabled", True),
@@ -225,8 +227,10 @@ class OkapiBm25Tests(unittest.TestCase):
         client._initialized_brains = {"searchbenchitsmoke"}
         client._search_ready_brains = {"searchbenchitsmoke"}
         client._search_alt_brains = set()
+        client._ingest_group_brains = {"searchbenchitsmoke"}
         client._lock = MagicMock()
         cur = MagicMock()
+        cur.fetchone.return_value = None
         conn = MagicMock()
         conn.cursor.return_value.__enter__.return_value = cur
         conn.cursor.return_value.__exit__.return_value = False

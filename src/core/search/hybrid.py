@@ -159,20 +159,49 @@ def collect_bm25_passages(
     return ids, scores, texts
 
 
+_WHOLE_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$")
+
+
+def _passage_body_key(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip())
+
+
 def collect_ilike_passages(
     data_adapter: Any,
     query: str,
     brain_id: str,
+    k: int = 10,
 ) -> tuple[list[str], dict[str, str]]:
     ids: list[str] = []
     texts: dict[str, str] = {}
-    search_result = data_adapter.search(query, brain_id)
+    cleaned = (query or "").strip()
+    if not cleaned or k <= 0:
+        return [], {}
+    fetch = max(k * 4, 80)
+    whole_word = bool(_WHOLE_WORD_RE.fullmatch(cleaned))
+    try:
+        search_result = data_adapter.search(
+            cleaned, brain_id, limit=fetch, whole_word=whole_word
+        )
+    except TypeError:
+        try:
+            search_result = data_adapter.search(cleaned, brain_id, limit=fetch)
+        except TypeError:
+            search_result = data_adapter.search(cleaned, brain_id)
+    seen_bodies: set[str] = set()
     for chunk in getattr(search_result, "text_chunks", None) or []:
         chunk_id = str(getattr(chunk, "id", "") or "")
         if not chunk_id:
             continue
+        body = getattr(chunk, "text", "") or ""
+        key = _passage_body_key(body)
+        if key in seen_bodies:
+            continue
+        seen_bodies.add(key)
         ids.append(chunk_id)
-        texts[chunk_id] = getattr(chunk, "text", "") or ""
+        texts[chunk_id] = body
+        if len(ids) >= k:
+            break
     return ids, texts
 
 

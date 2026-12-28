@@ -16,9 +16,10 @@ from longmemeval.config import (
 )
 
 
-def brain_id_for(question_id: str) -> str:
-    slug = re.sub(r"[^a-zA-Z0-9]", "", f"lme{question_id}")
-    if not slug.isalnum():
+def brain_id_for(question_id: str, prefix: str | None = None) -> str:
+    head = prefix or "lme"
+    slug = re.sub(r"[^a-zA-Z0-9]", "", f"{head}{question_id}")
+    if not slug.isalnum() or not slug[0].isalpha():
         raise ValueError(f"Could not derive alphanumeric brain_id from {question_id!r}")
     return slug.lower()
 

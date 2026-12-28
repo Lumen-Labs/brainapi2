@@ -6,6 +6,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from bench_llm import answer_uses_bedrock, judge_uses_bedrock
+
 BENCHMARKS_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = BENCHMARKS_ROOT / "data"
 RUNS_DIR = BENCHMARKS_ROOT / "runs"
@@ -33,13 +35,19 @@ _MODEL_FAMILY_PREFIXES = {
     "qwen": "qwen",
     "llama": "meta",
     "mistral": "mistral",
+    "kimi": "moonshot",
+    "moonshot": "moonshot",
+    "nova": "amazon",
+    "amazon": "amazon",
+    "gemma": "google",
 }
 
 
 def model_family(model: str) -> str:
     name = (model or "").strip().lower().rsplit("/", 1)[-1]
+    parts = name.replace(":", "-").replace("_", "-").replace(".", "-").split("-")
     for prefix, family in _MODEL_FAMILY_PREFIXES.items():
-        if name.startswith(prefix):
+        if name.startswith(prefix) or any(part.startswith(prefix) for part in parts):
             return family
     return name.split("-", 1)[0] or "unknown"
 
@@ -113,7 +121,33 @@ class Settings:
         )
         azure_available = bool(azure_endpoint and azure_key)
 
+        use_azure_answer = os.getenv("BENCH_ANSWER_USE_AZURE", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        if answer_uses_bedrock():
+            use_azure_answer = False
+            answer_model = (
+                os.getenv("BENCH_ANSWER_MODEL")
+                or os.getenv("BENCH_BEDROCK_MODEL")
+                or "us.moonshotai.kimi-k3"
+            )
+            if not api_key:
+                api_key = "bedrock"
         answer_azure_endpoint: str | None = None
+        if use_azure_answer:
+            if not azure_available:
+                raise SystemExit(
+                    "BENCH_ANSWER_USE_AZURE is set but Azure LLM endpoint/key are missing"
+                )
+            answer_azure_endpoint = azure_endpoint
+            api_key = azure_key
+            answer_model = (
+                os.getenv("BENCH_ANSWER_AZURE_MODEL")
+                or os.getenv("AZURE_LARGE_LLM_MODEL")
+                or DEFAULT_AZURE_JUDGE_MODEL
+            )
         if profile == "sota":
             # Maintainer: deepseek-v4-flash is the preferred SOTA answerer (stronger
             # than gpt-4o on this stack). Only override via BENCH_SOTA_* envs.
@@ -132,8 +166,19 @@ class Settings:
         judge_base_url = os.getenv("BENCH_JUDGE_BASE_URL", "")
         judge_api_key = os.getenv("BENCH_JUDGE_API_KEY", "")
         use_azure_judge = (
-            azure_available and not judge_model and not judge_base_url
+            azure_available
+            and not judge_model
+            and not judge_base_url
+            and not judge_uses_bedrock()
         )
+        if judge_uses_bedrock():
+            judge_model = (
+                os.getenv("BENCH_JUDGE_MODEL")
+                or os.getenv("BENCH_JUDGE_BEDROCK_MODEL")
+                or "us.amazon.nova-micro-v1:0"
+            )
+            if not judge_api_key:
+                judge_api_key = "bedrock"
         if use_azure_judge:
             judge_model = os.getenv(
                 "AZURE_LARGE_LLM_MODEL", DEFAULT_AZURE_JUDGE_MODEL
@@ -188,6 +233,8 @@ class Settings:
         return model_family(self.judge_model) == model_family(self.answer_model)
 
     def judge_provider(self) -> str:
+        if judge_uses_bedrock():
+            return "bedrock"
         if self.judge_azure_endpoint:
             return "azure"
         return self.judge_base_url or "openai-default"
@@ -199,6 +246,8 @@ class Settings:
             )
 
     def require_llm(self) -> None:
+        if answer_uses_bedrock():
+            return
         if not self.openai_api_key:
             raise SystemExit(
                 "DEEPSEEK_API_KEY (or OPENAI_API_KEY) is required for answer/judge "
@@ -206,6 +255,8 @@ class Settings:
             )
 
     def require_judge_llm(self) -> None:
+        if judge_uses_bedrock():
+            return
         if not self.judge_api_key:
             raise SystemExit(
                 "No judge API key. Set BENCH_JUDGE_API_KEY (with BENCH_JUDGE_BASE_URL "

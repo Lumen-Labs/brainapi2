@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -37,6 +38,8 @@ def test_only_nginx_publishes_ports(profile):
 def _compose_env(profile: str) -> dict[str, str]:
     env = {
         **os.environ,
+        "COMPOSE_DISABLE_ENV_FILE": "1",
+        "BRAIN_PAT_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
         "BRAINAPI_IMAGE": "brainapi:test",
         "BRAINAPI_ENV_FILE": str(DEPLOY / f"env.{profile}.example"),
         "REDIS_PASSWORD": "redis-secret",
@@ -60,6 +63,7 @@ def _compose_env(profile: str) -> dict[str, str]:
 @pytest.mark.skipif(shutil.which("docker") is None, reason="Docker unavailable")
 @pytest.mark.parametrize("profile", ["light", "heavy"])
 def test_compose_profiles_render_with_escaped_healthchecks(profile):
+    env = _compose_env(profile)
     result = subprocess.run(
         [
             "docker",
@@ -70,12 +74,19 @@ def test_compose_profiles_render_with_escaped_healthchecks(profile):
             "--format",
             "json",
         ],
-        env=_compose_env(profile),
+        env=env,
         text=True,
         capture_output=True,
         check=True,
     )
     config = json.loads(result.stdout)
+    storage_key = "BRAIN_PAT_ENCRYPTION_KEY"
+    for service, settings in config["services"].items():
+        value = settings.get("environment", {}).get(storage_key)
+        if service in {"brainapi", "brainapi-worker", "brainapi-mcp"}:
+            assert value == env[storage_key]
+        else:
+            assert value is None
     assert config["services"]["redis"]["healthcheck"]["test"][1].find(
         "REDIS_PASSWORD"
     ) >= 0
@@ -83,9 +94,10 @@ def test_compose_profiles_render_with_escaped_healthchecks(profile):
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="Docker unavailable")
-def test_compose_rejects_missing_required_secret():
+@pytest.mark.parametrize("required", ["REDIS_PASSWORD", "BRAIN_PAT_ENCRYPTION_KEY"])
+def test_compose_rejects_missing_required_secret(required):
     env = _compose_env("light")
-    env.pop("REDIS_PASSWORD")
+    env.pop(required)
     result = subprocess.run(
         ["docker", "compose", "-f", str(DEPLOY / "docker-compose.light.yaml"), "config", "-q"],
         env=env,
@@ -93,7 +105,15 @@ def test_compose_rejects_missing_required_secret():
         capture_output=True,
     )
     assert result.returncode != 0
-    assert "REDIS_PASSWORD is required" in result.stderr
+    assert f"{required} is required" in result.stderr
+
+
+@pytest.mark.parametrize("compose", [ROOT / "example-docker-compose.yaml", DEPLOY / "docker-compose.ci.yaml"])
+def test_standalone_and_ci_share_one_required_storage_key(compose):
+    services = yaml.safe_load(compose.read_text())["services"]
+    name = "BRAIN_PAT_ENCRYPTION_KEY"
+    for app in ("brainapi", "brainapi-worker", "brainapi-mcp"):
+        assert services[app]["environment"][name] == f"${{{name}:?{name} is required}}"
 
 
 def test_nginx_routes_console_api_and_mcp():

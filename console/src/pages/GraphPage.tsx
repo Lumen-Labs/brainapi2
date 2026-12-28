@@ -452,7 +452,7 @@ export default function GraphPage() {
               (n) => n.id === context.selection.id
             );
             return (
-              <aside className="flex h-full flex-col gap-3 overflow-auto border-l border-lumen-border p-4">
+              <aside className="flex h-full min-h-0 flex-col gap-3 border-l border-lumen-border p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <h2 className="text-lg font-semibold text-lumen-foreground">

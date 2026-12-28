@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -14,6 +16,7 @@ dotenv.load_dotenv(_project_root / ".env")
 
 from src.lib.tracing.middleware import TraceMiddleware
 from src.lib.tracing.runtime import start_runtime_monitoring, stop_runtime_monitoring
+from src.services.mcp.scoped import ScopedTransport, scoped_app
 from src.services.mcp.main import auth_token_var, mcp, oauth_provider
 
 PLUGINS_DIR = Path(os.getenv("PLUGINS_DIR", str(_project_root / "plugins")))
@@ -24,20 +27,14 @@ logger = logging.getLogger("brainapi.plugins")
 def _load_mcp_plugins():
     from src.core.plugins.context import PluginContext
     from src.core.plugins.loader import PluginLoader
+    from src.core.plugins.policy import enforce_plugin_results
 
     ctx = PluginContext.from_mcp(mcp)
     loader = PluginLoader(plugins_dir=PLUGINS_DIR, context=ctx)
     results = loader.load_all()
+    loader.write_status("mcp")
     _log_plugin_banner(loader, results)
-    failed = sorted(name for name, loaded in results.items() if not loaded)
-    default_policy = (
-        "warn" if os.getenv("ENV", "production").lower() == "development" else "fail"
-    )
-    policy = os.getenv("PLUGIN_FAILURE_POLICY", default_policy).strip().lower()
-    if policy not in {"fail", "warn"}:
-        raise RuntimeError("PLUGIN_FAILURE_POLICY must be 'fail' or 'warn'")
-    if failed and policy == "fail":
-        raise RuntimeError(f"Required plugins failed to load: {', '.join(failed)}")
+    enforce_plugin_results(results)
 
 
 def _log_plugin_banner(loader, results: dict[str, bool]):
@@ -94,7 +91,7 @@ _mcp_app = mcp.streamable_http_app()
 @asynccontextmanager
 async def _lifespan(app):
     start_runtime_monitoring("brainapi-mcp")
-    async with _mcp_app.router.lifespan_context(app):
+    async with _mcp_app.router.lifespan_context(app), scoped_app.router.lifespan_context(app):
         try:
             yield
         finally:
@@ -106,6 +103,9 @@ class AuthContextMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
+        if scope.get("path") == "/internal/mcp-oauth/introspect":
+            # The private route authenticates the proxy before any OAuth lookup.
+            return await self.app(scope, receive, send)
         if scope["type"] in ("http", "websocket"):
             raw_headers = list(scope.get("headers", []))
             headers = dict(raw_headers)
@@ -137,8 +137,28 @@ class AuthContextMiddleware:
                         token = pat if pat else bearer
                     else:
                         token = bearer
-            auth_token_var.set(token)
+            marker = auth_token_var.set(token)
+            try:
+                return await self.app(scope, receive, send)
+            finally:
+                auth_token_var.reset(marker)
         await self.app(scope, receive, send)
+
+
+async def _introspect(request):
+    """Private billing lookup. Preserve the underlying PAT only inside MCP."""
+    secret = (os.getenv("INTERNAL_INTROSPECT_SECRET") or os.getenv("BRAINAPI_KEY_AUTH_SECRET")
+              or os.getenv("USAGE_CONTEXT_SECRET", ""))
+    supplied = request.headers.getlist("x-internal-introspect-secret")
+    if len(secret) < 32 or len(supplied) != 1 or not hmac.compare_digest(supplied[0].encode(), secret.encode()):
+        return JSONResponse({}, status_code=404)
+    scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
+    headers = {"Cache-Control": "private, no-store"}
+    if oauth_provider and bearer and scheme.lower() == "bearer":
+        pat = oauth_provider.get_pat_for_access_token(bearer)
+        if pat and await oauth_provider.load_access_token(bearer):
+            return JSONResponse({"active": True, "pat_hash": hashlib.sha256(pat.encode()).hexdigest()}, headers=headers)
+    return JSONResponse({"active": False}, headers=headers)
 
 
 async def _health(_request):
@@ -158,6 +178,7 @@ async def _mcp_info(_request):
 
 
 _custom_routes = [
+    Route("/internal/mcp-oauth/introspect", _introspect, methods=["POST"]),
     Route("/", _health, methods=["GET"]),
     Route("/mcp", _mcp_info, methods=["GET"]),
     Route("/mcp/info", _mcp_info, methods=["GET"]),
@@ -166,6 +187,7 @@ app = Starlette(
     routes=_custom_routes + [Mount("/", app=_mcp_app)],
     middleware=[
         Middleware(TraceMiddleware, service_name="brainapi-mcp"),
+        Middleware(ScopedTransport),
         Middleware(AuthContextMiddleware),
     ],
     lifespan=_lifespan,

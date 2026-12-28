@@ -29,6 +29,7 @@ from src.adapters.cache import CacheAdapter
 from src.adapters.embeddings import EmbeddingsAdapter, VectorStoreAdapter
 from src.adapters.graph import GraphAdapter
 from src.adapters.llm import LLMAdapter
+from src.core.saving.pipeline_runtime import routing_stage
 from src.config import config
 from src.constants.kg import Node
 from src.constants.prompts.scout_agent import (
@@ -60,6 +61,10 @@ class _ScoutEntity(BaseModel):
     polarity: Optional[Literal["positive", "negative", "neutral"]] = Field(
         default="neutral",
         description="The polarity of the entity.",
+    )
+    node_kind: Optional[Literal["entity", "concept", "event"]] = Field(
+        default=None,
+        description="Write-time node kind under concept ingest policy.",
     )
 
 
@@ -134,13 +139,17 @@ class ScoutAgent:
         mode: Literal["granular", "coarse"] = "granular",
     ):
         if mode == "granular":
-            system_prompt = prompt_registry.get(
+            from src.constants.prompts.concept_policy import resolve_agent_prompt
+
+            system_prompt = resolve_agent_prompt(
                 "SCOUT_AGENT_SYSTEM_PROMPT", SCOUT_AGENT_SYSTEM_PROMPT
             ).format(
                 extra_system_prompt=extra_system_prompt if extra_system_prompt else ""
             )
         elif mode == "coarse":
-            system_prompt = prompt_registry.get(
+            from src.constants.prompts.concept_policy import resolve_agent_prompt
+
+            system_prompt = resolve_agent_prompt(
                 "SCOUT_AGENT_COARSE_SYSTEM_PROMPT", SCOUT_AGENT_COARSE_SYSTEM_PROMPT
             ).format(
                 extra_system_prompt=extra_system_prompt if extra_system_prompt else ""
@@ -158,6 +167,7 @@ class ScoutAgent:
             use_custom_backend=(mode == "coarse"),
         )
 
+    @routing_stage("scout")
     def run_structured(
         self,
         text: str,
@@ -240,7 +250,9 @@ class ScoutAgent:
                     ),
                 ]
             )
-        prompt = prompt_registry.get(
+        from src.constants.prompts.concept_policy import resolve_agent_prompt
+
+        prompt = resolve_agent_prompt(
             "SCOUT_AGENT_EXTRACT_STRUCTURED_ENTITIES_PROMPT",
             SCOUT_AGENT_EXTRACT_STRUCTURED_ENTITIES_PROMPT,
         ).format(
@@ -324,11 +336,15 @@ class ScoutAgent:
                 structured = fallback
         if structured is None:
             structured = _ScoutAgentResponse(entities=[])
+        from src.core.saving.node_kind import finalize_scout_entities
+
         return ScoutAgentResponse(
-            entities=[
-                ScoutEntity(**entity.model_dump(mode="json"))
-                for entity in structured.entities
-            ],
+            entities=finalize_scout_entities(
+                [
+                    ScoutEntity(**entity.model_dump(mode="json"))
+                    for entity in structured.entities
+                ]
+            ),
         )
 
     def run(
@@ -380,6 +396,7 @@ class ScoutAgent:
                     merged[key] = entity
         return ScoutAgentResponse(entities=list(merged.values()))
 
+    @routing_stage("scout")
     def _run_chunk(
         self,
         text: str,
@@ -421,8 +438,10 @@ class ScoutAgent:
             if preferred_extraction_entities
             else ""
         )
+        from src.constants.prompts.concept_policy import resolve_agent_prompt
+
         if mode == "granular":
-            prompt = prompt_registry.get(
+            prompt = resolve_agent_prompt(
                 "SCOUT_AGENT_EXTRACT_ENTITIES_PROMPT",
                 SCOUT_AGENT_EXTRACT_ENTITIES_PROMPT,
             ).format(
@@ -432,7 +451,7 @@ class ScoutAgent:
                 preferred_entities=preferred_str,
             )
         elif mode == "coarse":
-            prompt = prompt_registry.get(
+            prompt = resolve_agent_prompt(
                 "SCOUT_AGENT_COARSE_EXTRACT_ENTITIES_PROMPT",
                 SCOUT_AGENT_COARSE_EXTRACT_ENTITIES_PROMPT,
             ).format(
@@ -511,9 +530,13 @@ class ScoutAgent:
                 structured = fallback
         if structured is None:
             structured = _ScoutAgentResponse(entities=[])
+        from src.core.saving.node_kind import finalize_scout_entities
+
         return ScoutAgentResponse(
-            entities=[
-                ScoutEntity(**entity.model_dump(mode="json"))
-                for entity in structured.entities
-            ],
+            entities=finalize_scout_entities(
+                [
+                    ScoutEntity(**entity.model_dump(mode="json"))
+                    for entity in structured.entities
+                ]
+            ),
         )

@@ -95,10 +95,39 @@ class MilvusClient(VectorStoreClient):
                         raise ValueError("Invalid Milvus configuration")
         return self._default_client
 
+    def _shared_database(self) -> bool:
+        return bool(getattr(config.milvus, "single_database", None))
+
+    def _physical_database(self, brain_id: str) -> str:
+        override = getattr(config.milvus, "single_database", None)
+        if override:
+            return override
+        return brain_id
+
+    def _quote_filter_value(self, value: str) -> str:
+        return str(value).replace("\\", "\\\\").replace('"', '\\"')
+
+    def _brain_filter(self, brain_id: str) -> str | None:
+        if not self._shared_database():
+            return None
+        return f'brain_id == "{self._quote_filter_value(brain_id)}"'
+
+    def _combine_filters(self, *parts: str | None) -> str | None:
+        clauses = [part for part in parts if part]
+        if not clauses:
+            return None
+        return " && ".join(clauses)
+
+    def _vector_pk(self, brain_id: str, vector_id: str) -> int:
+        if self._shared_database():
+            return string_to_int64(f"{brain_id}:{vector_id}")
+        return hash(vector_id) % (2**63)
+
     def _ensure_database(self, brain_id: str):
         """
         Ensure the database exists, creating it if necessary.
         """
+        db_name = self._physical_database(brain_id)
         try:
             if config.milvus.uri and config.milvus.token:
                 connections.connect(
@@ -117,8 +146,8 @@ class MilvusClient(VectorStoreClient):
                 raise ValueError("Invalid Milvus configuration")
 
             databases = db.list_database()
-            if brain_id not in databases:
-                db.create_database(brain_id)
+            if db_name not in databases:
+                db.create_database(db_name)
         except Exception as e:
             error_msg = str(e).lower()
             if (
@@ -132,28 +161,29 @@ class MilvusClient(VectorStoreClient):
         """
         Get or create a Milvus client for the specified database (brain_id).
         """
+        db_name = self._physical_database(brain_id)
         self._reset_client_if_forked()
-        if brain_id not in self._clients:
+        if db_name not in self._clients:
             with self._get_lock():
                 self._reset_client_if_forked()
-                if brain_id not in self._clients:
+                if db_name not in self._clients:
                     self._ensure_database(brain_id)
                     if config.milvus.uri and config.milvus.token:
-                        self._clients[brain_id] = Milvus(
+                        self._clients[db_name] = Milvus(
                             uri=config.milvus.uri,
                             token=config.milvus.token,
-                            db_name=brain_id,
+                            db_name=db_name,
                         )
                     elif config.milvus.host and config.milvus.port:
                         uri = f"http://{config.milvus.host}:{config.milvus.port}"
-                        self._clients[brain_id] = Milvus(
+                        self._clients[db_name] = Milvus(
                             uri=uri,
                             token=config.milvus.token if config.milvus.token else None,
-                            db_name=brain_id,
+                            db_name=db_name,
                         )
                     else:
                         raise ValueError("Invalid Milvus configuration")
-        return self._clients[brain_id]
+        return self._clients[db_name]
 
     def clear_brain_data(self, brain_id: str) -> None:
         if config.milvus.uri and config.milvus.token:
@@ -172,11 +202,41 @@ class MilvusClient(VectorStoreClient):
         else:
             raise ValueError("Invalid Milvus configuration")
 
+        if self._shared_database():
+            client = self._get_client(brain_id)
+            filt = self._brain_filter(brain_id)
+            for collection in client.list_collections():
+                try:
+                    client.delete(collection_name=collection, filter=filt)
+                except Exception as exc:
+                    print(f"[Milvus] Failed to clear {collection} for {brain_id}: {exc}")
+            return
+
         if brain_id not in db.list_database():
             return
         client = self._get_client(brain_id)
         for collection in client.list_collections():
             client.drop_collection(collection_name=collection)
+
+    def _collection_vector_dim(self, client, store: str) -> int | None:
+        try:
+            desc = client.describe_collection(store)
+        except Exception:
+            return None
+        fields = desc.get("fields") or []
+        schema = desc.get("schema")
+        if not fields and isinstance(schema, dict):
+            fields = schema.get("fields") or []
+        for field in fields:
+            if not isinstance(field, dict) or field.get("name") != "embeddings":
+                continue
+            params = field.get("params") or {}
+            dim = params.get("dim") if isinstance(params, dict) else None
+            if dim is None:
+                dim = field.get("dim")
+            if dim is not None:
+                return int(dim)
+        return None
 
     def _ensure_store(self, store: str, brain_id: str) -> None:
         """
@@ -186,11 +246,21 @@ class MilvusClient(VectorStoreClient):
         if store not in EMBEDDING_STORES_SIZES:
             raise ValueError(f"Store {store} not available")
 
+        expected_dim = EMBEDDING_STORES_SIZES[store]
         collection_created = False
-        if not client.has_collection(store):
+        if client.has_collection(store):
+            existing_dim = self._collection_vector_dim(client, store)
+            if existing_dim is not None and existing_dim != expected_dim:
+                raise ValueError(
+                    f"Milvus collection {store!r} in database "
+                    f"{self._physical_database(brain_id)!r} has dim {existing_dim}, "
+                    f"expected {expected_dim}. Point MILVUS_SINGLE_DATABASE at an "
+                    f"empty database."
+                )
+        else:
             client.create_collection(
                 store,
-                dimension=EMBEDDING_STORES_SIZES[store],
+                dimension=expected_dim,
                 vector_field_name="embeddings",
             )
             collection_created = True
@@ -223,15 +293,17 @@ class MilvusClient(VectorStoreClient):
         """
         client = self._get_client(brain_id)
         self._ensure_store(store, brain_id)
-        vs = [
-            {
-                "id": hash(vector.id) % (2**63),
+        vs = []
+        for vector in vectors:
+            row = {
+                "id": self._vector_pk(brain_id, vector.id),
                 "embeddings": vector.embeddings,
                 "uuid": vector.id,
                 **(vector.metadata or {}),
             }
-            for vector in vectors
-        ]
+            if self._shared_database():
+                row["brain_id"] = brain_id
+            vs.append(row)
         client.insert(
             store,
             vs,
@@ -255,9 +327,15 @@ class MilvusClient(VectorStoreClient):
         from src.utils.vector_search import ann_overfetch_k, stable_top_k_vectors
 
         fetch_k = ann_overfetch_k(k)
-        _results = client.search(
-            store, data=[data_vector], limit=fetch_k, output_fields=["$meta"]
-        )
+        search_kwargs = {
+            "data": [data_vector],
+            "limit": fetch_k,
+            "output_fields": ["$meta"],
+        }
+        filt = self._brain_filter(brain_id)
+        if filt:
+            search_kwargs["filter"] = filt
+        _results = client.search(store, **search_kwargs)
         results = []
         for query_results in _results:
             for result in query_results:
@@ -275,6 +353,16 @@ class MilvusClient(VectorStoreClient):
                 )
         return stable_top_k_vectors(results, k)
 
+    def _query_ids(self, brain_id: str, ids: list) -> list:
+        out = []
+        for item in ids:
+            text = str(item)
+            if text.lstrip("-").isdigit():
+                out.append(int(text))
+            else:
+                out.append(self._vector_pk(brain_id, text))
+        return out
+
     def get_by_ids(self, ids: list[str], store: str, brain_id: str) -> list[Vector]:
         """
         Get vectors by their IDs from the specified database (brain_id).
@@ -285,7 +373,7 @@ class MilvusClient(VectorStoreClient):
         self._ensure_store(store, brain_id)
         collection = client.query(
             collection_name=store,
-            ids=ids,
+            ids=self._query_ids(brain_id, ids),
             output_fields=["embeddings", "$meta"],
         )
         return [
@@ -319,7 +407,10 @@ class MilvusClient(VectorStoreClient):
         if not vector_ids:
             return {}
 
-        expr = "id in [" + ",".join(str(v) for v in vector_ids) + "]"
+        expr = self._combine_filters(
+            self._brain_filter(brain_id),
+            "id in [" + ",".join(str(v) for v in vector_ids) + "]",
+        )
         queried = client.query(
             collection_name=store,
             filter=expr,
@@ -348,12 +439,16 @@ class MilvusClient(VectorStoreClient):
             chunk_embeddings = batch_embeddings[start:end]
             chunk_ids = batch_ids[start:end]
 
-            raw_results = client.search(
-                collection_name=store,
-                data=chunk_embeddings,
-                limit=max(limit * 5, limit),
-                output_fields=["$meta"],
-            )
+            similar_kwargs = {
+                "collection_name": store,
+                "data": chunk_embeddings,
+                "limit": max(limit * 5, limit),
+                "output_fields": ["$meta"],
+            }
+            filt = self._brain_filter(brain_id)
+            if filt:
+                similar_kwargs["filter"] = filt
+            raw_results = client.search(**similar_kwargs)
 
             for idx, query_results in enumerate(raw_results or []):
                 origin_uuid = chunk_ids[idx]
@@ -386,6 +481,27 @@ class MilvusClient(VectorStoreClient):
 
         return out
 
+    def remove_vectors_by_resource_id(
+        self, resource_ids: list[str], store: str, brain_id: str
+    ) -> None:
+        if not resource_ids:
+            return
+        client = self._get_client(brain_id)
+        self._ensure_store(store, brain_id)
+        quoted = ",".join(
+            f'"{self._quote_filter_value(str(item))}"' for item in resource_ids
+        )
+        try:
+            client.delete(
+                store,
+                filter=self._combine_filters(
+                    self._brain_filter(brain_id),
+                    f"resource_id in [{quoted}]",
+                ),
+            )
+        except Exception as exc:
+            print(f"[Milvus] Failed to remove passage vectors from {store}: {exc}")
+
     def remove_vectors(self, ids: list[str], store: str, brain_id: str) -> None:
         """
         Remove vectors from the vector store.
@@ -395,7 +511,19 @@ class MilvusClient(VectorStoreClient):
         client = self._get_client(brain_id)
         self._ensure_store(store, brain_id)
         try:
-            client.delete(store, ids=ids)
+            if self._shared_database():
+                quoted = ",".join(
+                    f'"{self._quote_filter_value(str(item))}"' for item in ids
+                )
+                client.delete(
+                    store,
+                    filter=self._combine_filters(
+                        self._brain_filter(brain_id),
+                        f"uuid in [{quoted}]",
+                    ),
+                )
+            else:
+                client.delete(store, ids=ids)
         except Exception as e:
             print(f"[Milvus] Failed to remove vectors from {store}: {e}")
 
@@ -423,7 +551,7 @@ class MilvusClient(VectorStoreClient):
 
         rows = client.query(
             collection_name=store,
-            filter="id >= 0",
+            filter=self._brain_filter(brain_id) or "id >= 0",
             output_fields=output_fields,
             limit=limit,
             offset=skip,
@@ -443,6 +571,56 @@ class MilvusClient(VectorStoreClient):
                 )
             )
         return results, total
+
+    def page_vectors(
+        self, store: str, brain_id: str, *, limit: int, offset: int
+    ) -> list[Vector]:
+        if store not in EMBEDDING_STORES_SIZES or limit <= 0:
+            return []
+        client = self._get_client(brain_id)
+        if not client.has_collection(store):
+            return []
+        try:
+            client.load_collection(store)
+        except Exception:
+            pass
+        rows = client.query(
+            collection_name=store,
+            filter=self._brain_filter(brain_id) or "id >= 0",
+            output_fields=["embeddings", "uuid", "$meta"],
+            limit=limit,
+            offset=offset,
+        )
+        ordered = sorted(rows or [], key=lambda row: str(row.get("uuid") or ""))
+        results: list[Vector] = []
+        for row in ordered:
+            metadata = {
+                key: value
+                for key, value in row.items()
+                if key not in {"id", "embeddings", "distance", "uuid"}
+            }
+            embeddings = row.get("embeddings")
+            if embeddings is not None and not isinstance(embeddings, list):
+                embeddings = list(embeddings)
+            row_uuid = row.get("uuid")
+            if row_uuid and not metadata.get("uuid"):
+                metadata["uuid"] = str(row_uuid)
+            results.append(
+                Vector(
+                    id=str(row_uuid or row.get("id") or ""),
+                    embeddings=embeddings,
+                    metadata=metadata,
+                )
+            )
+        return results
+
+    def vector_dimension(self, store: str, brain_id: str) -> int | None:
+        if store not in EMBEDDING_STORES_SIZES:
+            return None
+        client = self._get_client(brain_id)
+        if not client.has_collection(store):
+            return None
+        return self._collection_vector_dim(client, store)
 
 
 _milvus_client = MilvusClient()

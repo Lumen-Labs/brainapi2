@@ -24,7 +24,17 @@ from beam.evaluate import (
     DEFAULT_MAX_PASSAGES,
     evaluate_samples,
 )
-from beam.ingest import ensure_run_dir, ingest_samples, write_manifest
+from beam.ingest import (
+    ensure_run_dir,
+    ingest_samples,
+    save_group_cost,
+    write_manifest,
+)
+from bench_group import (
+    group_tracking_from_run_id,
+    sanitize_brain_prefix,
+    sanitize_group_tracking,
+)
 from beam.judge import parse_json_response
 from beam.metrics import selftest_metrics
 from beam.prompts import build_rubric_judge_prompt
@@ -125,6 +135,14 @@ def cmd_ingest(args: argparse.Namespace, settings: Settings) -> int:
         settings, size=args.size, sample_ids=args.sample or None
     )
     run_id, run_dir = ensure_run_dir(settings, args.run)
+    group_tracking = sanitize_group_tracking(args.group_tracking) or (
+        group_tracking_from_run_id(run_id, "beam")
+        if not args.no_group_tracking
+        else None
+    )
+    brain_prefix = sanitize_brain_prefix(args.brain_prefix)
+    if args.brain and brain_prefix:
+        raise SystemExit("--brain and --brain-prefix cannot be combined")
     write_manifest(
         run_dir,
         {
@@ -138,20 +156,68 @@ def cmd_ingest(args: argparse.Namespace, settings: Settings) -> int:
             "dry_run": args.dry_run,
             "brainapi_url": settings.brainapi_url,
             "brain_override": args.brain,
+            "brain_prefix": brain_prefix,
+            "group_tracking": group_tracking,
             **build_provenance(settings, size=args.size),
         },
     )
-    ingest_samples(
+    if not args.dry_run:
+        from beam.dataset import brain_id_for
+
+        brains = (
+            [args.brain]
+            if args.brain
+            else [
+                brain_id_for(
+                    str(sample["size"]),
+                    str(sample["conversation_id"]),
+                    prefix=brain_prefix,
+                )
+                for sample in samples
+            ]
+        )
+        with BrainAPIClient(settings) as client:
+            for brain_id in dict.fromkeys(brains):
+                try:
+                    client.create_brain(brain_id, ingest_node_policy="atomic")
+                    console.print(f"[dim]Ensured brain {brain_id} (atomic)[/dim]")
+                except Exception as exc:
+                    console.print(f"[dim]create_brain {brain_id}: {exc}[/dim]")
+    records = ingest_samples(
         settings,
         samples,
         run_dir=run_dir,
         concurrency=args.concurrency,
         limit_turns=args.limit_turns,
+        pack_batch=args.pack_batch,
         dry_run=args.dry_run,
         resume=not args.no_resume,
         task_timeout_s=args.timeout,
         brain_override=args.brain,
+        brain_prefix=brain_prefix,
+        group_tracking=group_tracking,
     )
+    if group_tracking and not args.dry_run:
+        from beam.dataset import brain_id_for
+
+        brain_ids = [record.brain_id for record in records] or (
+            [args.brain]
+            if args.brain
+            else [
+                brain_id_for(
+                    str(sample["size"]),
+                    str(sample["conversation_id"]),
+                    prefix=brain_prefix,
+                )
+                for sample in samples
+            ]
+        )
+        save_group_cost(
+            settings,
+            run_dir=run_dir,
+            group_tracking=group_tracking,
+            brain_ids=brain_ids,
+        )
     console.print(f"[green]Run directory:[/green] {run_dir}")
     return 0
 
@@ -177,6 +243,9 @@ def cmd_evaluate(args: argparse.Namespace, settings: Settings) -> int:
             "may carry self-preference bias.[/yellow]"
         )
     use_ppr = not bool(getattr(args, "no_ppr", False))
+    brain_prefix = sanitize_brain_prefix(args.brain_prefix)
+    if args.brain and brain_prefix:
+        raise SystemExit("--brain and --brain-prefix cannot be combined")
     write_manifest(
         run_dir,
         {
@@ -190,6 +259,7 @@ def cmd_evaluate(args: argparse.Namespace, settings: Settings) -> int:
             "limit": args.limit,
             "brainapi_url": settings.brainapi_url,
             "brain_override": args.brain,
+            "brain_prefix": brain_prefix,
             "bench_profile": settings.bench_profile,
             "sc_samples": settings.sc_samples,
             "sc_temperature": settings.sc_temperature,
@@ -212,6 +282,7 @@ def cmd_evaluate(args: argparse.Namespace, settings: Settings) -> int:
         limit=args.limit,
         resume=not args.no_resume,
         brain_override=args.brain,
+        brain_prefix=brain_prefix,
         historical_limit=args.historical_limit,
         max_passages=args.max_passages,
         max_facts=args.max_facts,
@@ -347,6 +418,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ingest.add_argument("--run", default=None)
     p_ingest.add_argument("--brain", default=None)
     p_ingest.add_argument(
+        "--brain-prefix",
+        default=None,
+        help="Alphanumeric namespace for derived brain ids (multi-sample throwaway)",
+    )
+    p_ingest.add_argument(
         "--concurrency",
         type=int,
         default=2,
@@ -356,9 +432,24 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_ingest.add_argument("--limit-turns", type=int, default=None)
+    p_ingest.add_argument(
+        "--pack-batch",
+        action="store_true",
+        help="Ingest each dialogue batch as one unit instead of one HTTP call per turn",
+    )
     p_ingest.add_argument("--timeout", type=float, default=900.0)
     p_ingest.add_argument("--dry-run", action="store_true")
     p_ingest.add_argument("--no-resume", action="store_true")
+    p_ingest.add_argument(
+        "--group-tracking",
+        default=None,
+        help="Ingest-cost rollup key (default: sanitized --run id)",
+    )
+    p_ingest.add_argument(
+        "--no-group-tracking",
+        action="store_true",
+        help="Do not stamp group_tracking on ingest requests",
+    )
     p_ingest.set_defaults(func=cmd_ingest)
 
     p_eval = sub.add_parser("evaluate", help="Retrieve → answer → rubric-judge")
@@ -366,6 +457,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--sample", action="append", default=None)
     p_eval.add_argument("--run", default=None)
     p_eval.add_argument("--brain", default=None)
+    p_eval.add_argument(
+        "--brain-prefix",
+        default=None,
+        help="Alphanumeric namespace for derived brain ids (multi-sample throwaway)",
+    )
     p_eval.add_argument("--concurrency", type=int, default=2)
     p_eval.add_argument(
         "--abilities",

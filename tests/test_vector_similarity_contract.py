@@ -35,6 +35,21 @@ for key, value in ENV_DEFAULTS.items():
 
 
 class VectorSimilarityContractTests(unittest.TestCase):
+    def test_adapter_refuses_empty_embeddings(self):
+        from src.adapters.embeddings import EmbeddingError, VectorStoreAdapter
+        from src.constants.embeddings import Vector
+
+        store = MagicMock()
+        adapter = VectorStoreAdapter()
+        adapter.add_client(store)
+        with self.assertRaises(EmbeddingError):
+            adapter.add_vectors(
+                [Vector(id="empty", embeddings=[], metadata={})],
+                store="data",
+                brain_id="throwaway",
+            )
+        store.add_vectors.assert_not_called()
+
     def test_adapter_sorts_nearest_first_by_cosine_distance(self):
         from src.adapters.embeddings import VectorStoreAdapter
         from src.constants.embeddings import Vector
@@ -112,6 +127,24 @@ class VectorSimilarityContractTests(unittest.TestCase):
         self.assertTrue(should_dedup_relationship(nearest))
         self.assertFalse(should_dedup_relationship(far))
         self.assertIsNone(nearest_existing_vector([self_hit], "v-self"))
+
+    def test_skip_similar_rel_search_when_both_endpoints_exist(self):
+        from src.workers.tasks.ingestion import should_search_similar_relationships
+
+        self.assertFalse(should_search_similar_relationships(True, True))
+        self.assertTrue(should_search_similar_relationships(True, False))
+        self.assertTrue(should_search_similar_relationships(False, True))
+        self.assertTrue(should_search_similar_relationships(False, False))
+
+    def test_milvus_rel_endpoints_match_from_node_ids(self):
+        from src.workers.tasks.ingestion import _milvus_rel_endpoints_match
+
+        meta = {"uuid": "rel-a", "node_ids": ["tail-1", "tip-2"]}
+        self.assertTrue(_milvus_rel_endpoints_match(meta, "tail-1", "tip-2"))
+        self.assertTrue(_milvus_rel_endpoints_match(meta, "tip-2", "tail-1"))
+        self.assertFalse(_milvus_rel_endpoints_match(meta, "tail-1", "other"))
+        self.assertFalse(_milvus_rel_endpoints_match({}, "tail-1", "tip-2"))
+        self.assertFalse(_milvus_rel_endpoints_match({"node_ids": ["tail-1"]}, "tail-1", "tip-2"))
 
 
 if __name__ == "__main__":

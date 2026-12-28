@@ -18,8 +18,9 @@ import psycopg2
 import psycopg2.extras
 
 from src.config import config
+from src.constants.kg import GraphSummary
 
-from ._provisioning import borrow, ensure_brain_database, get_brain_pool
+from ._provisioning import borrow, ensure_brain_database, execute_ddl, get_brain_pool
 from .read_query import (
     MAX_READ_QUERY_ROWS,
     READ_QUERY_TIMEOUT_MS,
@@ -106,7 +107,7 @@ class _BrainGraph:
                     incoming["description"] = incoming_desc
             elif existing_desc and not incoming_desc:
                 incoming["description"] = existing_desc
-        for list_key in ("source_chunk_ids", "aliases"):
+        for list_key in ("source_chunk_ids", "aliases", "ingest_task_ids"):
             if list_key in incoming or list_key in merged:
                 seen = []
                 for value in list(merged.get(list_key) or []) + list(
@@ -217,6 +218,8 @@ class PostgreSQLGraphStore:
         ON kg_nodes USING gin (search_tsv);
     """
 
+    _write_local = threading.local()
+
     def __init__(self) -> None:
         config.postgresql.validate_credentials()
         self._brains: dict[str, _BrainGraph] = {}
@@ -249,7 +252,7 @@ class PostgreSQLGraphStore:
                     self._schema_ready.add(brain_id)
                 if needs_search:
                     with conn.cursor() as cur:
-                        cur.execute(self._SEARCH_DDL)
+                        execute_ddl(cur, self._SEARCH_DDL)
                     conn.commit()
                     self._search_ready_brains.add(brain_id)
 
@@ -258,6 +261,35 @@ class PostgreSQLGraphStore:
         self._ensure_brain_schema(brain_id)
         with borrow(get_brain_pool(brain_id)) as conn:
             yield conn
+
+    @contextmanager
+    def batch_writes(self, brain_id: str):
+        existing = getattr(self._write_local, "batch", None)
+        if existing is not None:
+            yield
+            return
+        with self._connection(brain_id) as conn:
+            self._write_local.batch = {"conn": conn, "brain_id": brain_id}
+            try:
+                yield
+                conn.commit()
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                raise
+            finally:
+                self._write_local.batch = None
+
+    def _run_write(self, brain_id: str, callback) -> None:
+        batch = getattr(self._write_local, "batch", None)
+        if batch is not None and batch.get("brain_id") == brain_id:
+            callback(batch["conn"])
+            return
+        with self._connection(brain_id) as conn:
+            callback(conn)
+            conn.commit()
 
     def _ensure_brain_row(self, brain_id: str) -> None:
         self._ensure_brain_schema(brain_id)
@@ -504,7 +536,9 @@ class PostgreSQLGraphStore:
     def _persist_node(self, brain_id: str, uuid: str, data: dict) -> None:
         payload = dict(data)
         payload.pop("uuid", None)
-        with self._connection(brain_id) as conn:
+        encoded = json.dumps(payload, default=str)
+
+        def _write(conn) -> None:
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -512,9 +546,10 @@ class PostgreSQLGraphStore:
                     VALUES (%s, %s::jsonb)
                     ON CONFLICT (uuid) DO UPDATE SET data = EXCLUDED.data
                     """,
-                    (uuid, json.dumps(payload, default=str)),
+                    (uuid, encoded),
                 )
-            conn.commit()
+
+        self._run_write(brain_id, _write)
 
     def _persist_relationship(
         self,
@@ -528,7 +563,9 @@ class PostgreSQLGraphStore:
         payload = dict(data)
         payload.pop("uuid", None)
         payload.pop("rel_type", None)
-        with self._connection(brain_id) as conn:
+        encoded = json.dumps(payload, default=str)
+
+        def _write(conn) -> None:
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -546,10 +583,11 @@ class PostgreSQLGraphStore:
                         rel_type,
                         source_uuid,
                         target_uuid,
-                        json.dumps(payload, default=str),
+                        encoded,
                     ),
                 )
-            conn.commit()
+
+        self._run_write(brain_id, _write)
 
     def _delete_node(self, brain_id: str, uuid: str) -> None:
         brain = self._load_brain(brain_id)
@@ -834,6 +872,64 @@ class PostgreSQLGraphStore:
             }
         )
 
+    _LABEL_COUNTS_SQL = """
+        SELECT lbl, COUNT(DISTINCT n.uuid)
+        FROM kg_nodes n
+        CROSS JOIN LATERAL jsonb_array_elements_text(
+            CASE
+                WHEN jsonb_typeof(n.data->'labels') = 'array' THEN n.data->'labels'
+                ELSE '[]'::jsonb
+            END
+        ) AS lbl
+        GROUP BY lbl
+    """
+
+    _RELATIONSHIP_TYPE_COUNTS_SQL = """
+        SELECT rel_type, COUNT(*)
+        FROM kg_relationships
+        WHERE rel_type <> ''
+        GROUP BY rel_type
+    """
+
+    def graph_summary(self, brain_id: str) -> GraphSummary:
+        """Aggregate counts in Postgres without loading the brain into memory."""
+        with self._connection(brain_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT COUNT(*) FROM kg_nodes")
+                nodes = int(cur.fetchone()[0])
+                cur.execute("SELECT COUNT(*) FROM kg_relationships")
+                relationships = int(cur.fetchone()[0])
+                if not nodes or relationships:
+                    cur.execute(self._LABEL_COUNTS_SQL)
+                    label_counts = {
+                        str(row[0]): int(row[1]) for row in cur.fetchall()
+                    }
+                    cur.execute(self._RELATIONSHIP_TYPE_COUNTS_SQL)
+                    rel_type_counts = {
+                        str(row[0]): int(row[1]) for row in cur.fetchall()
+                    }
+                    return GraphSummary.from_counts(
+                        nodes, relationships, label_counts, rel_type_counts
+                    )
+        return self.summarize_brain(self._load_brain(brain_id))
+
+    def summarize_brain(self, brain: _BrainGraph) -> GraphSummary:
+        label_counts: dict[str, int] = {}
+        for _, data in brain.graph.nodes(data=True):
+            for label in set(data.get("labels") or []):
+                label_counts[label] = label_counts.get(label, 0) + 1
+        rel_type_counts: dict[str, int] = {}
+        for _, _, edge_data in brain.graph.edges(data=True):
+            rel_type = edge_data.get("rel_type")
+            if rel_type:
+                rel_type_counts[rel_type] = rel_type_counts.get(rel_type, 0) + 1
+        return GraphSummary.from_counts(
+            brain.graph.number_of_nodes(),
+            brain.graph.number_of_edges(),
+            label_counts,
+            rel_type_counts,
+        )
+
     def list_node_property_keys(self, brain: _BrainGraph) -> list[str]:
         return sorted(
             {
@@ -854,15 +950,14 @@ class PostgreSQLGraphStore:
     def check_node_exists(
         self, brain: _BrainGraph, uuid: str, name: str, labels: list[str]
     ) -> bool:
-        for node_uuid, data in brain.graph.nodes(data=True):
-            if node_uuid != uuid:
-                continue
-            if data.get("name") != name:
-                continue
-            if not set(labels).issubset(set(data.get("labels") or [])):
-                continue
-            return True
-        return False
+        if uuid not in brain.graph:
+            return False
+        data = brain.node_data(uuid)
+        if data.get("name") != name:
+            return False
+        if not set(labels).issubset(set(data.get("labels") or [])):
+            return False
+        return True
 
     def node_to_record(self, brain: _BrainGraph, uuid: str, alias: str = "n") -> dict:
         data = brain.node_data(uuid)
@@ -1138,3 +1233,73 @@ class PostgreSQLGraphStore:
                 cur.execute("SELECT COUNT(*) FROM kg_topic_sessions")
                 row = cur.fetchone()
         return int(row[0] if row else 0)
+
+    def page_nodes(self, brain_id: str, *, limit: int, offset: int) -> list:
+        from src.lib.graph_records import node_from_parts
+
+        if limit <= 0:
+            return []
+        with self._connection(brain_id) as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT uuid, data
+                    FROM kg_nodes
+                    ORDER BY uuid
+                    LIMIT %s OFFSET %s
+                    """,
+                    (limit, offset),
+                )
+                rows = cur.fetchall()
+        nodes = []
+        for row in rows:
+            data = row["data"]
+            if isinstance(data, str):
+                data = json.loads(data)
+            data = dict(data or {})
+            nodes.append(
+                node_from_parts(
+                    uuid=row["uuid"],
+                    name=data.get("name"),
+                    labels=data.get("labels"),
+                    description=data.get("description"),
+                    happened_at=data.get("happened_at"),
+                    properties=data,
+                )
+            )
+        return nodes
+
+    def page_relationships(self, brain_id: str, *, limit: int, offset: int) -> list[dict]:
+        from src.lib.graph_records import relationship_from_parts
+
+        if limit <= 0:
+            return []
+        with self._connection(brain_id) as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT uuid, rel_type, source_uuid, target_uuid, data
+                    FROM kg_relationships
+                    ORDER BY uuid
+                    LIMIT %s OFFSET %s
+                    """,
+                    (limit, offset),
+                )
+                rows = cur.fetchall()
+        relationships = []
+        for row in rows:
+            data = row["data"]
+            if isinstance(data, str):
+                data = json.loads(data)
+            relationships.append(
+                relationship_from_parts(
+                    uuid=row["uuid"],
+                    name=row["rel_type"],
+                    source_uuid=row["source_uuid"],
+                    target_uuid=row["target_uuid"],
+                    description=(data or {}).get("description") if isinstance(data, dict) else None,
+                    flow_key=(data or {}).get("flow_key") if isinstance(data, dict) else None,
+                    properties=data if isinstance(data, dict) else {},
+                )
+            )
+        return relationships

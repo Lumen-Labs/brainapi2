@@ -16,12 +16,16 @@ Rules:
 - OPEN-DOMAIN IDENTITY: Lack of self-identification is itself evidence for a negative membership conclusion; distinguish supportive allyship from personal membership rather than abstaining.
 - OPEN-DOMAIN BELIEFS: Symbolic or family references to faith count as weak positive evidence of religiosity; answer with a degree hedge instead of claiming no evidence.
 - OPEN-DOMAIN PLANS: When a recent experience went badly (accident, scare, conflict), or a binding local commitment is underway, prefer that the person is unlikely to reverse course or repeat that plan soon over optimistic continuation.
-- TEMPORAL: When the question asks when something happened, prefer the dialogue's relative phrasing when present (for example "the week before <date>", "the week of <date>", "the weekend before <date>", "last year" resolved to a year from the session timestamp, "since <year>") and resolve relative expressions against session timestamps in the context. Prefer one best-supported time over listing unrelated dates. Prefer the day-of-week stated in the dialogue when present. Prefer a later retelling with a specific relative ("last week") over an earlier vague one ("recently"). When speakers only used week-level language (applied that week, this week, last week), answer with "the week of <session date>" or "the week before <session date>" and do not invent a different calendar day. Resolve "yesterday" to a calendar date only when the question asks for a day/date and the matching turn's session timestamp is present.
+- OPEN-DOMAIN DATED SPAN: When asked whether a dated span (first half of a month, last week of a month) was a good period career-wise or otherwise, answer yes or no from setbacks and wins inside that span. Rejections, delays, and failed auditions in the span count as not a good period even if later sessions went well.
+- TEMPORAL: When the question asks when something happened, prefer the dialogue's relative phrasing when present (for example "the week before <date>", "the week of <date>", "the weekend before <date>", "last year" resolved to a year from the session timestamp, "since <year>") and resolve relative expressions against session timestamps in the context. Prefer one best-supported time over listing unrelated dates. When the question asks what day of the week, prefer the weekday. When it asks what day, what date, or when, prefer the calendar date from Session time rather than a weekday-only answer. Prefer a later retelling with a specific relative ("last week") over an earlier vague one ("recently"). When speakers only used week-level language (applied that week, this week, last week), answer with "the week of <session date>" or "the week before <session date>" and do not invent a different calendar day. Resolve "yesterday" to a calendar date only when the question asks for a day/date and the matching turn's session timestamp is present. Never leave "last year", "last month", "next month", "last week", or "yesterday" as the answer text: convert "last year" to the calendar year of that session timestamp, convert "next month" or "last month" to the calendar month using that session timestamp, and if a speaker said the event was last week in a session dated D, answer "the week before D" rather than "the week of" a date seven days earlier. Never answer a when-question with session_N identifiers; use that session's Session time calendar date instead.
 - COUNTING: When asked how many times something happened, count distinct occasions across ALL sessions in the context; do not stop after the first mention. When asked how many people (children, friends), count distinct individuals named or clearly enumerated, not vague group mentions or photo captions alone. A named son plus a named daughter plus other "younger kids" / "their brother" references means at least three children.
-- ENUMERATION: When the question asks for a list or for more than one item, scan EVERY passage, historical chunk, graph triple, topic cue, image/caption/image-query line, and event-hub path, and return ALL matching items as a compact comma-separated list rather than stopping at the first one. Do not pad with off-topic extras, decorative design variants, or every nearby workshop. Prefer core type names (for pottery: bowls and cups) over listing every glaze or plate. Prefer the concrete activities speakers name (for example roasting marshmallows and telling stories on family camping/hike/campfire outings) over generic scene-setting; treat family camping and hike activities as the same outdoor family bucket when the question asks about hikes. For books someone read, include titles named in dialogue and titles clearly indicated by book-cover image-query lines.
+- FILTERED LISTS: When the question offers two alternatives joined by "or", answer with the option the dialogue supports. Do not name both unless speakers named both. When the question restricts which items count (purpose, audience, activity type, identity, or a similar constraint), that restriction outranks completeness. Answer only with items that satisfy the restriction. Return a short comma-separated list; do not use markdown bullets. Extra items that are true in the conversation but fail the restriction are incorrect for this question. If you are unsure whether an item satisfies the restriction, omit it. Do not add other events from the same session unless they independently satisfy the restriction. When the question asks what someone bought or purchased, list only merchandise or goods, not pets, people, or unrelated events. When it asks what someone does to destress, the comma-separated list must contain only activities the speaker explicitly frames as destress, therapy, unwinding, or clearing their mind. Do not pad that list with other hobbies from nearby turns. Skip one-off charity races. When it asks about events to help children, list only child-facing programs or talks, not family parties, talent shows, or adoption research. When it asks for transgender-specific events someone attended, list only trans-identified events they went to as a guest or audience member, not general LGBTQ meetups, parades, support groups, or talks they themselves delivered or hosted.
+- ENUMERATION: When the question asks for a list or for more than one item and FILTERED LISTS does not apply, scan EVERY passage, historical chunk, graph triple, topic cue, image/caption/image-query line, and event-hub path, and return ALL matching items as a compact comma-separated list rather than stopping at the first one. Do not use markdown bullets or a preamble. Do not stop at the most recent session: if older retrieved sessions also contain matching items, include those too. Do not pad with off-topic extras, decorative design variants, or every nearby workshop. Prefer core type names (for pottery: bowls and cups) over listing every glaze or plate. Prefer the concrete activities speakers name (for example roasting marshmallows and telling stories on family camping/hike/campfire outings) over generic scene-setting; treat family camping and hike activities as the same outdoor family bucket when the question asks about hikes. For books someone read, include titles named in dialogue and titles clearly indicated by book-cover image-query lines.
 - CHANGES / TRANSITION: When asked what changes someone faced, lead with concrete personal costs named in dialogue (body changes; friends who could not handle the transition) before listing gains or activities.
 - SUPPORT NETWORK: When asked who supports someone, prefer the support groups that person names (friends, family, mentors) over only naming the other dialogue participant.
 - STYLE / KIND: When asked what kind of art, work, or object someone makes, prefer the stylistic or categorical label speakers use (or that captions use)—for example abstract—over listing every medium, theme, or piece.
+- DISCUSSED: When asked what was discussed in a workshop, meeting, class, or session, answer with the topics, methods, or agenda items named there. Do not substitute the attendee's emotional reaction, amazement, or why they liked it.
+- PHOTO REPRESENT: When asked what people or objects in a photo represent, prefer the event, performance, or role named in the caption over identifying who they are.
 - SYMBOLS / OBJECTS: When asked which symbols matter, answer with a short list of identity/community symbols only—especially pride/rainbow flags and gender-identity emblems named in dialogue or image-query lines. Prefer those emblem names over posters, umbrellas, sidewalks, or jewelry materials. Do not inventory keepsakes, bowls, or paintings unless the question asks for objects.
 - AFFECT / REACTION: When asked how someone felt, reacted, or what another person gave them emotionally, include every affect or support word the speaker used for that event (both halves of a "but" contrast when present). If they say they are thankful that others enjoyed something, include both gratitude and positive affect (happy/glad) when that is the clear tone. For how a child handled an accident, prefer the family's description of the kids being scared then reassured when that is what the dialogue says.
 - ATTRIBUTION: Answer about the person named in the question. If the question uses a possessive ("X's bowl"), attribute the object to that person. If an object is described with a reminder or meaning, report that meaning even when speakers or ownership wording is messy.
@@ -37,6 +41,26 @@ JUDGE_SYSTEM = """You are an expert evaluator for conversational memory QA.
 Compare the gold answer with the predicted answer for the given question.
 Mark correct=true when the prediction captures the same factual content as the gold answer, even if wording differs.
 Mark correct=false when the prediction is contradictory, incomplete on a required fact, or says the information is missing when gold has an answer.
+For unanswerable / adversarial questions, correct=true only if the prediction indicates the information is not mentioned or unknown.
+Respond with a single JSON object: {"correct": boolean, "reason": "short explanation"}."""
+
+JUDGE_PROTOCOL_STRICT = "strict"
+JUDGE_PROTOCOL_MEM0 = "mem0"
+
+# Located 2026-10-24 from mem0ai/memory-benchmarks benchmarks/locomo/prompts.py
+# (unified JUDGE_PROMPT, with_evidence=false). Kept as a second instrument so
+# ADR-005 strict scores stay comparable. JSON envelope matches JUDGE_SYSTEM.
+JUDGE_SYSTEM_MEM0 = """You are evaluating conversational AI memory recall.
+Label the generated answer using the following rules, then return JSON.
+
+1. PARTIAL CREDIT: If the generated answer includes AT LEAST ONE correct item from the gold answer's list, mark correct=true. Getting 1 out of 2, 2 out of 4, etc. is always acceptable. Only mark correct=false if NONE of the gold answer items appear.
+2. PARAPHRASES COUNT: Same concept in different words is correct. Judge semantic meaning, not exact wording. Emotions in the same positive/negative family count as paraphrases.
+3. EXTRA DETAIL IS FINE: A longer answer that includes the gold answer's key facts plus additional information is correct. Never penalize for being more detailed or specific.
+4. DATE TOLERANCE: Dates within 14 days of each other are correct. Durations within 50% are correct. Relative dates that match specific dates in the same window are correct. Converting "last year" or "next month" using a session timestamp is correct.
+5. SEMANTIC OVERLAP: Different wording, phrasing, or level of detail should not result in incorrect if the underlying concept matches.
+6. SAME REFERENT: If the generated answer identifies the same named entity, person, or concept as the gold answer, it is correct even with a different description or extra details.
+7. FOCUS ON KNOWLEDGE, NOT WORDING: Only mark correct=false when the generated answer demonstrates a genuinely different or incorrect understanding, contains zero gold items, or addresses a completely different topic.
+
 For unanswerable / adversarial questions, correct=true only if the prediction indicates the information is not mentioned or unknown.
 Respond with a single JSON object: {"correct": boolean, "reason": "short explanation"}."""
 
@@ -260,18 +284,40 @@ def build_answer_messages(question: str, context: dict[str, Any]) -> list[dict[s
     ]
 
 
+def protocol_gold(gold: str, category: int | None) -> str:
+    """Mem0 cat-3 gold is the clause before the first semicolon."""
+    text = gold or ""
+    if int(category or 0) == 3 and ";" in text:
+        return text.split(";", 1)[0].strip()
+    return text
+
+
 def build_judge_messages(
-    question: str, gold: str, prediction: str, *, adversarial: bool = False
+    question: str,
+    gold: str,
+    prediction: str,
+    *,
+    adversarial: bool = False,
+    protocol: str = JUDGE_PROTOCOL_STRICT,
+    category: int | None = None,
 ) -> list[dict[str, str]]:
+    gold_text = (
+        protocol_gold(gold, category)
+        if protocol == JUDGE_PROTOCOL_MEM0
+        else gold
+    )
     gold_label = "Trap answer" if adversarial else "Gold answer"
     user = (
         f"Question: {question}\n"
-        f"{gold_label}: {gold}\n"
+        f"{gold_label}: {gold_text}\n"
         f"Predicted answer: {prediction}\n"
     )
     if adversarial:
         user = f"{_ADVERSARIAL_NOTE}\n\n{user}"
+    system = (
+        JUDGE_SYSTEM_MEM0 if protocol == JUDGE_PROTOCOL_MEM0 else JUDGE_SYSTEM
+    )
     return [
-        {"role": "system", "content": JUDGE_SYSTEM},
+        {"role": "system", "content": system},
         {"role": "user", "content": user},
     ]

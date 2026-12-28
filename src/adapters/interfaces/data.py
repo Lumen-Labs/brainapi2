@@ -9,7 +9,7 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 """
 
 from abc import ABC, abstractmethod
-from typing import List, Literal, Optional, Tuple
+from typing import Any, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel
 
@@ -94,7 +94,12 @@ class DataClient(ABC):
         raise NotImplementedError("save_structured_data method not implemented")
 
     @abstractmethod
-    def create_brain(self, name_key: str) -> Brain:
+    def create_brain(
+        self,
+        name_key: str,
+        ingest_node_policy: Optional[str] = None,
+        ingest_pipeline_mode: Optional[str] = None,
+    ) -> Brain:
         """
         Create a new brain in the data client.
         """
@@ -113,6 +118,22 @@ class DataClient(ABC):
         Get a brain from the data client by its PAT.
         """
         raise NotImplementedError("get_brain_by_pat method not implemented")
+
+    @abstractmethod
+    def update_brain_pat(self, name_key: str, pat: str) -> Optional[Brain]:
+        """
+        Replace a brain's PAT and return the updated brain, or None when missing.
+        """
+        raise NotImplementedError("update_brain_pat method not implemented")
+
+    @abstractmethod
+    def set_brain_enabled_plugins(
+        self, name_key: str, plugins: List[str]
+    ) -> Optional[Brain]:
+        """
+        Replace the brain's enabled plugin names and return the updated brain, or None when missing.
+        """
+        raise NotImplementedError("set_brain_enabled_plugins method not implemented")
 
     @abstractmethod
     def get_brains_list(self) -> List[Brain]:
@@ -294,3 +315,26 @@ class DataClient(ABC):
         Get the last structured data from the data client.
         """
         raise NotImplementedError("get_last_structured_data method not implemented")
+
+    @abstractmethod
+    def credit_ingest_group(
+        self,
+        brain_id: str,
+        group_tracking: str,
+        task_id: str,
+        status: str,
+        cost: Optional[dict[str, Any]] = None,
+    ) -> bool:
+        """
+        Credit a finished ingest task into the durable per-brain group meter once.
+        """
+        raise NotImplementedError("credit_ingest_group method not implemented")
+
+    @abstractmethod
+    def get_ingest_group(
+        self, brain_id: str, group_tracking: str
+    ) -> Optional[dict[str, Any]]:
+        """
+        Fetch the durable ingest-group meter for a brain, or None if never credited.
+        """
+        raise NotImplementedError("get_ingest_group method not implemented")

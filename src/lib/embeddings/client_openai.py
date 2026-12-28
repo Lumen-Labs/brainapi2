@@ -2,7 +2,7 @@ import os
 import threading
 from typing import Any
 
-from openai import APIConnectionError, APITimeoutError, OpenAI
+from openai import APIConnectionError, APITimeoutError, BadRequestError, OpenAI
 from tenacity import (
     retry,
     retry_if_exception_type,
@@ -13,7 +13,11 @@ from tenacity import (
 
 from src.adapters.interfaces.embeddings import EmbeddingsClient
 from src.config import config
-from src.lib.embeddings.client import EmbeddingError
+from src.lib.embeddings.client import (
+    EmbeddingContextLengthError,
+    EmbeddingError,
+    is_embed_context_length_error,
+)
 
 
 def _openai_client_kwargs() -> dict[str, Any]:
@@ -77,6 +81,11 @@ class OpenAIEmbeddingsClient(EmbeddingsClient):
             raise EmbeddingError(
                 f"OpenAI embedding failed after retries: {last}"
             ) from last
+        except BadRequestError as e:
+            error_msg = f"OpenAI embedding request error: {e}"
+            if is_embed_context_length_error(e):
+                raise EmbeddingContextLengthError(error_msg) from e
+            raise EmbeddingError(error_msg) from e
         except (APIConnectionError, APITimeoutError) as e:
             raise EmbeddingError(f"OpenAI embedding connection error: {e}") from e
 
@@ -88,6 +97,11 @@ class OpenAIEmbeddingsClient(EmbeddingsClient):
             raise EmbeddingError(
                 f"OpenAI embedding failed after retries: {last}"
             ) from last
+        except BadRequestError as e:
+            error_msg = f"OpenAI embedding request error: {e}"
+            if is_embed_context_length_error(e):
+                raise EmbeddingContextLengthError(error_msg) from e
+            raise EmbeddingError(error_msg) from e
         except (APIConnectionError, APITimeoutError) as e:
             raise EmbeddingError(f"OpenAI embedding connection error: {e}") from e
 

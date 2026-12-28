@@ -166,6 +166,66 @@ class SearchEntitiesResult(BaseModel):
     total: int
 
 
+class EntityLabelCount(BaseModel):
+    """
+    Number of nodes carrying a label.
+    """
+
+    label: str
+    count: int
+
+
+class RelationshipTypeCount(BaseModel):
+    """
+    Number of relationships of a type.
+    """
+
+    type: str
+    count: int
+
+
+class GraphSummary(BaseModel):
+    """
+    Node, relationship, label and relationship type counts for one brain.
+
+    A node with several labels is counted once per label, so the label counts
+    can add up to more than `nodes`.
+    """
+
+    nodes: int
+    relationships: int
+    entity_labels: List[EntityLabelCount]
+    relationship_types: List[RelationshipTypeCount]
+
+    @classmethod
+    def from_counts(
+        cls,
+        nodes: int,
+        relationships: int,
+        label_counts: dict[str, int],
+        relationship_type_counts: dict[str, int],
+    ) -> "GraphSummary":
+        return cls(
+            nodes=int(nodes),
+            relationships=int(relationships),
+            entity_labels=[
+                EntityLabelCount(label=label, count=int(count))
+                for label, count in sorted(
+                    label_counts.items(), key=lambda item: (-item[1], item[0])
+                )
+                if label and count > 0
+            ],
+            relationship_types=[
+                RelationshipTypeCount(type=rel_type, count=int(count))
+                for rel_type, count in sorted(
+                    relationship_type_counts.items(),
+                    key=lambda item: (-item[1], item[0]),
+                )
+                if rel_type and count > 0
+            ],
+        )
+
+
 class EntityInfo(BaseModel):
     """
     Entity info model.

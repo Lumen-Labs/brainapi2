@@ -6,6 +6,8 @@ import string
 from collections import Counter
 from typing import Any, Iterable
 
+from bench_tokens import summarize_reader_tokens
+
 
 _ARTICLES = {"a", "an", "the"}
 _DIALOG_EVIDENCE_RE = re.compile(r"^D(\d+)", re.IGNORECASE)
@@ -184,6 +186,23 @@ def gold_in_context(row: dict[str, Any], threshold: float = 0.5) -> bool:
     return hits / len(gold_tokens) >= threshold
 
 
+def gold_in_channel(
+    row: dict[str, Any], channel: str, threshold: float = 0.5
+) -> bool | None:
+    gold_tokens = [t for t in tokenize(str(row.get("gold") or "")) if len(t) > 2]
+    if not gold_tokens:
+        return None
+    if channel != "combined" and not any(
+        f in row for f in _CHANNEL_TEXT_FIELDS[channel]
+    ):
+        return None
+    blob = "\n".join(_channel_blobs(row, channel)).lower()
+    if not blob.strip():
+        return False
+    hits = sum(1 for token in gold_tokens if token in blob)
+    return hits / len(gold_tokens) >= threshold
+
+
 def evidence_coverage(row: dict[str, Any], channel: str = "combined") -> str | None:
     needed = evidence_session_ids(row.get("evidence"))
     if not needed:
@@ -318,13 +337,27 @@ def aggregate_answers(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "by_category": {
             str(cat): _bucket(items) for cat, items in sorted(by_category.items())
         },
+        "by_retrieval_slice": _slice_summary(non_adv),
         "retrieval_latency_ms": {
             "p50": percentile(retrieval_latencies, 50),
             "p95": percentile(retrieval_latencies, 95),
             "mean": mean(retrieval_latencies),
         },
+        "reader_tokens": summarize_reader_tokens(
+            [
+                float(r["reader_tokens"])
+                for r in rows
+                if r.get("reader_tokens") is not None
+            ]
+        ),
         "total_llm_tokens": total_tokens,
     }
+
+
+def _slice_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    from locomo.slices import slice_summary
+
+    return slice_summary(rows)
 
 
 def mcnemar_exact(flipped_wrong: int, flipped_right: int) -> float:
@@ -667,4 +700,55 @@ def selftest_metrics() -> list[str]:
         errors.append("graph_session_stability should report 50% on one disagreement")
     if "s::0" not in unstable["disagreeing_questions"]:
         errors.append("graph_session_stability should list disagreeing qa keys")
+
+    from locomo.slices import (
+        ATTR_GRAPH_ONLY,
+        ATTR_PASSAGE_ONLY,
+        SLICE_LOCAL,
+        SLICE_SPECIFIC,
+        channel_attribution,
+        retrieval_slice,
+        slice_summary,
+    )
+
+    local_row = {
+        "category": 4,
+        "evidence": ["D7:1"],
+        "retrieved_session_ids_graph": ["session_7"],
+        "retrieved_session_ids_passages": ["session_7"],
+    }
+    specific_row = {
+        "category": 1,
+        "evidence": ["D3:1", "D12:1"],
+        "retrieved_session_ids_graph": ["session_3", "session_12"],
+        "retrieved_session_ids_passages": ["session_3"],
+    }
+    if retrieval_slice(local_row) != SLICE_LOCAL:
+        errors.append("single-hop one-session should be local_context")
+    if retrieval_slice(specific_row) != SLICE_SPECIFIC:
+        errors.append("multi-hop should be specific_non_local")
+    if retrieval_slice({"category": 4, "evidence": ["D3:1", "D7:1"]}) != SLICE_SPECIFIC:
+        errors.append("multi-session single-hop should be specific_non_local")
+    if channel_attribution(specific_row) != ATTR_GRAPH_ONLY:
+        errors.append("graph full / passage miss should be graph_only")
+    if channel_attribution(local_row) != "both_full":
+        errors.append("matched channels should be both_full")
+    summary = slice_summary([local_row, specific_row])
+    if summary["by_slice"][SLICE_SPECIFIC]["session_attribution"].get(ATTR_GRAPH_ONLY) != 1:
+        errors.append("slice_summary should count graph_only on the product slice")
+    if summary["by_slice"][SLICE_LOCAL]["session_attribution"].get(ATTR_PASSAGE_ONLY):
+        errors.append("local both_full row should not count as passage_only")
+    needle_row = {
+        "category": 1,
+        "evidence": ["D3:1", "D7:1"],
+        "gold": "painting",
+        "graph_context": "Melanie | MADE | destress | TARGETED | painting",
+        "source_passages": ["Caroline talked about pottery class."],
+        "retrieved_session_ids_graph": ["session_3", "session_7"],
+        "retrieved_session_ids_passages": ["session_3"],
+    }
+    from locomo.slices import NEEDLE_GRAPH, needle_attribution
+
+    if needle_attribution(needle_row) != NEEDLE_GRAPH:
+        errors.append("gold in graph facts but not passages should be needle_graph_only")
     return errors

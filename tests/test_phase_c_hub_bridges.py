@@ -122,6 +122,19 @@ class HubBridgeIndexTests(unittest.TestCase):
         second = bridges_from_memberships(entity_event_memberships(rows))
         self.assertEqual(first, second)
 
+    def test_large_entity_clique_is_stratified_not_quadratic(self):
+        from src.core.saving.hub_bridges import select_entity_event_ids
+
+        ids = [f"e{i:04d}" for i in range(978)]
+        selected = select_entity_event_ids(ids, max_events=48)
+        self.assertEqual(len(selected), 48)
+        self.assertEqual(selected[0], "e0000")
+        self.assertEqual(selected[-1], "e0977")
+        membership = {"user": {eid: "User" for eid in ids}}
+        bridges = bridges_from_memberships(membership)
+        self.assertEqual(len(bridges), 48 * 47 // 2)
+        self.assertLess(len(bridges), 2000)
+
     def test_select_bridge_neighbors_respects_max_and_determinism(self):
         bridges = [
             HubBridge("e1", "e2", "a", "A", 1.0),

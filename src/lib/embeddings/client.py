@@ -30,6 +30,20 @@ class EmbeddingError(Exception):
     pass
 
 
+class EmbeddingContextLengthError(EmbeddingError):
+    pass
+
+
+def is_embed_context_length_error(error: BaseException) -> bool:
+    text = str(error).lower()
+    return (
+        "8192" in text
+        or "context length" in text
+        or "maximum context" in text
+        or "max_tokens" in text
+    )
+
+
 class EmbeddingsClient(EmbeddingsClient):
     """
     Embeddings client.
@@ -122,6 +136,8 @@ class EmbeddingsClient(EmbeddingsClient):
             print(
                 f"Embedding encoding failed: {error_msg} -- input was: {type(text)} - {len(text) if isinstance(text, str) else 'not a string'}"
             )
+            if is_embed_context_length_error(e):
+                raise EmbeddingContextLengthError(error_msg) from e
             raise EmbeddingError(error_msg) from e
         except Exception as e:
             error_msg = f"Unexpected error during embedding: {e}"
@@ -150,6 +166,8 @@ class EmbeddingsClient(EmbeddingsClient):
         except RequestException as e:
             error_msg = f"Request error during embedding: {e}"
             print(f"Embedding encoding failed: {error_msg}")
+            if is_embed_context_length_error(e):
+                raise EmbeddingContextLengthError(error_msg) from e
             raise EmbeddingError(error_msg) from e
         except Exception as e:
             error_msg = f"Unexpected error during embedding: {e}"

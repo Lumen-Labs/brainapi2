@@ -20,7 +20,7 @@ class PluginManifestCatalog:
 
         manifests: list[PluginManifest] = []
         for child in sorted(self.plugins_dir.iterdir()):
-            if not child.is_dir():
+            if not child.is_dir() or child.name.startswith("."):
                 continue
             manifest_path = child / MANIFEST_FILENAME
             if not manifest_path.exists():

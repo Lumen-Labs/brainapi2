@@ -9,9 +9,10 @@ from urllib.request import urlretrieve
 from locomo.config import DEFAULT_DATASET_PATH, DEFAULT_DATASET_URL, Settings
 
 
-def brain_id_for(sample_id: str) -> str:
-    slug = re.sub(r"[^a-zA-Z0-9]", "", f"locomo{sample_id}")
-    if not slug.isalnum():
+def brain_id_for(sample_id: str, prefix: str | None = None) -> str:
+    head = prefix or "locomo"
+    slug = re.sub(r"[^a-zA-Z0-9]", "", f"{head}{sample_id}")
+    if not slug.isalnum() or not slug[0].isalpha():
         raise ValueError(f"Could not derive alphanumeric brain_id from {sample_id!r}")
     return slug.lower()
 

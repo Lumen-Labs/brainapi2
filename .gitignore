@@ -30,3 +30,5 @@ tui/embedded
 .agent_tmp
 
 dump.rdb
+
+/backups/

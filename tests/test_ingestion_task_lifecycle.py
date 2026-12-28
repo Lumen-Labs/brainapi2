@@ -170,12 +170,14 @@ class ParentCompletionChainTests(unittest.TestCase):
             return {"status": status, "task_id": task_id}
 
         chained = []
+        failure_callbacks = []
 
         class FakeChain:
             def __init__(self, *steps):
                 chained.extend(steps)
 
-            def apply_async(self):
+            def apply_async(self, *, link_error):
+                failure_callbacks.append(link_error)
                 return MagicMock(id="chain-1")
 
         with patch.object(
@@ -216,6 +218,9 @@ class ParentCompletionChainTests(unittest.TestCase):
         self.assertEqual(result, "parent-1")
         self.assertNotIn("completed", statuses)
         self.assertTrue(chained)
+        self.assertEqual(len(failure_callbacks), 1)
+        self.assertEqual(failure_callbacks[0].task, ingestion_mod.mark_ingestion_chain_failed.name)
+        self.assertEqual(failure_callbacks[0].args, ("parent-1", "brain-a"))
 
 
 if __name__ == "__main__":

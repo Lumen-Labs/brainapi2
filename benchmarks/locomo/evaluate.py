@@ -17,7 +17,7 @@ from locomo.config import Settings
 from locomo.dataset import brain_id_for
 from locomo.ingest import append_jsonl, load_jsonl
 from locomo.judge import judge_answer
-from locomo.metrics import evidence_coverage, overlap_scores
+from locomo.metrics import evidence_coverage, evidence_session_ids, overlap_scores
 from locomo.prompts import (
     attach_image_cues,
     enrich_paths_from_triples,
@@ -25,6 +25,7 @@ from locomo.prompts import (
     flatten_triple,
 )
 from locomo.sota import merge_contexts, plan_gap_fill, plan_selective_second_reflect
+from bench_tokens import reader_tokens_from_context
 
 console = Console()
 _write_lock = threading.Lock()
@@ -70,6 +71,7 @@ class AnswerRecord:
     is_adversarial: bool = False
     error: str | None = None
     timestamp: str = ""
+    reader_tokens: int | None = None
 
 
 def _extract_session_ids(*blobs: Any) -> list[str]:
@@ -174,19 +176,31 @@ def iter_qa_jobs(
     categories: set[int] | None = None,
     skip_adversarial: bool = True,
     limit: int | None = None,
+    limit_sessions: int | None = None,
     brain_override: str | None = None,
+    brain_prefix: str | None = None,
 ) -> list[dict[str, Any]]:
     if brain_override and len(samples) > 1:
         raise SystemExit("--brain can only be used with a single --sample")
+    if brain_override and brain_prefix:
+        raise SystemExit("--brain and --brain-prefix cannot be combined")
+    allowed_sessions = None
+    if limit_sessions is not None:
+        allowed_sessions = {
+            f"session_{index}" for index in range(1, int(limit_sessions) + 1)
+        }
     jobs: list[dict[str, Any]] = []
     for sample in samples:
         sample_id = str(sample["sample_id"])
-        brain_id = brain_override or brain_id_for(sample_id)
+        brain_id = brain_override or brain_id_for(sample_id, prefix=brain_prefix)
         for idx, qa in enumerate(sample.get("qa") or []):
             cat = int(qa.get("category") or 0)
             if skip_adversarial and cat == 5:
                 continue
             if categories is not None and cat not in categories:
+                continue
+            needed = evidence_session_ids(qa.get("evidence"))
+            if allowed_sessions is not None and needed and not needed <= allowed_sessions:
                 continue
             jobs.append(
                 {
@@ -313,6 +327,21 @@ def selftest_records() -> list[str]:
     gold, adversarial = qa_gold({"category": 4, "answer": "7 May 2023"})
     if gold != "7 May 2023" or adversarial:
         errors.append("non-adversarial gold must be read from answer")
+    sliced = iter_qa_jobs(
+        [
+            {
+                "sample_id": "conv-26",
+                "qa": [
+                    {"category": 4, "evidence": ["D1:1"], "question": "a"},
+                    {"category": 4, "evidence": ["D3:1"], "question": "b"},
+                    {"category": 3, "evidence": [], "question": "c"},
+                ],
+            }
+        ],
+        limit_sessions=1,
+    )
+    if [job["qa"]["question"] for job in sliced] != ["a", "c"]:
+        errors.append("limit_sessions should keep in-range evidence and empty-evidence QA")
     return errors
 
 
@@ -326,13 +355,15 @@ def evaluate_samples(
     skip_adversarial: bool = True,
     limit: int | None = None,
     resume: bool = True,
-    historical_limit: int = 10,
-    max_passages: int = 8,
+    historical_limit: int = 16,
+    max_passages: int = 16,
     max_facts: int = 40,
     apply_fact_filter: bool = True,
-    use_ppr: bool = False,
+    use_ppr: bool = True,
     sufficiency_retry: bool = False,
     brain_override: str | None = None,
+    brain_prefix: str | None = None,
+    limit_sessions: int | None = None,
 ) -> list[AnswerRecord]:
     run_dir.mkdir(parents=True, exist_ok=True)
     answers_path = run_dir / "answers.jsonl"
@@ -343,7 +374,9 @@ def evaluate_samples(
         categories=categories,
         skip_adversarial=skip_adversarial,
         limit=limit,
+        limit_sessions=limit_sessions,
         brain_override=brain_override,
+        brain_prefix=brain_prefix,
     )
     jobs = [
         j
@@ -452,6 +485,7 @@ def evaluate_samples(
                 is_adversarial=is_adversarial,
                 error=None,
                 timestamp=_utc_now(),
+                reader_tokens=reader_tokens_from_context(context),
                 **channels,
             )
         except Exception as exc:

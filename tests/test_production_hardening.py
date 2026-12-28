@@ -32,22 +32,16 @@ def test_malformed_authorization_fails_closed_with_401():
     assert response.json()["error"]["code"] == "AUTH_INVALID"
 
 
-@pytest.mark.parametrize(
-    ("path", "method", "operation"),
-    [
-        ("/system/brains/demo/create-backup", "post", "create-backup"),
-    ],
-)
-def test_unfinished_system_routes_return_structured_501(path, method, operation):
+def test_backups_on_an_unsupported_profile_return_structured_501():
     app = FastAPI()
     install_error_handlers(app)
     app.include_router(system_router)
 
-    response = getattr(TestClient(app), method)(path)
+    with patch("src.config.config.data_db", "mongodb"):
+        response = TestClient(app).post("/system/brains/demo/create-backup")
 
     assert response.status_code == 501
-    assert response.json()["error"]["code"] == "not_implemented"
-    assert response.json()["operation"] == operation
+    assert response.json()["error"]["code"] == "BACKUP_PROFILE_UNSUPPORTED"
 
 
 class _LifecycleStub:

@@ -152,6 +152,12 @@ class ResolutionIdentityTests(unittest.TestCase):
 
         with patch.object(
             ingestion_mod.graph_adapter,
+            "get_by_uuids",
+            side_effect=lambda uuids, brain_id="default": (
+                [existing] if "existing-alice" in list(uuids) else []
+            ),
+        ), patch.object(
+            ingestion_mod.graph_adapter,
             "get_by_uuid",
             side_effect=lambda uuid, brain_id="default": (
                 existing if uuid == "existing-alice" else None
@@ -195,6 +201,8 @@ class ResolutionIdentityTests(unittest.TestCase):
         candidate_b.metadata = {"uuid": "a2", "labels": ["PERSON"]}
 
         with patch.object(
+            ingestion_mod.graph_adapter, "get_by_uuids", return_value=[]
+        ), patch.object(
             ingestion_mod.graph_adapter, "get_by_uuid", return_value=None
         ), patch.object(
             ingestion_mod.graph_adapter,
@@ -222,6 +230,57 @@ class ResolutionIdentityTests(unittest.TestCase):
             ingestion_mod._resolve_relationship_entities(relationships, "brain-a")
 
         self.assertEqual(relationships[0].tail.uuid, "new-alice")
+
+    def test_uuid_resolution_batches_get_by_uuids(self):
+        from src.constants.agents import ArchitectAgentEntity, ArchitectAgentRelationship
+        from src.constants.kg import Node
+        from src.workers.tasks import ingestion as ingestion_mod
+
+        existing = Node(
+            uuid="existing-alice",
+            name="Alice",
+            labels=["PERSON"],
+            properties={},
+        )
+        alice = ArchitectAgentEntity(
+            uuid="existing-alice",
+            name="Alice",
+            type="PERSON",
+        )
+        widget = ArchitectAgentEntity(
+            uuid="widget-1",
+            name="Widget",
+            type="PRODUCT",
+        )
+        relationships = [
+            ArchitectAgentRelationship(
+                tail=alice,
+                name="OWNS",
+                tip=widget,
+                flow_key="flow-1",
+            )
+        ]
+        batched = MagicMock(return_value=[existing])
+        single = MagicMock(return_value=None)
+        with patch.object(
+            ingestion_mod.graph_adapter, "get_by_uuids", batched
+        ), patch.object(
+            ingestion_mod.graph_adapter, "get_by_uuid", single
+        ), patch.object(
+            ingestion_mod.graph_adapter,
+            "get_by_identification_params",
+            return_value=None,
+        ), patch.object(
+            ingestion_mod.vector_store_adapter,
+            "search_vectors",
+            return_value=[],
+        ):
+            ingestion_mod._resolve_relationship_entities(relationships, "brain-a")
+        batched.assert_called_once()
+        called_uuids = list(batched.call_args[0][0])
+        self.assertEqual(set(called_uuids), {"existing-alice", "widget-1"})
+        self.assertEqual(relationships[0].tail.uuid, "existing-alice")
+        self.assertEqual(single.call_count, 0)
 
 
 if __name__ == "__main__":
