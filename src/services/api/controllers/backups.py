@@ -44,9 +44,9 @@ def checked_brain_id(brain_id: str) -> str:
 
 
 def dispatch(kind: str, job_id: str) -> None:
-    from src.workers.tasks.backups import export_brain, import_brain
+    from src.workers.tasks.backups import back_up_offsite, export_brain, import_brain
 
-    task = {"export": export_brain, "import": import_brain}[kind]
+    task = {"export": export_brain, "import": import_brain, "backup": back_up_offsite}[kind]
     try:
         task.apply_async(args=[job_id], queue="consolidate_graph")
     except Exception as error:
@@ -96,6 +96,28 @@ def start_export(brain_id: str) -> dict:
             return public_job(job)
     job = jobs.create_job("export", brain_id)
     dispatch("export", job["id"])
+    return public_job(job)
+
+
+def start_backup(links_url: str, token: str, brains: list[str] | None) -> dict:
+    from src.core.backups.offsite import require_https
+
+    require_backup_support()
+    require_https(links_url)
+    if brains is not None:
+        brains = [checked_brain_id(brain) for brain in brains]
+    for job in jobs.list_jobs():
+        if job["kind"] == "backup" and job["status"] in jobs.ACTIVE:
+            if job["options"]["links_url"] == links_url:
+                return public_job(job)
+            raise BackupError(
+                "BACKUP_ALREADY_RUNNING",
+                "Another backup is already running on this server.",
+                "Wait for it to finish, then retry.",
+                details={"task_id": job["id"]},
+            )
+    job = jobs.create_job("backup", None, links_url=links_url, token=token, brains=brains)
+    dispatch("backup", job["id"])
     return public_job(job)
 
 

@@ -23,7 +23,7 @@ class BackupFailure(BaseModel):
 
 class BackupTask(BaseModel):
     id: str = Field(description="Task ID. Use it to follow the task.")
-    kind: Literal["export", "import"]
+    kind: Literal["export", "import", "backup"]
     brain_id: Optional[str] = None
     status: Literal["queued", "running", "completed", "failed", "interrupted"]
     stage: str
@@ -145,5 +145,41 @@ async def get_import(import_id: str, request: Request):
     """Follow an import. The brain appears once the task completes."""
     try:
         return await asyncio.to_thread(controller.get_job, import_id, "import")
+    except BackupError as error:
+        return backup_error(request, error)
+
+
+class BackupRequest(BaseModel):
+    links_url: str = Field(
+        max_length=2048,
+        description="https address that answers with upload links for the objects it doesn't have yet.",
+    )
+    token: str = Field(
+        min_length=16, max_length=512, description="Sent to links_url as a bearer token."
+    )
+    brains: Optional[list[str]] = Field(
+        default=None,
+        min_length=1,
+        max_length=10000,
+        description="Brains to back up. Leave out to back up all of them.",
+    )
+
+
+@backups_router.post("/backups", response_model=BackupTask, status_code=202)
+async def create_offsite_backup(body: BackupRequest, request: Request):
+    """Copy brains to storage outside this server. Only data that changed is sent."""
+    try:
+        return await asyncio.to_thread(
+            controller.start_backup, body.links_url, body.token, body.brains
+        )
+    except BackupError as error:
+        return backup_error(request, error)
+
+
+@backups_router.get("/backups/{backup_id}", response_model=BackupTask)
+async def get_offsite_backup(backup_id: str, request: Request):
+    """Follow a backup. When it completes, result.snapshot identifies it."""
+    try:
+        return await asyncio.to_thread(controller.get_job, backup_id, "backup")
     except BackupError as error:
         return backup_error(request, error)
