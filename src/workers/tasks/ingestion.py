@@ -59,6 +59,7 @@ from src.core.agents.kg_agent import KGAgent
 from src.core.agents.scout_agent import ScoutAgent, ScoutEntity
 from src.core.plugins.prompts import prompt_registry
 from celery.exceptions import Ignore
+from src.core.backups.fence import write_access
 from src.core.saving.ingest_access_gate import guard_worker
 from src.core.saving.ingest_staging import crawl_attempt_idempotency_key
 from src.core.saving.ingest_cancellation import (
@@ -3703,5 +3704,6 @@ install_task_context()
 def mark_ingestion_chain_failed(
     request, exc, traceback, parent_task_id, brain_id, new_chunk_id=None
 ):
-    _unpublish_failed_revision(brain_id, new_chunk_id)
+    with write_access(brain_id, wait_seconds=3600):
+        _unpublish_failed_revision(brain_id, new_chunk_id)
     set_ingestion_task_status(parent_task_id, brain_id, "failed", stage="failed", error=str(exc))

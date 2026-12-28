@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from threading import Event, Thread
 from uuid import uuid4
 
+from src.core.backups.fence import pause_during_backup
 from src.core.saving.ingest_cancellation import _change
 from src.core.saving.pipeline_store import collection
 
@@ -238,6 +239,6 @@ def guard_worker(brain_from_args):
             except BrainPublicationBusy as exc:
                 raise task.retry(exc=exc, countdown=5, max_retries=17_280) from exc
 
-        return guarded
+        return pause_during_backup(brain_from_args)(guarded)
 
     return decorate

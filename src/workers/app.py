@@ -41,6 +41,7 @@ from celery.signals import (
 from kombu import Queue
 
 from src.config import config
+from src.core.backups.fence import pause_during_backup
 from src.core.saving.batch_resolve_lock import BATCH_EXTRACT_QUEUE, batch_enabled
 from src.core.plugins.celery_discovery import (
     default_plugin_dirs,
@@ -75,9 +76,14 @@ ingestion_app = Celery(
 
 from src.core.saving.ingest_worker import ingest_staged_reference
 
-ingestion_app.task(name="src.core.saving.ingest_worker.ingest_staged_reference")(
-    ingest_staged_reference
+
+@ingestion_app.task(
+    bind=True, name="src.core.saving.ingest_worker.ingest_staged_reference"
 )
+@pause_during_backup(lambda brain_id, root_id, unit_id: brain_id)
+def _ingest_staged_reference(self, brain_id, root_id, unit_id):
+    return ingest_staged_reference(brain_id, root_id, unit_id)
+
 
 _PLUGIN_QUEUES, _PLUGIN_ROUTES, _PLUGIN_BEAT = discover_plugin_celery(
     default_plugin_dirs(_project_root)

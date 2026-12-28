@@ -2,6 +2,7 @@
 
 import logging
 
+from src.core.backups.fence import BrainFenced, write_access
 from src.core.saving import ingest_access_gate, ingest_cancellation, ingest_staging
 from src.core.saving.ingest_batch import BATCH_ACTIVE
 from src.core.saving.batch_resolve_lock import (
@@ -18,6 +19,14 @@ log = logging.getLogger(__name__)
 
 
 def recover_brain(brain_id, data_client, vector_client, graph_client):
+    try:
+        with write_access(brain_id):
+            _recover_brain(brain_id, data_client, vector_client, graph_client)
+    except BrainFenced:
+        pass
+
+
+def _recover_brain(brain_id, data_client, vector_client, graph_client):
     def publish(brain, root):
         run = ingest_cancellation._runs(brain).find_one({"_id": root})
         batch = bool(run and run.get("resolve_mode") == "batch")

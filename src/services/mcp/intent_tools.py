@@ -7,6 +7,7 @@ from typing import Annotated, Any, Callable
 from mcp.types import CallToolResult
 from pydantic import BaseModel
 
+from src.core.backups.fence import BrainFenced, write_access
 from src.core.intent.brain import BrainResolutionError, resolve_brain
 from src.core.intent.format import estimate_tokens
 from src.core.intent.lock import WriteLockBusy, brain_save_lock
@@ -178,22 +179,23 @@ def _remember_sync(
     try:
         resolved = _resolve(brain_id)
         graph, data = _graph_and_data()
-        saved = save_facts(
-            [
-                FactInput(
-                    text=fact,
-                    source=source,
-                    valid_from=valid_from or None,
-                    source_key=source_key or None,
-                    separate_from=separate_from or [],
-                )
-            ],
-            brain_id=resolved,
-            token=_auth_token(),
-            graph=graph,
-            data=data,
-            index=default_index(),
-        ).results[0]
+        with write_access(resolved):
+            saved = save_facts(
+                [
+                    FactInput(
+                        text=fact,
+                        source=source,
+                        valid_from=valid_from or None,
+                        source_key=source_key or None,
+                        separate_from=separate_from or [],
+                    )
+                ],
+                brain_id=resolved,
+                token=_auth_token(),
+                graph=graph,
+                data=data,
+                index=default_index(),
+            ).results[0]
         if saved.outcome == "failed":
             return _error(RememberResult, "remember_failed", saved.text)
         text = saved.text
@@ -218,6 +220,8 @@ def _remember_sync(
         )
     except BrainResolutionError as exc:
         return _error(RememberResult, exc.code, str(exc), exc.hint)
+    except BrainFenced as exc:
+        return _error(RememberResult, "brain_backup_running", str(exc))
     except ValueError as exc:
         return _error(RememberResult, "invalid_argument", str(exc))
     except Exception as exc:
@@ -323,7 +327,7 @@ def _correct_sync(
     try:
         resolved = _resolve(brain_id)
         graph, data = _graph_and_data()
-        with brain_save_lock(resolved):
+        with write_access(resolved), brain_save_lock(resolved):
             return _correct_current_fact(
                 graph, data, resolved, (fact_id, text, correction, reason)
             )
@@ -343,6 +347,8 @@ def _correct_sync(
             str(exc) or "Another save is still running for this brain.",
             hint="Wait a few seconds, then retry.",
         )
+    except BrainFenced as exc:
+        return _error(CorrectResult, "brain_backup_running", str(exc))
     except ValueError as exc:
         return _error(CorrectResult, "invalid_argument", str(exc))
     except Exception as exc:

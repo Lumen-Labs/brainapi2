@@ -27,6 +27,7 @@ from src.services.api.openapi import install_openapi_contract
 
 from src.services.api.middlewares.auth import BrainPATMiddleware
 from src.services.api.middlewares.brains import BrainMiddleware
+from src.services.api.middlewares.backup_fence import BackupFenceMiddleware
 from src.services.api.middlewares.ingest_publication import IngestPublicationMiddleware
 from src.services.api.middlewares.read_replica import ReadReplicaMiddleware
 from src.services.api.middlewares.revision_headers import RevisionHeaderMiddleware
@@ -204,6 +205,7 @@ install_error_handlers(app)
 app.add_middleware(RevisionHeaderMiddleware)
 app.add_middleware(ReadReplicaMiddleware)
 app.add_middleware(IngestPublicationMiddleware)
+app.add_middleware(BackupFenceMiddleware)
 app.add_middleware(BrainPATMiddleware)
 app.add_middleware(BrainMiddleware)
 app.add_middleware(
