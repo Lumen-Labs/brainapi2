@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import fcntl
+import re
 import shutil
 import uuid
 from pathlib import Path
@@ -186,10 +188,69 @@ def require_upload_size(size: int) -> None:
         )
 
 
-async def receive_upload(chunks: AsyncIterator[bytes]) -> Path:
+def new_upload_path() -> Path:
     folder = jobs.backups_dir() / "uploads"
     folder.mkdir(parents=True, mode=0o700, exist_ok=True)
-    path = folder / f"{uuid.uuid4().hex}.part"
+    return folder / f"{uuid.uuid4().hex}.part"
+
+
+def upload_path(upload_id: str) -> Path:
+    path = jobs.backups_dir() / "uploads" / f"{upload_id}.part"
+    if not re.fullmatch(r"[0-9a-f]{32}", upload_id) or not path.is_file():
+        raise BackupError(
+            "UPLOAD_NOT_FOUND",
+            "This upload does not exist or has expired.",
+            "Start a new upload.",
+            status_code=404,
+        )
+    return path
+
+
+def begin_upload(size: int) -> dict:
+    require_backup_support()
+    jobs.remove_expired_jobs()
+    require_upload_size(size)
+    jobs.require_free_space(2 * size)
+    path = new_upload_path()
+    path.touch(mode=0o600)
+    return {"id": path.stem, "received": 0}
+
+
+async def append_upload(upload_id: str, offset: int, chunks: AsyncIterator[bytes]) -> dict:
+    path = upload_path(upload_id)
+    with path.open("r+b") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise BackupError(
+                "UPLOAD_BUSY",
+                "Another part of this upload is still arriving.",
+                "Wait for it to finish, then retry.",
+            ) from error
+        received = stream.seek(0, 2)
+        if offset != received:
+            raise BackupError(
+                "UPLOAD_OFFSET_MISMATCH",
+                "This part does not start where the upload stopped.",
+                "Continue from the number of bytes in received.",
+                details={"received": received},
+            )
+        jobs.require_free_space(received)
+        try:
+            async for chunk in chunks:
+                received += len(chunk)
+                require_upload_size(received)
+                stream.write(chunk)
+            stream.flush()
+        except BaseException:
+            stream.seek(offset)
+            stream.truncate()
+            raise
+    return {"id": upload_id, "received": received}
+
+
+async def receive_upload(chunks: AsyncIterator[bytes]) -> Path:
+    path = new_upload_path()
     received = checked = 0
     try:
         with path.open("wb") as stream:

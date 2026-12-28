@@ -180,6 +180,16 @@ curl -H "BrainPAT: $BRAINPAT_TOKEN" https://HOST/system/imports/TASK_ID
   ingestion tasks and the other way round.
 - Files are deleted after `BACKUP_RETENTION_HOURS` (24). Uploads are limited by
   `BACKUP_MAX_UPLOAD_BYTES` and by `client_max_body_size` in nginx (both 10 GB).
+- To send a file in parts, for example through a proxy with a body limit:
+  `POST /system/imports/uploads?size=BYTES`, then
+  `PUT /system/imports/uploads/UPLOAD_ID?offset=BYTES` for each part, then
+  `POST /system/imports?brain_id=NEW_BRAIN&upload_id=UPLOAD_ID`. If a part
+  fails, send it again. An upload is deleted an hour after its last part.
+- Every file is checked in a separate process first, because a small file can
+  unpack to far more data. The check may use `BACKUP_IMPORT_MEMORY_BYTES`
+  (768 MB), and the unpacked data may not exceed `BACKUP_MAX_IMPORT_BYTES`
+  (20 GB). An import also stops when less than 10% of the disk (at most 5 GB)
+  is free.
 
 ### Copy brains to storage outside the server
 
