@@ -51,7 +51,7 @@ class PostgresLoader:
                 cursor.execute(SCHEMA)
         self.connection.commit()
 
-    def _insert(self, table: str, columns: dict[str, str], rows: Any, size: int = 1000) -> None:
+    def _insert(self, table: str, columns: dict[str, str], rows: Any, size: int = 200) -> None:
         names = ", ".join(columns)
         template = "(" + ", ".join(f"%s{cast}" for cast in columns.values()) + ")"
         with self.connection.cursor() as cursor:
@@ -106,7 +106,7 @@ class PostgresLoader:
             return self._insert(stream, columns, map(_spreadsheet_row, records))
         columns = {"id": "", "uuid": "", "embeddings": "::vector", "metadata": "::jsonb"}
         table = vector_table_name(stream.removeprefix("vectors."))
-        return self._insert(table, columns, map(decode_vector, records), 200)
+        return self._insert(table, columns, map(decode_vector, records))
 
 
 def _spreadsheet(record: dict) -> tuple:

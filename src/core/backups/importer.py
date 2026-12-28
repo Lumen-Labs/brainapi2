@@ -1,24 +1,45 @@
 from __future__ import annotations
 
+import json
 import logging
+import os
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Iterator
 
-import jsonschema
-from brain_archive import ArchiveError, Repository
+from brain_archive import Repository
 
 from src.config import config
+from src.core.backups import archive_check
 from src.core.backups.embeddings import match_embeddings
 from src.core.backups.errors import BackupError
-from src.core.backups.jobs import RunningJob, is_active, job_folder, run_job
+from src.core.backups.jobs import (
+    RunningJob,
+    import_memory_bytes,
+    is_active,
+    job_folder,
+    max_import_bytes,
+    require_disk_headroom,
+    reserved_disk_bytes,
+    run_job,
+)
 from src.core.backups.locks import hold_brain_lock
 from src.core.backups.storage import BrainExistsError, backup_storage
 
 logger = logging.getLogger(__name__)
 
 UPLOAD_NAME = "upload.brain"
-MAX_MEMBER_BYTES = 256 * 1024 * 1024
-MAX_UNPACKED_BYTES = 2**40
+CHECK_TIMEOUT_SECONDS = 3600
+CHECK_ENVIRONMENT = {
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "MALLOC_ARENA_MAX": "2",
+    "ARROW_DEFAULT_MEMORY_POOL": "system",
+}
+DISK_CHECK_SECONDS = 1.0
 
 
 def _lifecycle() -> Any:
@@ -47,25 +68,64 @@ def name_taken() -> BackupError:
     )
 
 
+def archive_too_large() -> BackupError:
+    return BackupError(
+        "ARCHIVE_TOO_LARGE",
+        "The archive holds more data than this server can import.",
+        "Raise BACKUP_MAX_IMPORT_BYTES or BACKUP_IMPORT_MEMORY_BYTES on the server, then retry.",
+        status_code=413,
+        details={"limit_bytes": max_import_bytes(), "memory_bytes": import_memory_bytes()},
+    )
+
+
+def archive_invalid(reason: str) -> BackupError:
+    logger.info("backup_archive_rejected reason=%s", reason)
+    return BackupError(
+        "ARCHIVE_INVALID",
+        "The file is not a complete, undamaged brain archive.",
+        "Download the export again and compare its size and SHA-256.",
+        status_code=422,
+        details={"reason": reason},
+    )
+
+
+def check_archive(repository: Repository, upload: Path) -> str:
+    require_disk_headroom()
+    limits = (import_memory_bytes(), max_import_bytes(), reserved_disk_bytes())
+    command = [sys.executable, "-I", archive_check.__file__, repository.root, upload, *limits]
+    try:
+        done = subprocess.run(
+            [str(part) for part in command],
+            capture_output=True,
+            text=True,
+            timeout=CHECK_TIMEOUT_SECONDS,
+            env={**os.environ, **CHECK_ENVIRONMENT},
+        )
+    except subprocess.TimeoutExpired as error:
+        raise archive_too_large() from error
+    if done.returncode == archive_check.DISK_FULL_EXIT:
+        require_disk_headroom()
+        raise archive_too_large()
+    if done.returncode in (-signal.SIGABRT, -signal.SIGKILL):
+        raise archive_too_large()
+    if done.returncode == -signal.SIGSEGV:
+        raise archive_invalid("unreadable segment")
+    if done.returncode:
+        raise RuntimeError(f"archive check failed ({done.returncode}): {done.stderr[-2000:]}")
+    found = json.loads(done.stdout)
+    if found.get("error") == "too_large":
+        raise archive_too_large()
+    if found.get("error"):
+        raise archive_invalid(found["reason"])
+    return found["snapshot"]
+
+
 def open_archive(repository: Repository, upload: Path) -> tuple[str, dict]:
     from src.constants.conflicts import parse_conflict_detect_mode
     from src.lib.postgresql.backup_reader import STREAM_KINDS
 
-    try:
-        snapshot_id = repository.unpack(upload, MAX_UNPACKED_BYTES, MAX_MEMBER_BYTES)
-        manifest = repository.manifest(snapshot_id)
-        if manifest["kind"] != "brain":
-            raise ArchiveError("the archive holds a set of brains, not one brain")
-        repository.verify(snapshot_id)
-    except (ArchiveError, jsonschema.ValidationError, KeyError, ValueError, EOFError) as error:
-        logger.info("backup_archive_rejected reason=%s", error)
-        raise BackupError(
-            "ARCHIVE_INVALID",
-            "The file is not a complete, undamaged brain archive.",
-            "Download the export again and compare its size and SHA-256.",
-            status_code=422,
-            details={"reason": getattr(error, "message", None) or str(error)},
-        ) from error
+    snapshot_id = check_archive(repository, upload)
+    manifest = repository.manifest(snapshot_id)
     unknown = [
         item["name"]
         for item in manifest["streams"]
@@ -138,6 +198,15 @@ def leave_out_unsupported(manifest: dict, skip_spreadsheets: bool) -> list[dict]
     return found
 
 
+def _guard_disk(records: Iterable[dict]) -> Iterator[dict]:
+    checked = 0.0
+    for record in records:
+        if time.monotonic() - checked > DISK_CHECK_SECONDS:
+            checked = time.monotonic()
+            require_disk_headroom()
+        yield record
+
+
 def _load(repository: Repository, snapshot_id: str, brain_id: str, job: RunningJob, check) -> None:
     storage = backup_storage()
     streams = {
@@ -151,7 +220,8 @@ def _load(repository: Repository, snapshot_id: str, brain_id: str, job: RunningJ
                 continue
             check()
             job.update(stage=f"loading {name}")
-            loader.load(name, job.count(name, repository.read(snapshot_id, name)))
+            records = _guard_disk(repository.read(snapshot_id, name))
+            loader.load(name, job.count(name, records))
 
 
 def _compare(repository: Repository, snapshot_id: str, brain_id: str) -> None:
