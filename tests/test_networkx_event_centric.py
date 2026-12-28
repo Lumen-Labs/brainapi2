@@ -1,6 +1,9 @@
+import itertools
+import json
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 ENV_DEFAULTS = {
@@ -38,6 +41,11 @@ for key, value in ENV_DEFAULTS.items():
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 try:
+    from src.core.verification.facts import (
+        entity_is_rejected,
+        entity_is_verified,
+        extract_verification,
+    )
     from src.lib.postgresql.graph_store import _BrainGraph
     from src.lib.postgresql.networkx_client import NetworkXGraphClient
 
@@ -139,6 +147,115 @@ class NetworkXEventCentricTests(unittest.TestCase):
         self.assertEqual(r2.name, "LED_TO")
         self.assertEqual(r1.flow_key, "flow1")
         self.assertEqual(r2.flow_key, "flow1")
+
+    def _hub_client(self, events=12, people=6):
+        brain = _BrainGraph("test-brain")
+        brain.graph.add_node("hub", uuid="hub", name="Hub", labels=["Person"])
+        for event in range(events):
+            name = f"event-{event}"
+            brain.graph.add_node(name, uuid=name, name=name, labels=["Event"])
+            brain.graph.add_edge(
+                "hub",
+                name,
+                key=f"in-{event}",
+                uuid=f"in-{event}",
+                rel_type="MADE",
+                flow_key=f"flow-{event}",
+            )
+            for person in range(people):
+                target = f"person-{person}"
+                brain.graph.add_node(
+                    target, uuid=target, name=target, labels=["Person"]
+                )
+                brain.graph.add_edge(
+                    name,
+                    target,
+                    key=f"out-{event}-{person}",
+                    uuid=f"out-{event}-{person}",
+                    rel_type="TARGETED",
+                    flow_key=f"flow-{event}",
+                    verification_state="rejected" if person == 0 else "unverified",
+                )
+        client = object.__new__(NetworkXGraphClient)
+        client._store = _FakeStore(brain)
+        return client, brain
+
+    def test_hub_paths_build_each_node_and_edge_once(self):
+        client, brain = self._hub_client()
+        seeds = ["hub"] + [f"person-{person}" for person in range(6)]
+
+        def comparable(row):
+            return [part.model_dump(exclude={"last_updated"}) for part in row]
+
+        expected = [
+            comparable(
+                (
+                    client._node_from_brain(brain, n),
+                    client._predicate_from_edge(r1, d1),
+                    client._node_from_brain(brain, m),
+                    client._predicate_from_edge(r2, d2),
+                    client._node_from_brain(brain, b),
+                )
+            )
+            for n, m, b, r1, r2, d1, d2 in client._event_path_records(brain, seeds)
+        ]
+        client._node_from_brain = Mock(wraps=client._node_from_brain)
+        client._predicate_from_edge = Mock(wraps=client._predicate_from_edge)
+        client._incident_edges = Mock(wraps=client._incident_edges)
+
+        results = client.get_event_centric_neighbors(seeds, "test-brain")
+
+        self.assertGreater(len(results), 400)
+        self.assertEqual([comparable(row) for row in results], expected)
+        nodes = brain.graph.number_of_nodes()
+        self.assertEqual(client._node_from_brain.call_count, nodes)
+        self.assertEqual(client._incident_edges.call_count, nodes)
+        self.assertLessEqual(
+            client._predicate_from_edge.call_count, 2 * brain.graph.number_of_edges()
+        )
+
+    def test_edges_sharing_an_id_keep_their_own_data(self):
+        client = self._client()
+        brain = client._store._brain
+        for target, text in (("C", "first"), ("D", "second")):
+            brain.graph.add_edge(
+                "B",
+                target,
+                key=f"same-{target}",
+                uuid="same",
+                rel_type="NOTED",
+                description=text,
+                flow_key="flow1",
+            )
+        found = {
+            row[4].uuid: row[3].description
+            for row in client.get_event_centric_neighbors(["A"], "test-brain")
+            if row[3].uuid == "same"
+        }
+        self.assertEqual(found, {"C": "first", "D": "second"})
+
+    def test_quick_state_check_matches_the_full_one(self):
+        missing = object()
+        states = (missing, None, "", "verified", " Rejected ", "unknown", 3)
+        for own, outer, nested in itertools.product(states, repeat=3):
+            inner = {} if nested is missing else {"verification_state": nested}
+            for wrapped in (inner, json.dumps(inner)):
+                props = {"properties": wrapped}
+                if outer is not missing:
+                    props["verification_state"] = outer
+                objects = [
+                    SimpleNamespace(properties=props),
+                    SimpleNamespace(properties=json.dumps(props)),
+                ]
+                if own is not missing:
+                    for item in objects:
+                        item.verification_state = own
+                for shape in [props, *objects]:
+                    with self.subTest(shape=shape):
+                        full = extract_verification(shape).state
+                        self.assertEqual(entity_is_rejected(shape), full == "rejected")
+                        self.assertEqual(entity_is_verified(shape), full == "verified")
+        self.assertFalse(entity_is_rejected(None))
 
     def test_get_event_centric_neighbors_empty_for_unknown_node(self):
         client = self._client()
