@@ -342,3 +342,40 @@ def test_every_pipeline_collection_is_classified():
     from src.core.saving.pipeline_store import NAMES
 
     assert NAMES <= OPERATIONAL_COLLECTIONS
+
+
+def test_an_offsite_backup_of_a_heavy_brain_sends_only_changes_and_restores(heavy, folder, monkeypatch):
+    import httpx
+
+    from src.core.backups import offsite
+    from test_backup_offsite import FakeStorage, back_up
+
+    storage = FakeStorage()
+    monkeypatch.setattr(
+        offsite, "open_client", lambda: httpx.Client(transport=httpx.MockTransport(storage))
+    )
+    source, target = new_brain_name(), new_brain_name()
+    seed_brain(source, passages=40)
+    _, archive = export(source)
+    with heavy_profile() as (data, _, _):
+        assert run(archive, HEAVY)["status"] == "completed"
+        first = back_up(HEAVY)
+        assert first["status"] == "completed", first["error"]
+        sent = {path for path in storage.uploads if path.startswith("objects/")}
+        same = back_up(HEAVY)
+        assert same["status"] == "completed", same["error"]
+        assert {path for path in storage.uploads if path.startswith("objects/")} == sent
+        data.save_text_chunk(
+            TextChunk(id="added", text="new", metadata={}, inserted_at=datetime(2026, 1, 2)), HEAVY
+        )
+        changed = back_up(HEAVY)
+        assert changed["status"] == "completed", changed["error"]
+        assert len({p for p in storage.uploads if p.startswith("objects/")} - sent) == 1
+        _, expected = export(HEAVY)
+    copy = storage.open(folder / "copy")
+    copy.verify(changed["result"]["snapshot"])
+    packed = folder / "restored.brain"
+    copy.pack(changed["result"]["members"][0]["snapshot"], packed)
+    assert digests(folder, packed)[1] == digests(folder, expected)[1]
+    job = run(packed, target)
+    assert job["status"] == "completed", job["error"]
