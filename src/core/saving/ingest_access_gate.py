@@ -7,7 +7,9 @@ from contextvars import ContextVar
 from threading import Event, Thread
 from uuid import uuid4
 
-from src.core.backups.fence import pause_during_backup
+from celery.exceptions import Ignore
+
+from src.core.backups.fence import pause_during_backup, retry_later
 from src.core.saving.ingest_cancellation import _change
 from src.core.saving.pipeline_store import collection
 
@@ -237,7 +239,10 @@ def guard_worker(brain_from_args):
                     finally:
                         _admitted_workers.reset(token)
             except BrainPublicationBusy as exc:
-                raise task.retry(exc=exc, countdown=5, max_retries=17_280) from exc
+                headers = getattr(task.request, "headers", None) or {}
+                if isinstance(headers.get("staged_ingestion_root"), str):
+                    raise Ignore() from exc
+                raise retry_later(task, exc) from exc
 
         return pause_during_backup(brain_from_args)(guarded)
 
