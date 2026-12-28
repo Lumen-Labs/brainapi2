@@ -186,6 +186,15 @@ def node_embed_text(node_data: Any) -> tuple[str, str]:
     return name, name
 
 
+def relationship_embed_text(name: Any, description: Any, properties: Any) -> str:
+    nested = properties.get("description") if isinstance(properties, dict) else None
+    for value in (description, nested, name):
+        text = str(value or "").strip()
+        if text:
+            return text
+    return ""
+
+
 def split_hierarchy(raw: str | None) -> list[str]:
     text = str(raw or "").strip()
     if not text:

@@ -405,6 +405,31 @@ numpy = "*"
 doc = ["gitpython", "numpydoc", "sphinx"]
 
 [[package]]
+name = "brain-archive"
+version = "0.2.0"
+description = "Reference implementation of the Brain Archive Format"
+optional = false
+python-versions = ">=3.11"
+groups = ["main"]
+files = [
+    {file = "brain_archive-0.2.0-py3-none-any.whl", hash = "sha256:7c48712e334cf3effb36f629e243bb760c5a016194ba0b3897097da3ad8ec302"},
+]
+
+[package.dependencies]
+jsonschema = ">=4.26"
+numpy = ">=1.26"
+pyarrow = ">=21"
+rfc8785 = ">=0.1.4"
+
+[package.extras]
+benchmark = ["fastcdc (>=1.7)", "orjson (>=3.13)", "zstandard (>=0.26)"]
+dev = ["pytest (>=9)"]
+
+[package.source]
+type = "url"
+url = "https://github.com/Lumen-Labs/brain-archive-format/releases/download/v0.2.0/brain_archive-0.2.0-py3-none-any.whl"
+
+[[package]]
 name = "catalogue"
 version = "2.0.10"
 description = "Super lightweight function registries for your library"
@@ -6028,6 +6053,24 @@ files = [
 requests = ">=2.0.1,<3.0.0"
 
 [[package]]
+name = "rfc8785"
+version = "0.1.4"
+description = "A pure-Python implementation of RFC 8785 (JSON Canonicalization Scheme)"
+optional = false
+python-versions = ">=3.8"
+groups = ["main"]
+files = [
+    {file = "rfc8785-0.1.4-py3-none-any.whl", hash = "sha256:520d690b448ecf0703691c76e1a34a24ddcd4fc5bc41d589cb7c58ec651bcd48"},
+    {file = "rfc8785-0.1.4.tar.gz", hash = "sha256:e545841329fe0eee4f6a3b44e7034343100c12b4ec566dc06ca9735681deb4da"},
+]
+
+[package.extras]
+dev = ["build", "rfc8785[doc,lint,test]"]
+doc = ["pdoc"]
+lint = ["interrogate", "mypy (>=1.0)", "ruff (>=0.3,<1.0)"]
+test = ["coverage", "pytest", "pytest-cov"]
+
+[[package]]
 name = "rich"
 version = "14.3.2"
 description = "Render rich text, tables, progress bars, syntax highlighting, markdown and more to the terminal"
@@ -8821,4 +8864,4 @@ postgresql-backend = ["networkx", "pgvector", "psycopg2-binary"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<4.0.0"
-content-hash = "e43957993e3490bcbe5bfee5065c964cad0ef7e3946f648bca5a54f02e5074e9"
+content-hash = "db1a16f76483e5aa80daa6e997f1f2576065a8386f74c628e71725aa717dde9f"

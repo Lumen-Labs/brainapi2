@@ -9,6 +9,8 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 """
 
 import logging
+import threading
+import time
 import uuid
 try:
     from tenacity import (
@@ -36,6 +38,8 @@ except ModuleNotFoundError:
 
     class RetryError(Exception):
         pass
+
+from typing import Optional
 
 from src.adapters.interfaces.embeddings import EmbeddingsClient, VectorStoreClient
 from src.constants.embeddings import Vector
@@ -91,6 +95,43 @@ class EmbeddingsAdapter:
     def set_failure_strategy(self, strategy: EmbeddingFailureStrategy) -> None:
         self.failure_strategy = strategy
 
+    def _embed_text_coalesced(self, text: str) -> list[float]:
+        if not hasattr(self, "_embed_lock"):
+            self._embed_lock = threading.Lock()
+            self._embed_pending = []
+        waiter = {"text": text, "event": threading.Event(), "result": None, "error": None}
+        with self._embed_lock:
+            self._embed_pending.append(waiter)
+            leader = len(self._embed_pending) == 1
+        if leader:
+            time.sleep(0.005)
+            with self._embed_lock:
+                batch = list(self._embed_pending)
+                self._embed_pending = []
+            unique = []
+            seen = set()
+            for item in batch:
+                if item["text"] not in seen:
+                    seen.add(item["text"])
+                    unique.append(item["text"])
+            try:
+                if len(unique) == 1:
+                    vectors = [self._embed_text_with_retry(unique[0])]
+                else:
+                    vectors = self._embed_texts_with_retry(unique)
+                by_text = dict(zip(unique, vectors))
+                for item in batch:
+                    item["result"] = by_text[item["text"]]
+                    item["event"].set()
+            except Exception as error:
+                for item in batch:
+                    item["error"] = error
+                    item["event"].set()
+        waiter["event"].wait()
+        if waiter["error"] is not None:
+            raise waiter["error"]
+        return waiter["result"]
+
     def _to_embedding_error(self, error: Exception) -> EmbeddingError:
         if isinstance(error, EmbeddingError):
             return error
@@ -139,7 +180,15 @@ class EmbeddingsAdapter:
         Embed a text and return a vector.
         """
         try:
-            embeddings = self._embed_text_with_retry(text)
+            from src.core.saving.provider_limiter import call_with_limit, estimate_prompt_tokens
+
+            embeddings = call_with_limit(
+                "embedding",
+                type(self.embeddings).__module__,
+                getattr(self.embeddings, "model", "embedding"),
+                estimate_prompt_tokens(text),
+                lambda: self._embed_text_coalesced(text),
+            )
             return Vector(id=str(uuid.uuid4()), embeddings=embeddings, metadata={})
         except (EmbeddingError, RetryError) as e:
             return self.failure_strategy.on_single_failure(self._to_embedding_error(e))
@@ -155,7 +204,15 @@ class EmbeddingsAdapter:
         Embed a list of texts and return a list of vectors.
         """
         try:
-            embeddings_list = self._embed_texts_with_retry(texts)
+            from src.core.saving.provider_limiter import call_with_limit, estimate_prompt_tokens
+
+            embeddings_list = call_with_limit(
+                "embedding",
+                type(self.embeddings).__module__,
+                getattr(self.embeddings, "model", "embedding"),
+                sum(estimate_prompt_tokens(text) for text in texts),
+                lambda: self._embed_texts_with_retry(texts),
+            )
             return [
                 Vector(id=str(uuid.uuid4()), embeddings=embeddings, metadata={})
                 for embeddings in embeddings_list
@@ -188,8 +245,14 @@ class VectorStoreAdapter:
         """
         Add vectors to the vector store.
         """
+        from src.core.saving.identity import stable_vector_id
         from src.core.saving.ingest_write_buffer import capture_vector_write
 
+        for vector in vectors:
+            metadata = vector.metadata or {}
+            resource = metadata.get("uuid") or metadata.get("resource_id")
+            if resource:
+                vector.id = stable_vector_id(store, str(resource))
         if capture_vector_write(brain_id, vectors, store):
             from src.lib.postgresql.vectors import string_to_int64
 
@@ -291,6 +354,27 @@ class VectorStoreAdapter:
         return self.vector_store.list_vectors(
             store, brain_id, limit, skip, include_embeddings
         )
+
+    def all_vectors(
+        self, store: str, brain_id: str = "default", page_size: int = 500
+    ) -> list[Vector]:
+        read_all = getattr(self.vector_store, "all_vectors", None)
+        if read_all is not None:
+            return read_all(store, brain_id, page_size)
+        rows: list[Vector] = []
+        while True:
+            page = self.vector_store.page_vectors(
+                store, brain_id, limit=page_size, offset=len(rows)
+            )
+            rows.extend(page)
+            if len(page) < page_size:
+                return rows
+
+    def vector_dimension(self, store: str, brain_id: str = "default") -> Optional[int]:
+        method = getattr(self.vector_store, "vector_dimension", None)
+        if method is None:
+            return None
+        return method(store, brain_id)
 
 
 _embeddings_adapter = EmbeddingsAdapter()

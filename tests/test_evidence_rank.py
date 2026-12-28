@@ -518,3 +518,105 @@ def test_dense_repetition_marks_incomplete_without_inventing_support(monkeypatch
         assert hits[0][0] == "first" and marker == [True]
     finally:
         partial_search.reset(token)
+
+
+def test_requested_list_beats_a_questionnaire_or_unrelated_list():
+    rows = [
+        ("quiz", "Which tools must a visitor declare at the station? Tools? Visitor?"),
+        (
+            "other",
+            "A visitor must declare tools at the station. The following sites: A, B.",
+        ),
+        (
+            "rule",
+            "A visitor must declare the following tools: saws, pliers and cutters at the station.",
+        ),
+    ]
+    assert (
+        rank_evidence("Which tools must a visitor declare at the station?", rows, 1)[0][
+            0
+        ]
+        == "rule"
+    )
+
+
+def test_current_deadline_prefers_codified_text_but_history_keeps_its_own_scope():
+    rows = [
+        (
+            "guide",
+            "[Source: Archive | guidance]\nPermits must be filed within 20 days.",
+        ),
+        (
+            "rule",
+            "[Source: Code of Federal Regulations | annual edition]\nPermits must be filed within 30 days.",
+        ),
+    ]
+    for query, first in [
+        ("When are permits filed?", "rule"),
+        ("When were permits filed?", "guide"),
+    ]:
+        assert rank_evidence(query, rows, 1)[0][0] == first
+    assert (
+        rank_evidence(
+            "When are permits filed?",
+            [
+                (
+                    "unrelated",
+                    "[Source: CFR annual edition | permits filed]\nYou must call within 30 days.",
+                )
+            ],
+            1,
+        )
+        == []
+    )
+
+
+def test_metric_and_outcome_preferred_over_isolated_popularity():
+    rows = [
+        ("counts", "Track weekly views for performance. View counts change daily."),
+        (
+            "paired",
+            "Track weekly views for performance. Compare views against revenue.",
+        ),
+    ]
+    query = "Do weekly views measure performance?"
+    assert rank_evidence(query, rows, 1)[0][0] == "paired"
+
+
+def test_personal_question_prefers_named_service_and_self_check():
+    rows = [
+        ("generic", "People see the results, people see the listings."),
+        ("notice", "People see their listings on Atlas every week."),
+        ("guide", "People see their listings on Atlas. Check for yourself."),
+    ]
+    assert rank_evidence("Can people see me on Atlas?", rows, 1)[0][0] == "guide"
+
+
+def test_nested_paragraph_keeps_the_first_sibling_and_matched_clause():
+    intro = "(c)(1) Standard: Alternate delivery requirements. (i) A warehouse must accept eligible requests."
+    rule = intro + " Additional conditions apply." * 7
+    rule += "\n\n(ii) A carrier may ask for documentation." + " See instructions." * 41
+    rule += " Please include an alternate shipping address or pickup point."
+    text = "Preamble. " * 330 + "\n\n" + rule + " Other instructions." * 180
+    hit = rank_evidence(
+        "Which alternate shipping address can I supply?", [("rule", text)], 1
+    )
+    excerpt = hit[0][2]
+    assert intro in excerpt and "alternate shipping address" in excerpt
+    assert excerpt in text and len(excerpt.encode("utf-16-le")) <= 6000
+
+
+def test_metric_contrast_survives_shortlisting_only_with_supported_context():
+    query = "Do weekly views measure performance?"
+    rows = [
+        (str(i), f"Week {i}. Track weekly views for performance.") for i in range(24)
+    ]
+    contrast = (
+        "explanation",
+        "Weekly report. Views do not guarantee paying customers.",
+    )
+    unrelated = ("aside", "Weekly views. Do not delete the sales ledger.")
+    results = rank_evidence(query, rows + [unrelated, contrast], 3)
+    assert "explanation" in {r[0] for r in results}
+    assert "aside" not in {r[0] for r in results}
+    assert rank_evidence(query, [("weak", "Views do not guarantee sales.")], 3) == []

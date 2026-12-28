@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   ANTHROPIC_DEFAULT_LARGE_MODEL,
   ANTHROPIC_DEFAULT_SMALL_MODEL,
@@ -26,7 +27,14 @@ import {
   OLLAMA_DEFAULT_SMALL_MODEL,
   SERVICE_DEFAULTS,
 } from "../constants.js";
-import { applyEnvValues, loadOrSeedEnv, removeEnvValue, saveEnv } from "./env.js";
+import {
+  applyEnvValues,
+  getEnvValue,
+  loadOrSeedEnv,
+  removeEnvValue,
+  requireStorageKey,
+  saveEnv,
+} from "./env.js";
 import type { InitChoices } from "../types.js";
 import { resolveActiveEmbeddingModel } from "../flows/embedding-dimensions.js";
 import { lookupEmbeddingDimensions } from "../constants.js";
@@ -68,6 +76,15 @@ export async function writeEnvFromChoices(choices: InitChoices): Promise<void> {
   applySearchValues(values, choices);
 
   values[ENV_KEYS.brainpatToken] = choices.auth.brainpatToken;
+  // Keep the storage key stable across config changes and system PAT rotation.
+  // Externally injected keys stay in the process environment.
+  const storageKey = ENV_KEYS.brainPatEncryptionKey;
+  const configured = getEnvValue(env, storageKey) || process.env[storageKey];
+  if (configured) {
+    requireStorageKey(configured);
+  } else {
+    values[storageKey] = randomBytes(32).toString("base64");
+  }
   values[ENV_KEYS.enabledPlugins] = choices.plugins.map((plugin) => plugin.name).join(",");
   values["ENV"] = "development";
   values["CONSOLE_ENABLED"] = "true";

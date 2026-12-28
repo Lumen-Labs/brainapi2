@@ -44,6 +44,32 @@ async def execute_mcp_tool(
     if tool_name not in _MCP_TOOL_NAMES:
         return f"Error: unknown tool '{tool_name}'"
 
+    from src.core.read_replica.mode import (
+        READ_ONLY_ERROR_CODE,
+        is_mcp_write_tool,
+        is_read_only_replica,
+        postgres_access,
+    )
+
+    if is_read_only_replica() and is_mcp_write_tool(tool_name):
+        return (
+            f"Error: {READ_ONLY_ERROR_CODE}: this MCP server is a read-only replica; "
+            f"tool '{tool_name}' is disabled"
+        )
+
+    from src.services.mcp.main import auth_token_var
+
+    params = _normalize_tool_input(tool_input)
+    token = auth_token_var.set(brain_pat)
+    access_mode = "write" if is_mcp_write_tool(tool_name) else "read"
+    try:
+        with postgres_access(access_mode):
+            return await _execute_mcp_tool_inner(tool_name, params)
+    finally:
+        auth_token_var.reset(token)
+
+
+async def _execute_mcp_tool_inner(tool_name: str, params: dict) -> str:
     from src.services.mcp.intent_tools import (
         brainapi_check,
         brainapi_correct,
@@ -51,7 +77,6 @@ async def execute_mcp_tool(
         brainapi_remember,
     )
     from src.services.mcp.main import (
-        auth_token_var,
         conflict_report,
         dismiss_conflict,
         get_brain_settings,
@@ -71,8 +96,6 @@ async def execute_mcp_tool(
         traverse_graph,
     )
 
-    params = _normalize_tool_input(tool_input)
-    token = auth_token_var.set(brain_pat)
     try:
         if tool_name == "brainapi_recall":
             result = await brainapi_recall(
@@ -249,5 +272,3 @@ async def execute_mcp_tool(
         return f"Error: tool '{tool_name}' is not implemented"
     except Exception as exc:
         return f"Error executing tool '{tool_name}': {exc}"
-    finally:
-        auth_token_var.reset(token)

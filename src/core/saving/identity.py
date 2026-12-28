@@ -25,6 +25,14 @@ def stable_node_id(
     return stable_uuid("node", *parts)
 
 
+def stable_vector_id(store: Optional[str], resource_uuid: Optional[str]) -> str:
+    return stable_uuid("vector", store, resource_uuid)
+
+
+def publication_item_id(kind: str, operation_id: str, item_index: int) -> str:
+    return stable_uuid(kind, operation_id, str(item_index))
+
+
 def stable_relationship_id(
     tail_uuid: str,
     predicate: str,

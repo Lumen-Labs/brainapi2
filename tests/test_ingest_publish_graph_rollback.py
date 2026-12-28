@@ -7,6 +7,8 @@ import pytest
 from src.constants.kg import Node, Predicate
 from src.core.saving import ingest_cancellation as cancellation
 
+pytestmark = pytest.mark.usefixtures("memory_graph_touches")
+
 
 class _MemoryCollection:
     def __init__(self, documents):
@@ -429,7 +431,7 @@ def test_rollback_precheck_aborts_without_partial_state(run, monkeypatch, tmp_pa
     graph = FakeGraph()
     alice = _person("alice-1", "Alice")
     _publish_graph(run, monkeypatch, tmp_path, [_node_op(alice)], graph)
-    cancellation._runs("brain").update_one({"_id": "staged"}, {"$set": {"graph_touches": {}}})
+    staging.discard_graph_touches("brain", "staged")
 
     ingest_publication.rollback_published_run("brain", "staged", Mock(), Mock(), graph)
     stored = cancellation._runs("brain").find_one({"_id": "staged"})
@@ -548,3 +550,211 @@ def test_publish_records_created_versus_reused_before_merge(run, monkeypatch, tm
     assert by_uuid["alice-1"]["prior"]["properties"]["note"] == "old"
     assert by_uuid["bob-1"]["created"] is True
     assert by_uuid["bob-1"]["prior"] is None
+
+
+def test_graph_markers_never_grow_the_run_document(run, monkeypatch, tmp_path):
+    from src.core.saving import ingest_staging as staging
+
+    people = [_person(f"person-{index}", f"Person {index}") for index in range(40)]
+    _publish_graph(run, monkeypatch, tmp_path, [_node_op(person) for person in people], FakeGraph())
+    assert not cancellation._runs("brain").find_one({"_id": "staged"}).get("graph_touches")
+    assert len(staging.graph_touches("brain", "staged")) == 40
+
+
+def test_recording_a_marker_does_not_write_the_run(run):
+    from src.core.saving import ingest_staging as staging
+
+    run["staged"] = {"_id": "staged", "status": "publishing", "revision": "before", "units": {}}
+    staging.record_graph_touch("brain", "staged", "op:0", [{"uuid": "a", "created": True}])
+    staging.record_graph_touch("brain", "staged", "op:0", [{"uuid": "a", "created": False}])
+    assert run["staged"]["revision"] == "before"
+    assert staging.graph_touch("brain", "staged", "op:0") == [{"uuid": "a", "created": True}]
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_markers_from_an_older_engine_survive_the_move(run, interrupted):
+    from src.core.saving import ingest_staging as staging
+
+    old = {f"op:{index}": [{"uuid": str(index), "created": index % 2 == 0}] for index in range(6)}
+    run["staged"] = {
+        "_id": "staged", "status": "publishing", "revision": "", "units": {},
+        "publication_cursor": 3, "graph_touches": dict(old),
+    }
+    if interrupted:
+        staging._save_graph_touch(cancellation._graph_touches("brain"), "staged", "op:0", old["op:0"])
+    assert staging.graph_touch("brain", "staged", "op:5") == old["op:5"]
+    assert staging.graph_touches("brain", "staged") == old
+
+    staging.move_graph_touches("brain", "staged")
+    staging.move_graph_touches("brain", "staged")
+    assert run["staged"]["graph_touches"] == {}
+    assert run["staged"]["publication_cursor"] == 3
+    assert staging.graph_touches("brain", "staged") == old
+    staging.record_graph_touch("brain", "staged", "op:1", [{"uuid": "1", "created": True}])
+    assert staging.graph_touch("brain", "staged", "op:1") == old["op:1"]
+
+
+def test_finished_rollback_removes_only_its_own_markers(run, monkeypatch, tmp_path):
+    from src.core.saving import ingest_publication, ingest_recovery, ingest_staging as staging
+
+    graph = FakeGraph()
+    _publish_graph(run, monkeypatch, tmp_path, [_node_op(_person("alice-1", "Alice"))], graph)
+    run["other"] = {"_id": "other", "status": "publishing", "revision": "", "units": {}}
+    staging.record_graph_touch("brain", "other", "op:0", [{"uuid": "b", "created": True}])
+    ingest_publication.rollback_published_run("brain", "staged", Mock(), Mock(), graph)
+    staging.finish_publish_rollback("brain", "staged")
+    monkeypatch.setattr(ingest_recovery, "discard_outputs", lambda *_: None)
+    ingest_recovery.cleanup_abandoned_staging("brain", "staged")
+    assert graph.nodes == {}
+    assert staging.graph_touches("brain", "staged") == {}
+    assert staging.graph_touches("brain", "other") == {"op:0": [{"uuid": "b", "created": True}]}
+
+
+def test_import_interrupted_on_an_older_engine_resumes_and_can_still_be_undone(run, monkeypatch, tmp_path):
+    from src.core.saving import ingest_access_gate as gate, ingest_publication, ingest_staging as staging
+
+    monkeypatch.setenv("INGEST_PUBLICATION_LOCK_DIR", str(tmp_path))
+    monkeypatch.setattr(gate, "_gates", cancellation._runs)
+    monkeypatch.setattr(ingest_publication, "finish_publication", lambda *_: None)
+    outputs = {f"ref-{index}": [_node_op(_person(f"person-{index}", f"Person {index}"))] for index in range(4)}
+    monkeypatch.setattr(ingest_publication, "load_output", lambda brain, root, ref: outputs[ref])
+    staging.create_run("brain", "staged")
+    units = [staging.register_unit("brain", "staged", f"unit-{index}", {"payload": {}}) for index in range(4)]
+    for index, unit in enumerate(units):
+        claim = staging.claim_unit("brain", "staged", unit)
+        assert staging.complete_unit("brain", "staged", unit, claim, f"ref-{index}")
+    staging.seal_units("brain", "staged")
+    assert staging.close_staging("brain", "staged")["status"] == "publishing"
+
+    graph = FakeGraph()
+    old = {}
+    for cursor in range(2):
+        operation = outputs[f"ref-{cursor}"][0]
+        operation_id = f"{staging.publication_operation_id('staged', cursor)}:0"
+        ingest_publication.replay_graph_operation(
+            graph, "brain", operation,
+            record_touch=lambda touches, key=operation_id: old.__setitem__(key, touches),
+        )
+    run["staged"].update(publication_cursor=1, graph_touches=dict(old))
+    assert gate.reserve_publication("brain", "staged")
+
+    ingest_publication.publish_staged_run("brain", "staged", gate.publication_gate, Mock(), Mock(), graph)
+    assert set(graph.nodes) == {f"person-{index}" for index in range(4)}
+    assert run["staged"]["publication_cursor"] == 4
+    ledger = staging.graph_touches("brain", "staged")
+    assert len(ledger) == 4
+    assert all(ledger[key] == touches for key, touches in old.items())
+    assert all(touch["created"] for touches in ledger.values() for touch in touches)
+
+    run["staged"]["status"] = "publish_partial"
+    ingest_publication.rollback_published_run("brain", "staged", Mock(), Mock(), graph)
+    assert graph.nodes == {}
+
+
+def _pointer(vector_id):
+    from src.lib.postgresql.vectors import string_to_int64
+
+    return string_to_int64(vector_id)
+
+
+def test_saved_facts_keep_pointing_at_their_vectors(monkeypatch):
+    from src.adapters import embeddings
+    from src.constants.embeddings import Vector
+    from src.core.saving import ingest_publication, ingest_write_buffer
+
+    captured = []
+    monkeypatch.setattr(
+        ingest_write_buffer, "capture_vector_write",
+        lambda brain, vectors, store: captured.append({
+            "adapter": "vector", "method": "add_vectors",
+            "args": {"vectors": [vector.model_dump(mode="json") for vector in vectors], "store": store},
+        }) or True,
+    )
+    pointer, = embeddings.VectorStoreAdapter().add_vectors(
+        [Vector(id="", embeddings=[0.1], metadata={"uuid": "fact-1"})], "relationships", "brain",
+    )
+    saved = ingest_publication.assign_publication_ids("publish:root:0", captured)
+    assert [_pointer(vector["id"]) for vector in saved[0]["args"]["vectors"]] == [pointer]
+
+
+def test_a_vector_without_an_id_gets_the_same_one_on_every_try():
+    from src.core.saving.ingest_publication import assign_publication_ids
+
+    operation = {"adapter": "vector", "method": "add_vectors", "args": {"vectors": [{"metadata": {}}], "store": "data"}}
+    first, second = (assign_publication_ids("publish:root:0", [operation]) for _ in range(2))
+    assert first == second
+    assert first[0]["args"]["vectors"][0]["id"]
+
+
+class FakeVectors:
+    def __init__(self, ids=()):
+        self.ids = set(ids)
+
+    def add_vectors(self, vectors, store, brain_id):
+        from src.lib.postgresql.vectors import string_to_int64
+
+        self.ids.update(string_to_int64(vector.id) for vector in vectors)
+
+    def remove_vectors(self, ids, store, brain_id):
+        self.ids.difference_update(ids)
+
+
+def _vector_op(method, *ids):
+    if method == "add_vectors":
+        args = {"vectors": [{"id": item, "embeddings": [0.1], "metadata": {}} for item in ids]}
+    else:
+        args = {"ids": [_pointer(item) for item in ids]}
+    return {"adapter": "vector", "method": method, "args": {**args, "store": "relationships"}}
+
+
+def _publish_with_vectors(run, monkeypatch, tmp_path, operations, vectors):
+    from src.core.saving import ingest_publication
+
+    graph = FakeGraph()
+    publish = ingest_publication.publish_staged_run
+    monkeypatch.setattr(
+        ingest_publication, "publish_staged_run",
+        lambda brain, root, gate, data, _vectors, client=None: publish(brain, root, gate, data, vectors, client),
+    )
+    _publish_graph(run, monkeypatch, tmp_path, operations, graph)
+    return graph
+
+
+def test_rollback_continues_past_a_vector_the_import_added_and_removed(run, monkeypatch, tmp_path):
+    from src.core.saving import ingest_publication, ingest_staging as staging
+
+    vectors = FakeVectors({_pointer("rel:old")})
+    graph = _publish_with_vectors(run, monkeypatch, tmp_path, [
+        _node_op(_person("alice-1", "Alice")),
+        _vector_op("add_vectors", "rel:1", "rel:2"),
+        _vector_op("remove_vectors", "rel:2"),
+        _node_op(_person("bob-1", "Bob")),
+    ], vectors)
+    assert vectors.ids == {_pointer("rel:1"), _pointer("rel:old")}
+
+    ingest_publication.rollback_published_run("brain", "staged", Mock(), vectors, graph)
+    staging.finish_publish_rollback("brain", "staged")
+    assert graph.nodes == {}
+    assert vectors.ids == {_pointer("rel:old")}
+    assert cancellation._runs("brain").find_one({"_id": "staged"})["status"] == "failed"
+
+
+@pytest.mark.parametrize("operations", [
+    [_vector_op("remove_vectors", "rel:old")],
+    [_vector_op("remove_vectors", "rel:old"), _vector_op("add_vectors", "rel:old")],
+])
+def test_rollback_changes_nothing_when_a_removed_vector_was_there_before(run, monkeypatch, tmp_path, operations):
+    from src.core.saving import ingest_publication
+
+    vectors = FakeVectors({_pointer("rel:old")})
+    graph = _publish_with_vectors(
+        run, monkeypatch, tmp_path, [_node_op(_person("alice-1", "Alice")), *operations], vectors,
+    )
+    before = set(vectors.ids)
+
+    ingest_publication.rollback_published_run("brain", "staged", Mock(), vectors, graph)
+    stored = cancellation._runs("brain").find_one({"_id": "staged"})
+    assert stored["status"] == "rollback_failed"
+    assert "cannot be restored" in stored["rollback_reason"]
+    assert "alice-1" in graph.nodes
+    assert vectors.ids == before

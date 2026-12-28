@@ -22,6 +22,7 @@ from src.services.api.console_static import is_console_path
 from src.services.api.errors import error_response
 from src.services.api.middlewares.routing import request_matches_registered_route
 from src.services.data.main import data_adapter
+from src.services.managed_keys import AccessError, scoped_token
 from src.services.kg_agent.main import cache_adapter
 
 
@@ -95,9 +96,18 @@ class BrainMiddleware(BaseHTTPMiddleware):
         "/ready",
         "/openapi.json",
         "/meta/login-info",
+        "/system/imports",
     }
 
     async def dispatch(self, request: Request, call_next):
+        # Scoped keys require an explicit existing brain. Do not run automatic
+        # creation, default fallback or any body-based selection before auth.
+        try:
+            if scoped_token(request.headers):
+                return await call_next(request)
+        except AccessError as exc:
+            return error_response(request, status_code=exc.status, detail=str(exc))
+
         if is_console_path(request.url.path):
             return await call_next(request)
 

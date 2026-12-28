@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import logging
 from typing import Any, Iterator, Protocol
+
+from src.utils.tokens import generate_pat
+from src.core.backups.errors import BackupError
+from src.core.backups.locks import hold_brain_lock
 
 
 logger = logging.getLogger(__name__)
@@ -42,6 +47,8 @@ class BrainCleanupError(BrainLifecycleError):
 class DataLifecycleClient(Protocol):
     def get_brain(self, name_key: str) -> Any: ...
 
+    def update_brain_pat(self, name_key: str, pat: str) -> Any: ...
+
     def clear_brain_data(self, brain_id: str) -> Any: ...
 
     def delete_brain_registry(self, brain_id: str) -> bool: ...
@@ -71,6 +78,22 @@ class BrainLifecycleResult:
             "operation": self.operation,
             "existed": self.existed,
             "cleared_backends": self.cleared_backends,
+        }
+
+
+@dataclass(frozen=True)
+class BrainPatRotation:
+    id: str
+    name_key: str
+    pat: str = field(repr=False)
+    rotated_at: datetime
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name_key": self.name_key,
+            "pat": self.pat,
+            "rotated_at": self.rotated_at.isoformat().replace("+00:00", "Z"),
         }
 
 
@@ -112,24 +135,52 @@ class BrainLifecycleService:
             yield
             return
 
-        lock = redis.lock(
-            f"system:brain-lifecycle:{brain_id}",
-            timeout=300,
-            blocking_timeout=1,
-        )
-        if not lock.acquire(blocking=True):
+        try:
+            with hold_brain_lock(redis, brain_id):
+                yield
+        except BackupError as error:
+            if error.code != "BRAIN_LIFECYCLE_BUSY":
+                raise
             raise BrainLifecycleBusyError(
                 f'Another lifecycle operation is running for brain "{brain_id}"'
-            )
+            ) from error
+
+    @contextmanager
+    def lock_brains(self, *brain_ids: str) -> Iterator[None]:
+        unique = sorted({validate_brain_id(brain_id) for brain_id in brain_ids})
+        entered: list[Any] = []
         try:
+            for brain_id in unique:
+                context = self._lock(brain_id)
+                context.__enter__()
+                entered.append(context)
             yield
         finally:
-            try:
-                lock.release()
-            except Exception:
-                # The lock has a TTL and may already have expired. Cleanup must not
-                # turn a successful destructive operation into a false failure.
-                pass
+            for context in reversed(entered):
+                context.__exit__(None, None, None)
+
+    def delete_unlocked(self, brain_id: str) -> BrainLifecycleResult:
+        brain_id = validate_brain_id(brain_id)
+        existed = self._data.get_brain(brain_id) is not None
+        cleared = self._clear_backends(brain_id)
+        try:
+            self._cache.clear_brain_registry_cache(brain_id)
+        except Exception:
+            logger.exception(
+                "Failed to clear registry cache for brain %s", brain_id
+            )
+            raise BrainCleanupError(brain_id, ["registry_cache"]) from None
+        try:
+            self._data.delete_brain_registry(brain_id)
+        except Exception:
+            logger.exception("Failed to delete registry for brain %s", brain_id)
+            raise BrainCleanupError(brain_id, ["registry"]) from None
+        return BrainLifecycleResult(
+            brain_id=brain_id,
+            operation="delete",
+            existed=existed,
+            cleared_backends=cleared,
+        )
 
     def _clear_backends(self, brain_id: str) -> list[str]:
         backends = (
@@ -173,24 +224,50 @@ class BrainLifecycleService:
     def delete(self, brain_id: str) -> BrainLifecycleResult:
         brain_id = validate_brain_id(brain_id)
         with self._lock(brain_id):
-            existed = self._data.get_brain(brain_id) is not None
-            cleared = self._clear_backends(brain_id)
-            try:
-                self._cache.clear_brain_registry_cache(brain_id)
-            except Exception:
-                logger.exception(
-                    "Failed to clear registry cache for brain %s", brain_id
-                )
-                raise BrainCleanupError(brain_id, ["registry_cache"]) from None
-            try:
-                self._data.delete_brain_registry(brain_id)
-            except Exception:
-                logger.exception("Failed to delete registry for brain %s", brain_id)
-                raise BrainCleanupError(brain_id, ["registry"]) from None
+            return self.delete_unlocked(brain_id)
+
+    def delete_unlocked(self, brain_id: str) -> BrainLifecycleResult:
+        existed = self._data.get_brain(brain_id) is not None
+        cleared = self._clear_backends(brain_id)
+        try:
+            self._cache.clear_brain_registry_cache(brain_id)
+        except Exception:
+            logger.exception("Failed to clear registry cache for brain %s", brain_id)
+            raise BrainCleanupError(brain_id, ["registry_cache"]) from None
+        try:
+            self._data.delete_brain_registry(brain_id)
+        except Exception:
+            logger.exception("Failed to delete registry for brain %s", brain_id)
+            raise BrainCleanupError(brain_id, ["registry"]) from None
 
         return BrainLifecycleResult(
             brain_id=brain_id,
             operation="delete",
             existed=existed,
             cleared_backends=cleared,
+        )
+
+    def rotate_pat(self, brain_id: str) -> BrainPatRotation:
+        brain_id = validate_brain_id(brain_id)
+        with self._lock(brain_id):
+            if self._data.get_brain(brain_id) is None:
+                raise BrainNotFoundError(f'Brain "{brain_id}" was not found')
+            updated = self._data.update_brain_pat(brain_id, generate_pat())
+            if updated is None:
+                raise BrainNotFoundError(f'Brain "{brain_id}" was not found')
+            rotated_at = datetime.now(timezone.utc)
+            try:
+                self._cache.clear_brain_registry_cache(brain_id)
+            except Exception:
+                logger.error(
+                    "Failed to clear credential cache after PAT rotation for brain %s",
+                    brain_id,
+                )
+                raise BrainCleanupError(brain_id, ["registry_cache"]) from None
+        logger.info("brain_pat_rotated brain_id=%s", brain_id)
+        return BrainPatRotation(
+            id=str(updated.id),
+            name_key=updated.name_key,
+            pat=updated.pat,
+            rotated_at=rotated_at,
         )

@@ -1,8 +1,10 @@
 import asyncio
 import base64
+import hashlib
 import hmac
 import os
 import unittest
+from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 from cryptography.fernet import Fernet
@@ -18,6 +20,7 @@ from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
 from mcp.shared.auth import OAuthClientInformationFull
 
 from src.services.mcp.oauth_provider import BrainapiMcpOAuthProvider
+from src.utils.credential_cipher import CredentialError
 
 CALLBACK = "https://mcp-client.example/oauth/callback"
 ISSUER = "https://brainapi.example"
@@ -51,19 +54,14 @@ class FakeRedis:
             self.expirations.pop(key, None)
         return removed
 
-    def sadd(self, key, value):
-        self.sets.setdefault(key, set()).add(value)
-        return 1
+    def hset(self, key, field, value):
+        self.sets.setdefault(key, {})[field] = value
 
-    def smembers(self, key):
-        return self.sets.get(key, set())
+    def hgetall(self, key):
+        return self.sets.get(key, {})
 
-    def srem(self, key, value):
-        if key not in self.sets:
-            return 0
-        before = len(self.sets[key])
-        self.sets[key].discard(value)
-        return before - len(self.sets[key])
+    def hdel(self, key, field):
+        self.sets.get(key, {}).pop(field, None)
 
     def expire(self, key, seconds):
         self.expirations[key] = seconds
@@ -84,7 +82,7 @@ class FakeRedis:
 
 def make_provider(
     redis_client,
-    pat_verifier=lambda _pat: False,
+    pat_verifier=lambda pat: pat in {"brain-pat", "team-brain-pat", "private-brain-pat"},
     valid_scopes=None,
     default_scopes=None,
     pat_scope_resolver=None,
@@ -172,6 +170,76 @@ def _post_mcp(http, access_token):
 
 
 class BrainapiMcpOAuthProviderRedisTests(unittest.TestCase):
+    def test_encrypted_records_and_lookup_keys_do_not_disclose_credentials(self):
+        redis = FakeRedis()
+        provider = make_provider(redis)
+        client = OAuthClientInformationFull(
+            client_id="private-client-id",
+            client_secret="private-client-secret",
+            redirect_uris=[AnyUrl("https://example.com/callback")],
+        )
+        asyncio.run(provider.register_client(client))
+        code = provider.issue_auth_code(
+            client_id=client.client_id,
+            redirect_uri=client.redirect_uris[0],
+            code_challenge="private-challenge",
+            scopes=["brainapi"],
+            resource=None,
+            state=None,
+            brainpat="private-brain-pat",
+        )
+        stored = repr(vars(redis))
+        self.assertEqual(asyncio.run(provider.get_client(client.client_id)), client)
+        grant = asyncio.run(provider.load_authorization_code(client, code))
+        token = asyncio.run(provider.exchange_authorization_code(client, grant))
+        with self.assertRaises(TokenError):
+            asyncio.run(provider.exchange_authorization_code(client, grant))
+        stored += repr(vars(redis))
+        for value in [
+            client.client_id,
+            client.client_secret,
+            "private-challenge",
+            "private-brain-pat",
+            code,
+            token.access_token,
+            token.refresh_token,
+        ]:
+            self.assertNotIn(value, stored)
+        for key in [*redis.sets, *redis.values]:
+            self.assertTrue(key.startswith("mcp:secure-oauth:v2:"))
+        access_key = provider._access_key(token.access_token)
+        self.assertEqual(redis.expirations[access_key], 3600)
+        self.assertEqual(
+            redis.expirations[provider._refresh_key(token.refresh_token)], 7200
+        )
+        self.assertEqual(
+            provider._client_access_tokens(client.client_id), [token.access_token]
+        )
+        access = asyncio.run(provider.load_access_token(token.access_token))
+        asyncio.run(provider.revoke_token(access))
+        self.assertEqual(provider._client_access_tokens(client.client_id), [])
+        self.assertIsNone(provider.get_pat_for_access_token(token.access_token))
+
+    def test_legacy_and_tampered_records_fail_closed(self):
+        redis = FakeRedis()
+        provider = make_provider(redis)
+        redis.set("mcp:oauth:access_pat:old", "legacy-pat")
+        self.assertIsNone(provider.get_pat_for_access_token("old"))
+        source = provider._access_pat_key("first")
+        destination = provider._access_pat_key("second")
+        provider._set_text(source, "brain-pat")
+        redis.set(destination, redis.get(source).encode())
+        with self.assertRaises(CredentialError):
+            provider.get_pat_for_access_token("second")
+        redis.set(source, "legacy-pat")
+        with self.assertRaises(CredentialError):
+            provider.get_pat_for_access_token("first")
+        with (
+            patch.dict(os.environ, {"BRAIN_PAT_ENCRYPTION_KEY": ""}),
+            self.assertRaises(CredentialError),
+        ):
+            make_provider(redis).get_pat_for_access_token("first")
+
     def test_authorization_code_exchange_survives_provider_recreation(self):
         redis_client = FakeRedis()
         issuer = make_provider(redis_client)
@@ -371,12 +439,12 @@ class BrainapiMcpOAuthProviderRedisTests(unittest.TestCase):
             state=None,
             brainpat="brain-pat",
         )
-        raw = redis_client.get(f"mcp:oauth:code_pat:{code}")
+        raw = redis_client.get(provider._code_pat_key(code))
         self.assertNotEqual(raw, "brain-pat")
         auth_code = asyncio.run(provider.load_authorization_code(client, code))
         token = asyncio.run(provider.exchange_authorization_code(client, auth_code))
         self.assertEqual(provider.get_pat_for_access_token(token.access_token), "brain-pat")
-        stored_access = redis_client.get(f"mcp:oauth:access_pat:{token.access_token}")
+        stored_access = redis_client.get(provider._access_pat_key(token.access_token))
         self.assertNotEqual(stored_access, "brain-pat")
 
     def test_load_access_token_rejects_resource_mismatch(self):
@@ -432,20 +500,13 @@ class BrainapiMcpOAuthProviderRedisTests(unittest.TestCase):
         token = expected.encrypt(b"brain-pat")
         self.assertEqual(provider._credential_cipher.decrypt(token), b"brain-pat")
 
-    def test_plaintext_pat_from_unencrypted_image_is_purged_and_mcp_returns_401(self):
+    def test_plaintext_pat_from_unencrypted_image_is_ignored_and_mcp_returns_401(self):
         redis_client = FakeRedis()
-        _, client, token = _mint_oauth_token(redis_client)
-        access_pat_key = f"mcp:oauth:access_pat:{token.access_token}"
-        refresh_pat_key = f"mcp:oauth:refresh_pat:{token.refresh_token}"
-        self.assertEqual(redis_client.get(access_pat_key), "brain-pat")
-        self.assertEqual(redis_client.get(refresh_pat_key), "brain-pat")
-        self.assertFalse(redis_client.get(access_pat_key).startswith("gAAAAA"))
-
+        _, client, token = _mint_oauth_token(FakeRedis())
+        # Legacy plaintext records are never read from the old namespace.
+        redis_client.set(f"mcp:oauth:access_pat:{token.access_token}", "brain-pat")
+        redis_client.set(f"mcp:oauth:refresh_pat:{token.refresh_token}", "brain-pat")
         upgraded = make_provider(redis_client, credential_secret="secret")
-        self.assertIsNone(redis_client.get(access_pat_key))
-        self.assertIsNone(redis_client.get(f"mcp:oauth:access:{token.access_token}"))
-        self.assertIsNone(redis_client.get(refresh_pat_key))
-        self.assertIsNone(redis_client.get(f"mcp:oauth:refresh:{token.refresh_token}"))
         self.assertIsNone(asyncio.run(upgraded.load_access_token(token.access_token)))
         self.assertIsNone(upgraded.get_pat_for_access_token(token.access_token))
         self.assertIsNone(
@@ -468,15 +529,15 @@ class BrainapiMcpOAuthProviderRedisTests(unittest.TestCase):
     def test_decrypt_failure_deletes_plaintext_pat_without_startup_purge(self):
         redis_client = FakeRedis()
         provider, _client, token = _mint_oauth_token(redis_client)
-        access_pat_key = f"mcp:oauth:access_pat:{token.access_token}"
-        self.assertEqual(redis_client.get(access_pat_key), "brain-pat")
+        access_pat_key = provider._access_pat_key(token.access_token)
+        self.assertEqual(provider._get_text(access_pat_key), "brain-pat")
         purpose = b"brainapi-mcp-oauth-pat:https://brainapi.example"
         key = hmac.digest(b"secret", purpose, "sha256")
         provider._credential_cipher = Fernet(base64.urlsafe_b64encode(key))
 
         self.assertIsNone(asyncio.run(provider.load_access_token(token.access_token)))
         self.assertIsNone(redis_client.get(access_pat_key))
-        self.assertIsNone(redis_client.get(f"mcp:oauth:access:{token.access_token}"))
+        self.assertIsNone(redis_client.get(provider._access_key(token.access_token)))
         self.assertIsNone(provider.get_pat_for_access_token(token.access_token))
 
         with _mcp_http(provider) as http:
@@ -485,41 +546,110 @@ class BrainapiMcpOAuthProviderRedisTests(unittest.TestCase):
 
     def test_wrong_key_ciphertext_is_deleted_on_use(self):
         redis_client = FakeRedis()
-        _, _client, token = _mint_oauth_token(redis_client, credential_secret="secret-a")
-        access_pat_key = f"mcp:oauth:access_pat:{token.access_token}"
+        provider, _client, token = _mint_oauth_token(redis_client, credential_secret="secret-a")
+        access_pat_key = provider._access_pat_key(token.access_token)
         stored = redis_client.get(access_pat_key)
-        self.assertTrue(stored.startswith("gAAAAA"))
+        self.assertTrue(stored.startswith("v1:"))
+        self.assertTrue(provider._get_text(access_pat_key).startswith("gAAAAA"))
 
         other = make_provider(redis_client, credential_secret="secret-b")
         self.assertEqual(redis_client.get(access_pat_key), stored)
         self.assertIsNone(asyncio.run(other.load_access_token(token.access_token)))
         self.assertIsNone(redis_client.get(access_pat_key))
-        self.assertIsNone(redis_client.get(f"mcp:oauth:access:{token.access_token}"))
+        self.assertIsNone(redis_client.get(provider._access_key(token.access_token)))
 
         with _mcp_http(other) as http:
             response = _post_mcp(http, token.access_token)
         self.assertEqual(response.status_code, 401)
 
+    def test_legacy_hosted_grants_survive_storage_migration_with_ttl(self):
+        from scripts.migrate_brain_pats import _apply_redis, _plan_redis
+
+        original, client, token = _mint_oauth_token(FakeRedis(), credential_secret="secret")
+        legacy = {}
+        for kind, identifier in [
+            ("client", client.client_id),
+            ("access", token.access_token),
+            ("access_pat", token.access_token),
+            ("refresh", token.refresh_token),
+            ("refresh_pat", token.refresh_token),
+        ]:
+            legacy[f"mcp:oauth:{kind}:{identifier}"] = original._get_text(
+                original._key(kind, identifier)
+            ).encode()
+        legacy[f"mcp:oauth:client_access:{client.client_id}"] = {token.access_token.encode()}
+
+        redis = MagicMock()
+        redis.scan_iter.side_effect = lambda match, count: [
+            key.encode() for key in legacy if key.startswith(match[:-1])
+        ]
+        redis.smembers.side_effect = redis.get.side_effect = legacy.get
+        redis.pttl.return_value = 42000
+        redis.exists.return_value = False
+        target = FakeRedis()
+        pipeline = redis.pipeline.return_value.__enter__.return_value
+        pipeline.set.side_effect = target.set
+        pipeline.hset.side_effect = lambda key, mapping: target.sets.update({key: mapping})
+        pipeline.delete.side_effect = legacy.pop
+        with patch("scripts.migrate_brain_pats.time.time_ns", return_value=1000000000):
+            plan = _plan_redis(redis, rekey=False)
+        self.assertEqual(len(plan), 6)
+        redis.pipeline.assert_not_called()
+        _apply_redis(redis, plan)
+        self.assertFalse(legacy)
+        self.assertEqual(pipeline.pexpireat.call_count, 6)
+        self.assertTrue(all(call.args[1] == 43000 for call in pipeline.pexpireat.call_args_list))
+        migrated = make_provider(target, credential_secret="secret")
+        self.assertEqual(asyncio.run(migrated.get_client(client.client_id)), client)
+        self.assertEqual(migrated._client_access_tokens(client.client_id), [token.access_token])
+        self.assertEqual(migrated.get_pat_for_access_token(token.access_token), "brain-pat")
+        refresh = asyncio.run(migrated.load_refresh_token(client, token.refresh_token))
+        fresh = asyncio.run(migrated.exchange_refresh_token(client, refresh, ["brainapi"]))
+        self.assertEqual(migrated.get_pat_for_access_token(fresh.access_token), "brain-pat")
+        self.assertIsNone(migrated.get_pat_for_access_token(token.access_token))
+
     def test_encrypted_pats_survive_plaintext_cleanup(self):
         redis_client = FakeRedis()
-        _, _client, token = _mint_oauth_token(redis_client, credential_secret="secret")
-        access_pat_key = f"mcp:oauth:access_pat:{token.access_token}"
+        provider, _client, token = _mint_oauth_token(redis_client, credential_secret="secret")
+        access_pat_key = provider._access_pat_key(token.access_token)
         stored = redis_client.get(access_pat_key)
-        self.assertTrue(stored.startswith("gAAAAA"))
+        self.assertTrue(stored.startswith("v1:"))
+        self.assertTrue(provider._get_text(access_pat_key).startswith("gAAAAA"))
 
         recreated = make_provider(redis_client, credential_secret="secret")
         self.assertEqual(redis_client.get(access_pat_key), stored)
         self.assertIsNotNone(asyncio.run(recreated.load_access_token(token.access_token)))
         self.assertEqual(recreated.get_pat_for_access_token(token.access_token), "brain-pat")
 
-    def test_introspect_bearer_returns_mapped_pat(self):
+    def test_rotated_pat_invalidates_delegated_grants_and_refresh(self):
+        redis = FakeRedis()
+        _, client, token = _mint_oauth_token(redis, credential_secret="secret")
+        registry = {"brain-pat": ["brainapi"]}
+        provider = make_provider(
+            redis, credential_secret="secret", pat_scope_resolver=registry.get
+        )
+        self.assertTrue(provider.introspect_bearer(token.access_token)["active"])
+        refresh = asyncio.run(provider.load_refresh_token(client, token.refresh_token))
+        registry.clear()
+        self.assertEqual(provider.introspect_bearer(token.access_token), {"active": False})
+        self.assertIsNone(asyncio.run(provider.load_access_token(token.access_token)))
+        with self.assertRaises(TokenError):
+            asyncio.run(provider.exchange_refresh_token(client, refresh, ["brainapi"]))
+
+    def test_refresh_cannot_escalate_granted_scopes(self):
+        provider, client, token = _mint_oauth_token(FakeRedis(), credential_secret="secret")
+        refresh = asyncio.run(provider.load_refresh_token(client, token.refresh_token))
+        with self.assertRaises(TokenError):
+            asyncio.run(provider.exchange_refresh_token(client, refresh, ["verification"]))
+
+    def test_introspect_bearer_returns_mapped_pat_hash(self):
         redis_client = FakeRedis()
         provider, _client, token = _mint_oauth_token(
             redis_client, credential_secret="secret", brainpat="team-brain-pat"
         )
         self.assertEqual(
             provider.introspect_bearer(token.access_token),
-            {"active": True, "token_type": "oauth", "pat": "team-brain-pat"},
+            {"active": True, "pat_hash": hashlib.sha256(b"team-brain-pat").hexdigest()},
         )
 
     def test_introspect_bearer_ignores_raw_pats_and_unknown_tokens(self):
@@ -534,9 +664,9 @@ class BrainapiMcpOAuthProviderRedisTests(unittest.TestCase):
         provider, _client, token = _mint_oauth_token(
             redis_client, credential_secret="secret"
         )
-        redis_client.delete(f"mcp:oauth:access_pat:{token.access_token}")
+        redis_client.delete(provider._access_pat_key(token.access_token))
         self.assertEqual(provider.introspect_bearer(token.access_token), {"active": False})
-        self.assertIsNone(redis_client.get(f"mcp:oauth:access:{token.access_token}"))
+        self.assertIsNone(redis_client.get(provider._access_key(token.access_token)))
 
 
 def _import_mcp_app():
@@ -593,7 +723,7 @@ class McpOAuthIntrospectRouteTests(unittest.TestCase):
     def setUp(self):
         self._env = {
             key: os.environ.get(key)
-            for key in ("INTERNAL_INTROSPECT_SECRET", "USAGE_CONTEXT_SECRET")
+            for key in ("INTERNAL_INTROSPECT_SECRET", "BRAINAPI_KEY_AUTH_SECRET", "USAGE_CONTEXT_SECRET")
         }
 
     def tearDown(self):
@@ -603,9 +733,10 @@ class McpOAuthIntrospectRouteTests(unittest.TestCase):
             else:
                 os.environ[key] = value
 
-    def _client(self, provider, secret="introspect-secret"):
+    def _client(self, provider, secret="introspect-secret" * 2):
         if secret is None:
             os.environ.pop("INTERNAL_INTROSPECT_SECRET", None)
+            os.environ.pop("BRAINAPI_KEY_AUTH_SECRET", None)
             os.environ.pop("USAGE_CONTEXT_SECRET", None)
         else:
             os.environ["INTERNAL_INTROSPECT_SECRET"] = secret
@@ -615,13 +746,13 @@ class McpOAuthIntrospectRouteTests(unittest.TestCase):
 
         return TestClient(Starlette(routes=mcp_app._custom_routes)), mcp_app
 
-    def _headers(self, token, secret="introspect-secret"):
+    def _headers(self, token, secret="introspect-secret" * 2):
         headers = {"Authorization": f"Bearer {token}"}
         if secret is not None:
             headers["X-Internal-Introspect-Secret"] = secret
         return headers
 
-    def test_app_route_returns_mapped_pat(self):
+    def test_app_route_returns_mapped_pat_hash(self):
         provider, _client, token = _mint_oauth_token(
             FakeRedis(), credential_secret="secret"
         )
@@ -634,7 +765,7 @@ class McpOAuthIntrospectRouteTests(unittest.TestCase):
         self.assertEqual(mapped.headers.get("cache-control"), "no-store")
         self.assertEqual(
             mapped.json(),
-            {"active": True, "token_type": "oauth", "pat": "brain-pat"},
+            {"active": True, "pat_hash": hashlib.sha256(b"brain-pat").hexdigest()},
         )
         unknown = http.post(
             "/internal/mcp-oauth/introspect",
@@ -647,6 +778,21 @@ class McpOAuthIntrospectRouteTests(unittest.TestCase):
             headers=self._headers(token.access_token),
         )
         self.assertEqual(get.status_code, 405)
+
+    def test_app_route_uses_billing_fallback_and_rejects_duplicate_or_weak_secrets(self):
+        provider, _, token = _mint_oauth_token(FakeRedis(), credential_secret="secret")
+        http, _ = self._client(provider, secret=None)
+        path = "/internal/mcp-oauth/introspect"
+        os.environ["USAGE_CONTEXT_SECRET"] = "unused" * 7
+        os.environ["BRAINAPI_KEY_AUTH_SECRET"] = "introspect-secret" * 2
+        headers = self._headers(token.access_token)
+        self.assertEqual(http.post(path, headers=headers).status_code, 200)
+        duplicate = list(headers.items()) + [("X-Internal-Introspect-Secret", "second")]
+        self.assertEqual(http.post(path, headers=duplicate).status_code, 401)
+        os.environ["INTERNAL_INTROSPECT_SECRET"] = "short"
+        weak = self._headers(token.access_token, secret="short")
+        self.assertEqual(http.post(path, headers=weak).status_code, 401)
+        self.assertEqual(http.post(path, headers=headers).status_code, 401)
 
     def test_app_route_missing_secret_is_401(self):
         provider, _client, token = _mint_oauth_token(

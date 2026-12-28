@@ -17,6 +17,8 @@ from typing import Annotated, Any, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator
 
+from src.utils.tokens import generate_pat
+
 _PYPROJECT_PATH = Path(__file__).resolve().parent.parent.parent / "pyproject.toml"
 with _PYPROJECT_PATH.open("rb") as _f:
     BRAIN_VERSION = tomllib.load(_f)["project"]["version"]
@@ -225,18 +227,10 @@ class Brain(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     name_key: str = Field(description="The key used to identify the brain.")
 
-    @staticmethod
-    def _random_pat() -> str:
-        import random
-
-        chars = []
-        for _ in range(48):
-            chars.append(random.choice("abcdefghijklmnopqrstuvwxyz0123456789"))
-        return "".join(chars)
-
     pat: str = Field(
         description="The personal access token for the brain.",
-        default_factory=_random_pat,
+        default_factory=generate_pat,
+        repr=False,
     )
     pat_scopes: list[str] = Field(
         default_factory=list,

@@ -49,6 +49,35 @@ def test_customer_snapshot_omits_source_and_costs_and_keeps_active_failures():
     assert "secret" not in str(result)
 
 
+def test_paginated_snapshot_preserves_whole_import_progress_and_stale_recovery():
+    root = MagicMock()
+    root.find_one.return_value = {"pages": [{"id": key} for key in ("first", "second", "empty")]}
+    sections = MagicMock()
+    old = "2001-01-01T00:00:00+00:00"
+    sections.find.return_value.sort.return_value = [
+        {"_id": "a", "page_id": "first", "status": "started", "updated_at": old, "chars": 3},
+        {"_id": "b", "page_id": "second", "status": "pending", "chars": 5, "cost": {"tokens": 2}},
+        {"_id": "c", "page_id": "first", "status": "completed", "chars": 7},
+    ]
+    sections.update_one.return_value.modified_count = 1
+    with (
+        patch("src.core.saving.ingest_manifest.collection", return_value=root),
+        patch("src.core.saving.ingest_manifest.sections_collection", return_value=sections),
+    ):
+        result = manifest_snapshot("brain", "import", offset=1, limit=1, internal=True)
+
+    sections.find.return_value.sort.assert_called_once_with("ordinal", 1)
+    assert sections.find.call_args.args[1]["text"] == 0
+    assert "cost" not in sections.find.call_args.args[1]
+    assert sections.update_one.call_args.args[0] == {"_id": "a", "status": "started", "updated_at": old}
+    assert result["progress"] == {"done": 2, "total": 3, "succeeded": 1, "failed": 1}
+    assert result["characters_completed"] == 7
+    assert [page["status"] for page in result["pages"]] == ["partial_failed", "pending", "skipped"]
+    assert [item["id"] for item in result["sections"]] == ["b"]
+    assert result["sections"][0]["cost"] == {"tokens": 2}
+    assert result["next_offset"] == 2
+
+
 def test_control_signature_is_bound_to_brain_action_import_and_expiry():
     import hashlib,hmac,time
     stamp=str(int(time.time()))

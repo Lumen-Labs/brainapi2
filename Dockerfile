@@ -98,12 +98,14 @@ COPY --from=builder /app/pyproject.toml /app/
 COPY --from=console-builder /console/dist /app/console/dist
 COPY LICENSE /app/LICENSE
 COPY licenses/ /app/licenses/
+COPY scripts/migrate_brain_pats.py ./scripts/
 COPY entrypoint.sh ./
 
 RUN chmod +x /app/entrypoint.sh
 
-RUN mkdir -p /app/custom-plugins /app/ingest-publication-locks \
-    && chown -R appuser:appuser /app/plugins /app/custom-plugins /app/ingest-publication-locks
+RUN mkdir -p /app/custom-plugins /app/ingest-publication-locks /app/backups \
+    && chown -R appuser:appuser /app/plugins /app/custom-plugins /app/ingest-publication-locks /app/backups \
+    && chmod 700 /app/backups
 VOLUME ["/app/custom-plugins"]
 
 EXPOSE 8000

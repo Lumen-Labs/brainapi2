@@ -172,6 +172,9 @@ class DataAdapter:
         """
         return self.data.get_brain(name_key=name_key)
 
+    def update_brain_pat(self, name_key: str, pat: str) -> Brain | None:
+        return self.data.update_brain_pat(name_key=name_key, pat=pat)
+
     def get_brain_by_pat(self, pat: str) -> Brain | None:
         """
         Get a brain from the data client by its PAT.
@@ -533,3 +536,15 @@ class DataAdapter:
         if not callable(setter):
             return
         setter(brain_id, cursor)
+
+    def page_text_chunks(self, brain_id: str, *, limit: int, offset: int):
+        return self.data.page_text_chunks(brain_id, limit=limit, offset=offset)
+
+    def page_observations(self, brain_id: str, *, limit: int, offset: int):
+        return self.data.page_observations(brain_id, limit=limit, offset=offset)
+
+    def page_structured_data(self, brain_id: str, *, limit: int, offset: int):
+        return self.data.page_structured_data(brain_id, limit=limit, offset=offset)
+
+    def page_changelogs(self, brain_id: str, *, limit: int, offset: int):
+        return self.data.page_changelogs(brain_id, limit=limit, offset=offset)

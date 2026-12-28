@@ -216,6 +216,14 @@ class NetworkXGraphClient(GraphClient):
             raise last_invalid
         return added_nodes
 
+    def batch_writes(self, brain_id: str):
+        return self._store.batch_writes(brain_id)
+
+    def prefetch_unit(self, brain_id: str, node_uuids: list[str] | None = None) -> None:
+        prefetch = getattr(self._store, "prefetch_unit", None)
+        if callable(prefetch):
+            prefetch(brain_id, node_uuids)
+
     def add_relationship(
         self,
         subject: Node,
@@ -1240,12 +1248,18 @@ class NetworkXGraphClient(GraphClient):
         predicate_uuid: Optional[str] = None,
         flow_key: Optional[str] = None,
     ):
+        edges_by_node: Dict[str, List[Tuple[str, str, dict, str]]] = {}
+
+        def edges_of(uuid: str) -> List[Tuple[str, str, dict, str]]:
+            found = edges_by_node.get(uuid)
+            if found is None:
+                found = edges_by_node[uuid] = self._incident_edges(brain, uuid)
+            return found
+
         for n_uuid in node_uuids:
             if n_uuid not in brain.graph:
                 continue
-            for m_uuid, r1_key, r1_data, r1_direction in self._incident_edges(
-                brain, n_uuid
-            ):
+            for m_uuid, r1_key, r1_data, r1_direction in edges_of(n_uuid):
                 if (
                     predicate_uuid is not None
                     and (r1_data.get("uuid") or r1_key) != predicate_uuid
@@ -1256,9 +1270,7 @@ class NetworkXGraphClient(GraphClient):
                 )
                 if not required_flow_key:
                     continue
-                for b_uuid, r2_key, r2_data, r2_direction in self._incident_edges(
-                    brain, m_uuid
-                ):
+                for b_uuid, r2_key, r2_data, r2_direction in edges_of(m_uuid):
                     if r2_key == r1_key:
                         continue
                     if r2_data.get("flow_key") != required_flow_key:
@@ -1290,6 +1302,24 @@ class NetworkXGraphClient(GraphClient):
             from src.core.saving.validity import parse_instant
 
             as_of_dt = parse_instant(as_of)
+        nodes_by_uuid: Dict[str, Node] = {}
+        predicates_by_edge: Dict[Tuple[str, str], Tuple[dict, Predicate]] = {}
+
+        def node_of(uuid: str) -> Node:
+            found = nodes_by_uuid.get(uuid)
+            if found is None:
+                found = nodes_by_uuid[uuid] = self._node_from_brain(brain, uuid)
+            return found
+
+        def predicate_of(data: dict, direction: str) -> Predicate:
+            identity = (data.get("uuid") or "", direction)
+            known = predicates_by_edge.get(identity)
+            if known is not None and (known[0] is data or known[0] == data):
+                return known[1]
+            built = self._predicate_from_edge(data, direction)
+            predicates_by_edge[identity] = (data, built)
+            return built
+
         for n_uuid, m_uuid, b_uuid, r1_data, r2_data, r_direction, r2_direction in self._event_path_records(brain, node_uuids):
             if as_of_dt is not None:
                 from src.core.saving.validity import validity_status
@@ -1300,11 +1330,11 @@ class NetworkXGraphClient(GraphClient):
                     continue
             results.append(
                 (
-                    self._node_from_brain(brain, n_uuid),
-                    self._predicate_from_edge(r1_data, r_direction),
-                    self._node_from_brain(brain, m_uuid),
-                    self._predicate_from_edge(r2_data, r2_direction),
-                    self._node_from_brain(brain, b_uuid),
+                    node_of(n_uuid),
+                    predicate_of(r1_data, r_direction),
+                    node_of(m_uuid),
+                    predicate_of(r2_data, r2_direction),
+                    node_of(b_uuid),
                 )
             )
         return results
@@ -2035,6 +2065,13 @@ class NetworkXGraphClient(GraphClient):
         rows.sort(key=lambda row: str(row.get("uuid") or ""))
         total = len(rows)
         return rows[skip : skip + limit], total
+
+
+    def page_nodes(self, brain_id: str, *, limit: int, offset: int) -> list:
+        return self._store.page_nodes(brain_id, limit=limit, offset=offset)
+
+    def page_relationships(self, brain_id: str, *, limit: int, offset: int) -> list:
+        return self._store.page_relationships(brain_id, limit=limit, offset=offset)
 
 
 def _records(data: list | Any) -> Any:

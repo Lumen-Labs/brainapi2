@@ -76,7 +76,9 @@ def attach_count_cursor(monkeypatch, store, calls, *, on_count=None):
     def borrow(brain_id):
         yield Connection(brain_id)
 
-    monkeypatch.setattr(graph_store, "get_brain_pool", lambda brain_id: brain_id)
+    monkeypatch.setattr(
+        graph_store, "get_brain_pool", lambda brain_id, **_kwargs: brain_id
+    )
     monkeypatch.setattr(graph_store, "borrow", borrow)
     monkeypatch.setattr(store, "_connection", borrow)
 
@@ -134,7 +136,7 @@ def test_ttl_and_write_invalidation(store, monkeypatch):
     assert len(counts(calls)) == 4
     store.merge_node("a", ["ORG"], {"uuid": "a"}, {"name": "Acme updated"})
     assert store.get_brain("a").node_data("a")["name"] == "Acme updated"
-    assert len(counts(calls)) == 6
+    assert len(counts(calls)) == 8
     store.invalidate_brain("a")
     fresh = populated("a")
     reload = MagicMock(return_value=fresh)

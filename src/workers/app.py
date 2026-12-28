@@ -41,6 +41,7 @@ from celery.signals import (
 from kombu import Queue
 
 from src.config import config
+from src.core.backups.fence import pause_during_backup
 from src.core.saving.batch_resolve_lock import BATCH_EXTRACT_QUEUE, batch_enabled
 from src.core.plugins.celery_discovery import (
     default_plugin_dirs,
@@ -68,8 +69,21 @@ ingestion_app = Celery(
         "src.workers.tasks.explore",
         "src.workers.tasks.conflicts",
         "src.workers.tasks.help_center",
+        "src.core.saving.ingest_worker",
+        "src.workers.tasks.backups",
     ],
 )
+
+from src.core.saving.ingest_worker import ingest_staged_reference
+
+
+@ingestion_app.task(
+    bind=True, name="src.core.saving.ingest_worker.ingest_staged_reference"
+)
+@pause_during_backup(lambda brain_id, root_id, unit_id: brain_id)
+def _ingest_staged_reference(self, brain_id, root_id, unit_id):
+    return ingest_staged_reference(brain_id, root_id, unit_id)
+
 
 _PLUGIN_QUEUES, _PLUGIN_ROUTES, _PLUGIN_BEAT = discover_plugin_celery(
     default_plugin_dirs(_project_root)
@@ -105,7 +119,12 @@ TASK_ROUTES = {
     },
     "src.workers.tasks.ingestion.finalize_url_sync": {"queue": "finalize_ingestion"},
     "src.workers.tasks.ingestion.undo_url_sync": {"queue": "finalize_ingestion"},
-    "src.workers.tasks.ingestion.ingest_file": {"queue": "ingest_file"},
+    "src.workers.tasks.ingestion.ingest_file": {"queue": "ingest_extract"},
+    "src.workers.tasks.ingestion.publish_staged_ingestion": {"queue": "ingest_publish"},
+    "src.core.saving.ingest_worker.ingest_staged_reference": {"queue": "ingest_extract"},
+    "src.workers.tasks.backups.export_brain": {"queue": "consolidate_graph"},
+    "src.workers.tasks.backups.import_brain": {"queue": "consolidate_graph"},
+    "src.workers.tasks.backups.back_up_offsite": {"queue": "consolidate_graph"},
     "src.workers.tasks.conflicts.scan_conflicts": {"queue": CONFLICT_SCAN_QUEUE},
     "src.workers.tasks.conflicts.backfill_conflict_keys": {
         "queue": CONFLICT_SCAN_QUEUE
@@ -146,6 +165,12 @@ start_runtime_monitoring(service_name=_WORKER_SERVICE_NAME)
 
 @celeryd_init.connect
 def _select_worker_queues(**kwargs):
+    from src.core.read_replica.mode import is_read_only_replica
+
+    if is_read_only_replica():
+        raise SystemExit(
+            "READ_ONLY_REPLICA=true cannot run Celery ingestion workers"
+        )
     apply_worker_queue_selection(
         kwargs.get("instance"),
         options=kwargs.get("options"),
@@ -200,7 +225,7 @@ def _register_help_center_ticker(ready, shutdown):
 _start_help_center_ticker()
 
 
-if os.getenv("STAGED_INGESTION_ENABLED") == "1" and os.getenv("INGEST_PUBLICATION_LOCK_DIR"):
+if os.getenv("STAGED_INGESTION_ENABLED") == "1":
     import logging
     from threading import Event, Thread
 

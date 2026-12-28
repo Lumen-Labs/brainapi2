@@ -16,10 +16,10 @@ from redis.exceptions import RedisError
 from src.core.saving import ingest_cancellation
 from src.core.saving import ingest_staging
 from src.core.saving import unstaged_ocr
-from src.services.api.concurrency import run_sync
 from src.services.api.errors import cache_unavailable
 from src.utils.logging import log
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
+from starlette.concurrency import run_in_threadpool
 from src.services.api.dependencies import get_brain_id
 from src.services.kg_agent.main import cache_adapter
 from src.services.api.constants.responses import (
@@ -165,35 +165,36 @@ def get_activity(task_id: str, offset: int = Query(0, ge=0), limit: int = Query(
 
 @tasks_router.post("/{task_id}/control", include_in_schema=False)
 async def control_import(task_id: str, request: Request, brain_id: str = Depends(get_brain_id)):
+    return await run_in_threadpool(_control_import, brain_id, task_id, await request.json())
+
+
+def _control_import(brain_id: str, task_id: str, body: dict):
     from src.core.saving.ingest_manifest import verify_control, manifest_snapshot, dispatch_sections, retry_sections
-    body = await request.json()
 
-    def _control():
-        action = body.get("action", "snapshot")
-        if not verify_control(brain_id, task_id, action, body.get("token")):
-            raise HTTPException(403, "Platform control required")
-        ids = body.get("section_ids") or []
-        if not isinstance(ids, list) or len(ids) > 100 or any(not isinstance(v, str) for v in ids):
-            raise HTTPException(422, "Invalid section ids")
-        if action == "dispatch":
-            dispatch_sections(brain_id, task_id, ids, body.get("routing"))
-        elif action == "retry":
-            retry_sections(brain_id, task_id, ids)
-        elif action == "undo":
-            from src.core.saving.sync_undo import UndoUnavailable, request_undo
+    action = body.get("action", "snapshot")
+    if not verify_control(brain_id, task_id, action, body.get("token")):
+        raise HTTPException(403, "Platform control required")
+    ids = body.get("section_ids") or []
+    if not isinstance(ids, list) or len(ids) > 100 or any(not isinstance(v, str) for v in ids):
+        raise HTTPException(422, "Invalid section ids")
+    if action == "dispatch":
+        dispatch_sections(brain_id, task_id, ids, body.get("routing"))
+    elif action == "retry":
+        retry_sections(brain_id, task_id, ids)
+    elif action == "undo":
+        from src.core.saving.sync_undo import UndoUnavailable, request_undo
 
-            try:
-                request_undo(brain_id, task_id)
-            except UndoUnavailable as exc:
-                raise HTTPException(409, str(exc)) from exc
-        elif action != "snapshot":
-            raise HTTPException(422, "Unknown control action")
-        result = manifest_snapshot(brain_id, task_id, max(0, int(body.get("offset", 0))), 100, internal=True)
-        if result is None:
-            raise HTTPException(404, "Activity is not ready")
-        return result
+        try:
+            request_undo(brain_id, task_id)
+        except UndoUnavailable as exc:
+            raise HTTPException(409, str(exc)) from exc
+    elif action != "snapshot":
+        raise HTTPException(422, "Unknown control action")
+    result = manifest_snapshot(brain_id, task_id, max(0, int(body.get("offset", 0))), 100, internal=True)
+    if result is None:
+        raise HTTPException(404, "Activity is not ready")
 
-    return await run_sync(_control)
+    return result
 
 
 def _parse_task_cache(str_result):
@@ -236,21 +237,25 @@ def customer_task(result, brain_id=None):
 
 @tasks_router.post("/{task_id}/usage", include_in_schema=False)
 async def task_usage(task_id: str, request: Request, brain_id: str = Depends(get_brain_id)):
+    return await run_in_threadpool(_task_usage, brain_id, task_id, await request.json())
+
+
+def _task_usage(brain_id: str, task_id: str, body: dict):
     from src.core.saving.ingest_manifest import verify_control
-    from src.services.data.main import data_adapter
-    body = await request.json()
+    from src.core.saving.pipeline_store import acknowledge_usage, collection
 
-    def _usage():
-        if not verify_control(brain_id, task_id, "usage", body.get("token")):
-            raise HTTPException(403, "Platform administration required")
-        from src.core.saving.pipeline_store import collection
-        events = collection(brain_id, "pipeline_usage_events")
-        ack_ids = body.get("ack_ids")
-        if ack_ids is not None:
-            if not isinstance(ack_ids,list) or len(ack_ids)>100 or any(not isinstance(v,str) for v in ack_ids):
-                raise HTTPException(422,"Invalid acknowledgement")
-            events.update_many({"operation_id":task_id,"_id":{"$in":ack_ids}},{"$set":{"exported":True}})
-        rows = list(events.find({"operation_id":task_id,"exported":{"$ne":True}}).sort("_id",1).limit(100))
-        return {"events":[{"id":str(row.pop("_id")), **row} for row in rows], "next_offset":0 if len(rows)==100 else None}
-
-    return await run_sync(_usage)
+    if not verify_control(brain_id, task_id, "usage", body.get("token")):
+        raise HTTPException(403, "Platform administration required")
+    # Validate the legacy offset, but always read from the first unexported event.
+    int(body.get("offset", 0))
+    events = collection(brain_id, "pipeline_usage_events")
+    ack_ids = body.get("ack_ids")
+    if ack_ids is not None:
+        if not isinstance(ack_ids, list) or len(ack_ids) > 100 or any(not isinstance(v, str) for v in ack_ids):
+            raise HTTPException(422, "Invalid acknowledgement")
+        acknowledge_usage(events, task_id, ack_ids)
+    rows = list(events.find({"operation_id": task_id, "exported": {"$ne": True}}).sort("_id", 1).limit(100))
+    return {
+        "events": [{"id": str(row.pop("_id")), **row} for row in rows],
+        "next_offset": 0 if len(rows) == 100 else None,
+    }

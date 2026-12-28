@@ -64,11 +64,36 @@ class PageChange(BaseModel):
     is_new: bool = False
     next_page: LedgerPage
     pending: list[PendingSection] = Field(default_factory=list)
+    shared: list[LedgerSection] = Field(default_factory=list)
     removed: list[LedgerSection] = Field(default_factory=list)
 
     @property
     def is_change(self) -> bool:
-        return bool(self.pending or self.removed)
+        return bool(self.pending or self.shared or self.removed)
+
+
+class SectionHolders:
+    def __init__(self, pages: Iterable[LedgerPage]):
+        self._pages: dict[str, set[tuple[str, str]]] = {}
+        self._holders: dict[str, set[tuple[str, str]]] = {}
+        for page in pages:
+            self.add(page)
+
+    def add(self, page: LedgerPage) -> None:
+        for section in page.sections if page.live else []:
+            self._holders.setdefault(section.key, set()).add((page.page_key, section.hash))
+            self._pages.setdefault(page.page_key, set()).add((section.key, section.hash))
+
+    def replace(self, page: LedgerPage) -> None:
+        for key, digest in self._pages.pop(page.page_key, set()):
+            self._holders[key].discard((page.page_key, digest))
+        self.add(page)
+
+    def held(self, key: str, *, besides: str = "", digest: str | None = None) -> bool:
+        return any(
+            holder != besides and digest in {None, found}
+            for holder, found in self._holders.get(key, ())
+        )
 
 
 def ledger_id(source_id: str, page_key: str) -> str:
@@ -238,8 +263,63 @@ def diff_page(source_id: str, page: CrawledPage, previous: LedgerPage | None) ->
     )
 
 
+def share_sections(
+    changes: Mapping[str, PageChange], ledger: Mapping[str, LedgerPage], removed: Iterable[str],
+) -> None:
+    gone = set(removed)
+    stored: dict[str, str] = {}
+    taken: set[str] = set()
+    for page_key, page in ledger.items():
+        if page.live and page_key not in gone and page_key not in changes:
+            for section in page.sections:
+                stored.setdefault(section.hash, section.key)
+                taken.add(section.key)
+    for change in changes.values():
+        waiting = {(section.key, section.hash) for section in change.pending}
+        for section in change.next_page.sections:
+            if (section.key, section.hash) not in waiting:
+                stored.setdefault(section.hash, section.key)
+                taken.add(section.key)
+    for page_key, change in changes.items():
+        _share_page(change, ledger.get(page_key), stored, taken)
+
+
+def _share_page(
+    change: PageChange, previous: LedgerPage | None, stored: dict[str, str], taken: set[str],
+) -> None:
+    before = previous.sections if previous and previous.live else []
+    reserved = {section.key for section in [*change.pending, *before]}
+    pending: list[PendingSection] = []
+    shared: list[LedgerSection] = []
+    keys: dict[tuple[str, str], str] = {}
+    for section in change.pending:
+        key = stored.get(section.hash)
+        repeated = key is not None
+        if key is None:
+            key = section.key
+            if key in taken:
+                key = _unused(f"{change.page_key}#{section.area_id}", taken | reserved)
+            stored[section.hash] = key
+            taken.add(key)
+        keys.setdefault((section.key, section.hash), key)
+        if repeated:
+            shared.append(LedgerSection(
+                key=key, area_id=section.area_id, hash=section.hash, title=section.title, chars=section.chars,
+            ))
+        else:
+            pending.append(section.model_copy(update={"key": key}))
+    sections = [
+        section.model_copy(update={"key": keys.get((section.key, section.hash), section.key)})
+        for section in change.next_page.sections
+    ]
+    used = {section.key for section in sections}
+    change.pending, change.shared = pending, shared
+    change.removed = [section for section in before if section.key not in used]
+    change.next_page = change.next_page.model_copy(update={"sections": sections})
+
+
 def settle_page(change: PageChange, previous: LedgerPage | None, landed: set[str]) -> LedgerPage:
-    pending = {section.key for section in change.pending}
+    pending = {section.key for section in [*change.pending, *change.shared]}
     if pending <= landed:
         return change.next_page
     before = {section.key: section for section in (previous.sections if previous else [])}
@@ -327,8 +407,18 @@ def save_page(brain_id: str, page: LedgerPage, current: LedgerPage | None) -> bo
 def forget_import(brain_id: str, import_id: str) -> None:
     if not import_id:
         return
-    source_pages(brain_id).delete_many({"import_id": import_id})
-    source_changes(brain_id).delete_many({"import_id": import_id})
+    pages, changes = source_pages(brain_id), source_changes(brain_id)
+    documents = [row["change"] for row in changes.find({"import_id": import_id}) if row.get("change")]
+    written = {(section["key"], section["hash"]) for change in documents for section in change["pending"]}
+    pages.delete_many({"import_id": import_id})
+    for source_id in {change["next_page"]["source_id"] for change in documents}:
+        for page in load_ledger(brain_id, source_id).values():
+            kept = [section for section in page.sections if (section.key, section.hash) not in written]
+            if len(kept) < len(page.sections):
+                save_page(brain_id, page.model_copy(update={
+                    "sections": kept, "page_hash": None, "version": page.version + 1,
+                }), page)
+    changes.delete_many({"import_id": import_id})
 
 
 def forget_source(brain_id: str, source_id: str) -> None:

@@ -6,6 +6,7 @@ import pytest
 
 from src.core.saving import ingest_manifest, source_ledger, url_sync
 from src.core.saving.source_ledger import LedgerPage
+from src.lib.crawler.errors import CrawlerFailedError
 
 
 class Manifest:
@@ -25,6 +26,16 @@ class Manifest:
         return deepcopy(self.document)
 
     def update_one(self, query, update):
+        if "finalize_owner" in query:
+            matched = self.document.get("finalize_owner") == query["finalize_owner"]
+            if matched:
+                self.document.update(update["$set"])
+            return SimpleNamespace(matched_count=int(matched))
+        if "$or" in query:
+            now = query["$or"][1]["finalize_lease_until"]["$lt"]
+            if self.document.get("finalize_lease_until", 0) >= now:
+                return SimpleNamespace(matched_count=0)
+            query = {key: value for key, value in query.items() if key != "$or"}
         assert query == {"_id": "import", "sync.state": "planned"}
         if self.document["sync"]["state"] != "planned":
             return SimpleNamespace(matched_count=0)
@@ -45,6 +56,7 @@ def manifest(monkeypatch):
         "source_changes",
         lambda _: SimpleNamespace(find=lambda _: [{"kind": "removed", "page_key": "p1"}]),
     )
+    monkeypatch.setattr(source_ledger, "load_ledger", lambda *_: {})
     return manifest
 
 
@@ -136,3 +148,45 @@ def test_crawler_known_page_cap_keeps_full_ledger_for_rechecks(monkeypatch):
     url_sync._crawl(SimpleNamespace(crawl_pages=crawl), {"url": "https://site.test"}, "run", live)
     assert len(requests[0].known_pages) == 5000
     assert [page.url for page in requests[1].known_pages] == ["https://site.test/5000"]
+    assert requests[0].idempotency_key == "run"
+    assert requests[1].idempotency_key.startswith("run:recheck:")
+
+
+def test_plan_sync_retry_idempotency_key_covers_rechecks(monkeypatch):
+    """Use the per-attempt crawl key for both the root crawl and rechecks."""
+    live = {
+        "https://site.test/a": LedgerPage(
+            source_id="site", page_key="https://site.test/a",
+            url="https://site.test/a", page_hash="hash-a",
+        )
+    }
+    requests = []
+
+    def crawl(request):
+        requests.append(request)
+        return []
+
+    def recheck(classified, spec, fetch_pages, *, budget):
+        del spec, budget
+        fetch_pages("https://site.test/a")
+        return classified
+
+    monkeypatch.setattr(source_ledger, "load_ledger", lambda _brain_id, _source_id: live)
+    monkeypatch.setattr(url_sync, "recheck_unseen_previous_pages", recheck)
+    monkeypatch.setattr(
+        "src.core.saving.ingest_manifest.collection",
+        lambda _brain_id: SimpleNamespace(find_one=lambda _query: None),
+    )
+    with pytest.raises(CrawlerFailedError, match="None of the pages"):
+        url_sync.plan_sync(
+            "brain", "run",
+            {
+                "url": "https://site.test",
+                "source_id": "site",
+                "crawl_idempotency_key": "run:1",
+            },
+            SimpleNamespace(crawl_pages=crawl),
+            staged=True,
+        )
+    assert requests[0].idempotency_key == "run:1"
+    assert requests[1].idempotency_key.startswith("run:1:recheck:")

@@ -34,6 +34,11 @@ Starting the light or heavy Compose files does not by itself change those terms.
 
 ## Quick start
 
+Set `BRAIN_PAT_ENCRYPTION_KEY` to a persistent, deployment-specific secret containing
+32 random bytes in standard base64. Use the same key across API, MCP, workers and
+restore operations. For an existing installation, follow the [offline upgrade
+instructions](../docs/brain-pat-storage.md) before starting this image.
+
 The heavy profile uses Neo4j Enterprise (`neo4j:5.26.16-enterprise`) because each brain is a Neo4j database. Set `NEO4J_ACCEPT_LICENSE_AGREEMENT` to `yes` or `eval` only if you hold a Neo4j licence; Compose refuses to start when it is unset. Community is not a drop-in replacement for this profile.
 
 ```bash
@@ -142,6 +147,114 @@ running stack, a profile/image mismatch, a checksum mismatch, or any non-empty
 target volume. Use a documented maintenance window and retain the generated
 manifest with the release artifacts. Light backups include the system registry
 plus an individual custom-format dump for every `brain_*` PostgreSQL database.
+
+### Export and import one brain
+
+The API can export a single brain while the stack runs and import it into this
+or another server, light or heavy. Files use the open
+[Brain Archive Format](https://github.com/Lumen-Labs/brain-archive-format).
+All calls need the system key.
+
+```bash
+curl -X POST -H "BrainPAT: $BRAINPAT_TOKEN" \
+  https://HOST/system/brains/BRAIN/exports
+curl -H "BrainPAT: $BRAINPAT_TOKEN" https://HOST/system/exports/TASK_ID
+curl -H "BrainPAT: $BRAINPAT_TOKEN" -o BRAIN.brain \
+  https://HOST/system/exports/TASK_ID/download
+
+curl -X POST -H "BrainPAT: $BRAINPAT_TOKEN" \
+  -H "Content-Type: application/octet-stream" --upload-file BRAIN.brain \
+  "https://HOST/system/imports?brain_id=NEW_BRAIN"
+curl -H "BrainPAT: $BRAINPAT_TOKEN" https://HOST/system/imports/TASK_ID
+```
+
+- An export is readable by anyone who has the file. It never contains access
+  keys; an imported brain gets a new one.
+- An import creates a new brain and refuses a name that is in use. The brain
+  stays hidden until every record matches the archive.
+- If the server uses another embedding model, the import stops. Add
+  `&reembed=true` to embed every text again, which your provider charges for.
+- The heavy profile cannot store spreadsheets, so it refuses an archive that
+  has some. Add `&skip_spreadsheets=true` to import everything else. The task
+  result lists what was left out.
+- On the heavy profile, an export pauses writes to that brain until its data is
+  copied. Writes wait or return HTTP 503 with `Retry-After` in the meantime.
+- Ingestion history and website sync state are not exported. "Purge this
+  import" and undoing a website update do not work for data ingested before
+  the export, and scheduled website updates must be set up again.
+- Exports and imports share the worker with ingestion, so they wait for running
+  ingestion tasks and the other way round.
+- Files are deleted after `BACKUP_RETENTION_HOURS` (24). Uploads are limited by
+  `BACKUP_MAX_UPLOAD_BYTES` and by `client_max_body_size` in nginx (both 10 GB).
+- To send a file in parts, for example through a proxy with a body limit:
+  `POST /system/imports/uploads?size=BYTES`, then
+  `PUT /system/imports/uploads/UPLOAD_ID?offset=BYTES` for each part, then
+  `POST /system/imports?brain_id=NEW_BRAIN&upload_id=UPLOAD_ID`. If a part
+  fails, send it again. An upload is deleted an hour after its last part.
+- Every file is checked in a separate process first, because a small file can
+  unpack to far more data. The check may use `BACKUP_IMPORT_MEMORY_BYTES`
+  (768 MB), and the unpacked data may not exceed `BACKUP_MAX_IMPORT_BYTES`
+  (20 GB). An import also stops when less than 10% of the disk (at most 5 GB)
+  is free.
+
+### Copy brains to storage outside the server
+
+`POST /system/backups` copies some or all brains to storage you control. The
+server never gets the storage's keys. It asks an https address of yours for
+upload links, and sends each object to its link.
+
+```bash
+curl -X POST -H "BrainPAT: $BRAINPAT_TOKEN" -H "Content-Type: application/json" \
+  -d '{"links_url": "https://YOUR_SERVICE/links", "token": "A_TOKEN_FOR_THIS_BACKUP"}' \
+  https://HOST/system/backups
+curl -H "BrainPAT: $BRAINPAT_TOKEN" https://HOST/system/backups/TASK_ID
+```
+
+Add `"brains": ["BRAIN"]` to copy only some brains.
+
+The server sends `{"paths": [...]}` to `links_url`, at most 16 at a time, with
+the token as a bearer token. Answer with
+`{"links": [{"path", "url", "headers"}]}` for the objects you don't have yet,
+and an empty list when you have them all. The server sends each object with
+`PUT` and those headers. `200` means stored, and `412` means you already had it.
+Objects are named by their SHA-256, so your storage can check them.
+
+- `result.snapshot` identifies the finished backup. Its file is sent last, so a
+  backup without it is incomplete.
+- The first backup sends everything. Later ones send only what changed.
+- A failed backup can be started again. It doesn't send stored objects twice.
+- One backup runs at a time, and it shares the worker with ingestion.
+- The server keeps a compressed copy of the latest backup in
+  `BACKUPS_DIR/offsite`, to work out what changed. If it is deleted, the next
+  backup sends everything again.
+- Access keys are never included. Anyone who can read the storage can read the
+  brains.
+
+### Repair relationships that share an embedding
+
+Up to v2.23.10, relationships with the same text could share one stored
+embedding, so searches scored them with the wrong text. New data is not
+affected. On PostgreSQL, count the affected records first, then repair them.
+The repair calls your embedding provider once per distinct text; the dry run
+shows how many (`texts`). It continues where it stopped if you run it again.
+
+```bash
+docker compose exec brainapi python -m src.scripts.repair_shared_vectors --all --dry-run
+docker compose exec brainapi python -m src.scripts.repair_shared_vectors --all --workers 4
+```
+
+### Repair relationships embedded by name only
+
+Up to v2.23.10, a relationship whose description was stored only in its
+properties was embedded by its name, for example `REQUIRES`, so searches missed
+its content. New data is not affected. On PostgreSQL, run this after the repair
+above and while no import is running, because sections already extracted by an
+older version still carry the old embedding. It can be run again safely.
+
+```bash
+docker compose exec brainapi python -m src.scripts.repair_name_only_vectors --all --dry-run
+docker compose exec brainapi python -m src.scripts.repair_name_only_vectors --all --workers 4
+```
 
 ## Production validation
 

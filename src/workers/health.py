@@ -8,7 +8,12 @@ import sys
 
 from celery import Celery
 
-from src.workers.broker import BROKER_TRANSPORT_OPTIONS, BROKER_URL, REDIS_URL, USES_RABBITMQ
+from src.workers.broker import (
+    BROKER_TRANSPORT_OPTIONS,
+    BROKER_URL,
+    REDIS_BROKER_URL,
+    USES_RABBITMQ,
+)
 from src.workers.queues import INGEST_WORKER_ROLE, worker_role, worker_service_name
 
 PING_TIMEOUT_SECONDS = 5
@@ -31,7 +36,9 @@ def queue_has_room() -> bool:
         return True
     import redis
 
-    waiting = redis.Redis.from_url(REDIS_URL, socket_timeout=PING_TIMEOUT_SECONDS).llen(INGEST_QUEUE)
+    waiting = redis.Redis.from_url(
+        REDIS_BROKER_URL, socket_timeout=PING_TIMEOUT_SECONDS
+    ).llen(INGEST_QUEUE)
     return waiting < int(os.getenv("CELERY_QUEUE_HEALTH_THRESHOLD", "50"))
 
 

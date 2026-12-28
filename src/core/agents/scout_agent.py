@@ -150,7 +150,7 @@ class ScoutAgent:
         else:
             raise ValueError(f"Invalid mode for scout agent: {mode}")
 
-        self.agent = runtime_agent_factory.build(
+        agent = runtime_agent_factory.build(
             model=self.llm_adapter.llm.langchain_model,
             tools=(tools if tools else self._get_tools(brain_id)),
             system_prompt=system_prompt,
@@ -159,6 +159,8 @@ class ScoutAgent:
             architecture=config.agentic_architecture,
             use_custom_backend=(mode == "coarse"),
         )
+        self.agent = agent
+        return agent
 
     @routing_stage("scout")
     def run_structured(
@@ -193,7 +195,7 @@ class ScoutAgent:
         Raises:
             TimeoutError: If a single invocation exceeds `timeout`, or if all retry attempts fail due to timeouts.
         """
-        self._get_agent(
+        agent = self._get_agent(
             output_schema=_ScoutAgentResponse,
             brain_id=brain_id,
             mode="granular",
@@ -252,7 +254,7 @@ class ScoutAgent:
         )
 
         def _invoke_agent():
-            return self.agent.invoke(
+            return agent.invoke(
                 {
                     "messages": [
                         {
@@ -361,18 +363,25 @@ class ScoutAgent:
                 preferred_extraction_entities=preferred_extraction_entities,
             )
         merged: dict[str, ScoutEntity] = {}
-        for chunk in chunks:
-            response = self._run_chunk(
-                chunk,
-                targeting=targeting,
-                brain_id=brain_id,
-                timeout=timeout,
-                max_retries=max_retries,
-                ingestion_session_id=ingestion_session_id,
-                mode=mode,
-                reference_time=reference_time,
-                preferred_extraction_entities=preferred_extraction_entities,
+        workers = max(1, int(os.getenv("SCOUT_PARALLELISM", "4")))
+        with ThreadPoolExecutor(max_workers=min(workers, len(chunks))) as pool:
+            responses = list(
+                pool.map(
+                    lambda chunk: self._run_chunk(
+                        chunk,
+                        targeting=targeting,
+                        brain_id=brain_id,
+                        timeout=timeout,
+                        max_retries=max_retries,
+                        ingestion_session_id=ingestion_session_id,
+                        mode=mode,
+                        reference_time=reference_time,
+                        preferred_extraction_entities=preferred_extraction_entities,
+                    ),
+                    chunks,
+                )
             )
+        for response in responses:
             for entity in response.entities:
                 key = (
                     (entity.name or "").strip().lower(),
@@ -399,7 +408,7 @@ class ScoutAgent:
         """
         Extract entities from the provided text using the Scout agent and return a structured response containing the entities.
         """
-        self._get_agent(
+        agent = self._get_agent(
             output_schema=_ScoutAgentResponse,
             brain_id=brain_id,
             mode=mode,
@@ -449,7 +458,7 @@ class ScoutAgent:
             raise ValueError(f"Invalid mode for scout agent: {mode}")
 
         def _invoke_agent():
-            return self.agent.invoke(
+            return agent.invoke(
                 {
                     "messages": [
                         {

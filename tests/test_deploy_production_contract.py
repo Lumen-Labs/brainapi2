@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -40,6 +41,8 @@ def _compose_env(profile: str) -> dict[str, str]:
     env = {
         **os.environ,
         "BRAINAPI_IMAGE": "brainapi:test",
+        "COMPOSE_DISABLE_ENV_FILE": "1",
+        "BRAIN_PAT_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
         "BRAINAPI_ENV_FILE": str(DEPLOY / f"env.{profile}.example"),
         "REDIS_PASSWORD": "redis-secret",
     }
@@ -63,6 +66,7 @@ def _compose_env(profile: str) -> dict[str, str]:
 @pytest.mark.skipif(shutil.which("docker") is None, reason="Docker unavailable")
 @pytest.mark.parametrize("profile", ["light", "heavy"])
 def test_compose_profiles_render_with_escaped_healthchecks(profile):
+    env = _compose_env(profile)
     result = subprocess.run(
         [
             "docker",
@@ -73,12 +77,18 @@ def test_compose_profiles_render_with_escaped_healthchecks(profile):
             "--format",
             "json",
         ],
-        env=_compose_env(profile),
+        env=env,
         text=True,
         capture_output=True,
         check=True,
     )
     config = json.loads(result.stdout)
+    for service, spec in config["services"].items():
+        value = spec.get("environment", {}).get("BRAIN_PAT_ENCRYPTION_KEY")
+        if service.startswith("brainapi"):
+            assert value == env["BRAIN_PAT_ENCRYPTION_KEY"]
+        else:
+            assert value is None
     assert config["services"]["redis"]["healthcheck"]["test"][1].find(
         "REDIS_PASSWORD"
     ) >= 0
@@ -106,9 +116,11 @@ def test_heavy_compose_rejects_missing_neo4j_licence():
     assert "NEO4J_ACCEPT_LICENSE_AGREEMENT is required" in result.stderr
 
 
-def test_compose_rejects_missing_required_secret():
+@pytest.mark.skipif(shutil.which("docker") is None, reason="Docker unavailable")
+@pytest.mark.parametrize("secret", ["REDIS_PASSWORD", "BRAIN_PAT_ENCRYPTION_KEY"])
+def test_compose_rejects_missing_required_secret(secret):
     env = _compose_env("light")
-    env.pop("REDIS_PASSWORD")
+    env.pop(secret)
     result = subprocess.run(
         ["docker", "compose", "-f", str(DEPLOY / "docker-compose.light.yaml"), "config", "-q"],
         env=env,
@@ -116,7 +128,7 @@ def test_compose_rejects_missing_required_secret():
         capture_output=True,
     )
     assert result.returncode != 0
-    assert "REDIS_PASSWORD is required" in result.stderr
+    assert f"{secret} is required" in result.stderr
 
 
 def test_nginx_routes_console_api_and_mcp():
@@ -546,6 +558,7 @@ def test_ci_profiles_enable_dense_search_without_online_llm():
         (DEPLOY / "docker-compose.ci.yaml").read_text(), Loader=yaml.BaseLoader
     )
     environment = override["x-ci-model-environment"]
+    assert "BRAIN_PAT_ENCRYPTION_KEY is required" in environment["BRAIN_PAT_ENCRYPTION_KEY"]
     assert environment["SEARCH_ENABLED"] == "true"
     assert environment["SEARCH_USE_DENSE"] == "true"
     assert environment["SEARCH_USE_BM25"] == "false"

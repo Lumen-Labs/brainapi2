@@ -7,6 +7,8 @@ from celery.exceptions import Ignore
 
 from src.core.saving import ingest_cancellation as cancellation
 
+pytestmark = pytest.mark.usefixtures("memory_graph_touches")
+
 
 @pytest.fixture
 def run(monkeypatch):
@@ -113,6 +115,23 @@ def test_expired_staging_claim_can_be_redispatched(run, monkeypatch):
     assert not staging.renew_claim("brain", "staged", unit, first)
     assert not staging.complete_unit("brain", "staged", unit, first, "stale")
     assert staging.complete_unit("brain", "staged", unit, second, "current")
+
+
+def test_staged_worker_can_renew_a_delayed_claim_before_takeover(run, monkeypatch):
+    from src.core.saving import ingest_staging as staging
+
+    now = 1000
+    monkeypatch.setattr(staging, "time", lambda: now)
+    staging.create_run("brain", "staged")
+    unit = staging.register_unit("brain", "staged", "page:1", {"task": "page"})
+    attempt = staging.claim_unit("brain", "staged", unit)
+
+    now += staging.CLAIM_SECONDS + 1
+    assert staging.pending_dispatches("brain", "staged")
+    assert staging.renew_claim("brain", "staged", unit, attempt)
+    assert not staging.pending_dispatches("brain", "staged")
+    assert staging.claim_unit("brain", "staged", unit) is None
+    assert staging.complete_unit("brain", "staged", unit, attempt, "result")
 
 
 @pytest.mark.parametrize(("mode", "status"), [
@@ -257,6 +276,7 @@ def test_background_writer_retries_during_publication(run, monkeypatch, tmp_path
     process = Mock(return_value="completed")
     worker = gate.guard_worker(lambda brain: brain)(process)
     task = Mock()
+    task.request.retries = 0
     task.retry.side_effect = RuntimeError("retry scheduled")
 
     with gate.publication_gate("brain", "root"):
@@ -342,7 +362,11 @@ def test_staged_unit_stops_retrying_after_failure_budget(run, monkeypatch):
         now += staging.DISPATCH_RETRY_SECONDS
 
     assert staging.claim_unit("brain", "staged", unit) is None
-    assert staging.finish_discard("brain", "staged")["status"] == "failed"
+    discarded = staging.finish_discard("brain", "staged")
+    assert discarded["status"] == "failed"
+    assert discarded["units"][unit]["state"] == "failed"
+    stored = cancellation.load_run("brain", "staged")
+    assert stored["units"][unit]["state"] == "failed"
     assert cancellation.public_state("brain", "staged", {})["status"] == "failed"
 
 

@@ -25,6 +25,24 @@ TERMINAL_CLEANUP_STATUSES = {"completed", "failed", "skipped"}
 POLL_INTERVAL_START = 1.0
 POLL_INTERVAL_CAP = 5.0
 PAGE_LIMIT = 100
+DEFAULT_POLL_TIMEOUT_SECONDS = 900.0
+POLL_TIMEOUT_CAP_SECONDS = 3600.0
+POLL_TIMEOUT_SECONDS_PER_PAGE = 4.0
+POLL_TIMEOUT_CLEANUP_SECONDS = 300.0
+
+
+def effective_poll_timeout_seconds(
+    max_pages: int,
+    base_timeout_seconds: float = DEFAULT_POLL_TIMEOUT_SECONDS,
+) -> float:
+    """Return the poll deadline for a crawl of ``max_pages`` pages."""
+    base = float(base_timeout_seconds)
+    if base <= 0:
+        return base
+    pages = max(1, int(max_pages or 1))
+    needed = pages * POLL_TIMEOUT_SECONDS_PER_PAGE + POLL_TIMEOUT_CLEANUP_SECONDS
+    timeout = max(base, needed)
+    return min(timeout, max(POLL_TIMEOUT_CAP_SECONDS, base))
 
 
 class LumenCrawlerClient(CrawlerClient):
@@ -67,7 +85,14 @@ class LumenCrawlerClient(CrawlerClient):
             raise CrawlerConfigError("LUMEN_CRAWLER_KEY is not set")
         with self._client() as client:
             crawl_id = self._create_crawl(client, request)
-            self._poll_until_cleaned(client, crawl_id, request.on_progress)
+            self._poll_until_cleaned(
+                client,
+                crawl_id,
+                request.on_progress,
+                timeout_seconds=effective_poll_timeout_seconds(
+                    request.max_pages, self.poll_timeout_seconds
+                ),
+            )
             return self._list_cleaned_pages(client, crawl_id)
 
     def _create_crawl(self, client: httpx.Client, request: CrawlRequest) -> str:
@@ -94,8 +119,11 @@ class LumenCrawlerClient(CrawlerClient):
             raise CrawlerFailedError("Crawler did not return a crawl id")
         return str(crawl_id)
 
-    def _poll_until_cleaned(self, client: httpx.Client, crawl_id: str, on_progress=None) -> None:
-        deadline = self._monotonic() + self.poll_timeout_seconds
+    def _poll_until_cleaned(
+        self, client: httpx.Client, crawl_id: str, on_progress=None, timeout_seconds=None
+    ) -> None:
+        timeout = self.poll_timeout_seconds if timeout_seconds is None else timeout_seconds
+        deadline = self._monotonic() + timeout
         interval = POLL_INTERVAL_START
         while True:
             response = client.get(

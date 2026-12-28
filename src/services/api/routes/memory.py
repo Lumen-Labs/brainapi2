@@ -12,6 +12,7 @@ from src.core.intent.reconcile import save_facts
 from src.core.intent.replay import RequestIdReused, RequestInProgress, run_once
 from src.core.intent.service import CorrectRefused, correct_fact, recall_facts
 from src.core.intent.status import intent_fact_from_row
+from src.core.read_replica.revision import bump_published_revision
 from src.core.verification.service import FactNotFound
 from src.services.api.dependencies import get_brain_id
 from src.services.api.errors import CodedHTTPException
@@ -142,13 +143,15 @@ def save_memory(
             index=default_index(),
         ).model_dump(mode="json")
 
-    return _once(
+    result = _once(
         "save",
         brain_id,
         body,
         run,
         keep=lambda result: all(item["outcome"] != "failed" for item in result["results"]),
     )
+    bump_published_revision(brain_id)
+    return result
 
 
 @memory_router.post("/correct", response_model=CorrectMemoryResponse)
@@ -200,7 +203,9 @@ def correct_memory(
         }
 
     try:
-        return _once("correct", brain_id, body, run)
+        result = _once("correct", brain_id, body, run)
+        bump_published_revision(brain_id)
+        return result
     except FactNotFound as exc:
         raise CodedHTTPException(
             status_code=404,

@@ -22,6 +22,9 @@ custom_plugins_dir="${PLUGINS_EXTRA_DIR:-/app/custom-plugins}"
 mkdir -p /app/plugins "$custom_plugins_dir"
 chown -R appuser:appuser /app/plugins "$custom_plugins_dir" 2>/dev/null || true
 
+mkdir -p /app/backups
+chown appuser:appuser /app/backups 2>/dev/null || true
+
 if [ "${STAGED_INGESTION_ENABLED:-0}" = "1" ]; then
     if [ -z "${INGEST_PUBLICATION_LOCK_DIR:-}" ] || [ ! -d "$INGEST_PUBLICATION_LOCK_DIR" ]; then
         echo "[brainapi] Staged ingestion requires a shared publication lock directory" >&2

@@ -326,7 +326,7 @@ def claim_unit(brain_id, root_id, unit_id):
 def renew_claim(brain_id, root_id, unit_id, token):
     def renew(unit):
         now = time()
-        if unit.get("token") != token or unit["expires_at"] <= now:
+        if unit["state"] != "running" or unit.get("token") != token:
             return None
         return {**unit, "expires_at": now + CLAIM_SECONDS}
 
@@ -354,6 +354,19 @@ def complete_unit(brain_id, root_id, unit_id, token, output_ref, *, revision_sta
     return True
 
 
+def crawl_attempt_idempotency_key(base, brain_id, root_id, unit_id):
+    """Return a crawl idempotency key that changes after a recorded unit failure."""
+    failures = 0
+    run = ingest_cancellation.load_run(brain_id, root_id)
+    if run:
+        unit = (run.get("units") or {}).get(unit_id) or {}
+        try:
+            failures = int(unit.get("failures") or 0)
+        except (TypeError, ValueError):
+            failures = 0
+    return f"{base}:{failures}"
+
+
 def record_unit_failure(brain_id, root_id, unit_id, token):
     """Retry failed work with backoff, then discard an exhausted run."""
     def transition(run):
@@ -370,7 +383,16 @@ def record_unit_failure(brain_id, root_id, unit_id, token):
             if run.get("text_batch"):
                 failed = {"state": "failed", "ordinal": unit["ordinal"], "error": "processing_failed"}
                 return {"units": {**run["units"], unit_id: failed}}
-            return {"status": "discarding", "discard_result": "failed"}
+            failed = {
+                "state": "failed",
+                "ordinal": unit["ordinal"],
+                "error": "processing_failed",
+            }
+            return {
+                "status": "discarding",
+                "discard_result": "failed",
+                "units": {**run["units"], unit_id: failed},
+            }
         retry = {
             **unit,
             "state": "pending",
@@ -558,14 +580,17 @@ def units_to_unpublish(brain_id, root_id):
 
 
 def _terminal_units(run):
-    return {
-        unit_id: {
+    terminal = {}
+    for unit_id, unit in run["units"].items():
+        kept = {
             k: unit[k]
             for k in ("state", "ordinal", "error", "error_code", "retryable", "revision_status")
             if k in unit
         }
-        for unit_id, unit in run["units"].items()
-    }
+        if kept.get("state") not in {"complete", "failed"}:
+            kept["state"] = "failed"
+        terminal[unit_id] = kept
+    return terminal
 
 
 def _published_status(run):
@@ -663,32 +688,61 @@ def finish_publish_rollback(brain_id, root_id):
     )
 
 
+def _save_graph_touch(store, root_id, operation_id, touches):
+    store.update_one(
+        {"_id": f"{root_id}:{operation_id}"},
+        {"$setOnInsert": {
+            "import_id": root_id, "operation_id": operation_id, "touches": touches,
+        }},
+        upsert=True,
+    )
+
+
 def graph_touch(brain_id, root_id, operation_id):
+    row = ingest_cancellation._graph_touches(brain_id).find_one({"_id": f"{root_id}:{operation_id}"})
+    if row is not None:
+        return row["touches"]
     run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
-    if not run:
-        return None
-    return (run.get("graph_touches") or {}).get(operation_id)
+    return ((run or {}).get("graph_touches") or {}).get(operation_id)
 
 
 def graph_touches(brain_id, root_id):
     run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
-    if not run:
-        return {}
-    return dict(run.get("graph_touches") or {})
+    ledger = dict((run or {}).get("graph_touches") or {})
+    for row in ingest_cancellation._graph_touches(brain_id).find({"import_id": root_id}):
+        ledger[row["operation_id"]] = row["touches"]
+    return ledger
 
 
 def record_graph_touch(brain_id, root_id, operation_id, touches):
     """Persist created/reused markers before a graph MERGE is applied."""
-    def transition(run):
-        if ingest_phase(run) not in {"publishing", "publish_partial"}:
-            return None
-        ledger = dict(run.get("graph_touches") or {})
-        if operation_id in ledger:
-            return None
-        ledger[operation_id] = touches
-        return {"graph_touches": ledger}
+    run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
+    if not run or ingest_phase(run) not in {"publishing", "publish_partial"}:
+        return
+    if operation_id in (run.get("graph_touches") or {}):
+        return
+    _save_graph_touch(
+        ingest_cancellation._graph_touches(brain_id), root_id, operation_id, touches
+    )
 
-    return ingest_cancellation._change(brain_id, root_id, transition)
+
+def move_graph_touches(brain_id, root_id):
+    run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
+    ledger = (run or {}).get("graph_touches")
+    if not ledger:
+        return
+    store = ingest_cancellation._graph_touches(brain_id)
+    for operation_id, touches in ledger.items():
+        _save_graph_touch(store, root_id, operation_id, touches)
+    ingest_cancellation._change(
+        brain_id, root_id,
+        lambda current: {"graph_touches": {}} if current.get("graph_touches") == ledger else None,
+    )
+    log.info("Moved %s graph markers out of ingest run %s", len(ledger), root_id)
+
+
+def discard_graph_touches(brain_id, root_id):
+    ingest_cancellation._graph_touches(brain_id).delete_many({"import_id": root_id})
 
 
 def rollback_done_ids(brain_id, root_id):

@@ -141,7 +141,7 @@ class StructuredErrorTests(unittest.TestCase):
             return {"ok": True}
 
         with patch.dict(os.environ, {"BRAINPAT_TOKEN": "system-token"}), patch(
-            "src.services.api.middlewares.auth.cache_adapter.get",
+            "src.services.api.middlewares.auth.data_adapter.get_brain",
             side_effect=ConnectionError("mongo secret"),
         ):
             response = TestClient(app).get(
@@ -205,13 +205,14 @@ class PublicApiTests(unittest.TestCase):
         expected = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"][
             "version"
         ]
-        self.assertEqual(expected, "2.23.0")
+        self.assertEqual(expected, "2.23.11.dev0")
         self.assertEqual(response.json()["version"], expected)
         self.assertEqual(response.json()["build"], "unknown")
         self.assertEqual(
             set(response.json()),
-            {"status", "service", "version", "build"},
+            {"status", "service", "version", "build", "role"},
         )
+        self.assertEqual(response.json()["role"], "read_write")
 
     def test_health_reports_build_sha_from_env(self):
         with patch.dict(os.environ, {"BUILD_SHA": "deadbeef123"}):

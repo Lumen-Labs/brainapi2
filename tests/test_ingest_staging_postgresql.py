@@ -35,6 +35,7 @@ def test_staged_cancellation_with_postgresql_and_pgvector(mode, monkeypatch, tmp
     vectors.add_client(PostgreSQLVectorStoreClient())
     monkeypatch.setenv("INGEST_PUBLICATION_LOCK_DIR", str(tmp_path))
     monkeypatch.setattr(ingest_cancellation, "_runs", lambda key: PostgreSQLCollection(data.data, key, "ingest_runs"))
+    monkeypatch.setattr(ingest_cancellation, "_graph_touches", lambda key: PostgreSQLCollection(data.data, key, "ingest_graph_touches"))
     monkeypatch.setattr(ingest_access_gate, "_gates", lambda key: PostgreSQLCollection(data.data, key, "ingest_access_gates"))
     monkeypatch.setattr(ingest_staged_output, "collection", lambda key, name: PostgreSQLCollection(data.data, key, name))
     monkeypatch.setattr(ingest_staged_input, "collection", lambda key, name: PostgreSQLCollection(data.data, key, name))

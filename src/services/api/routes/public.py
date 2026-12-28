@@ -16,6 +16,7 @@ from src.constants.data import BRAIN_VERSION
 from src.services.api.concurrency import run_sync
 from src.services.api.constants.requests import SearchRequestBody, SearchResponse
 from src.services.api.controllers.search import search as search_controller
+from src.core.read_replica.mode import engine_role
 from src.services.api.errors import ErrorResponse
 from src.services.api.readiness import (
     loop_is_responsive,
@@ -59,6 +60,10 @@ class HealthResponse(BaseModel):
         default="unknown",
         description="Commit SHA or build ID for this image.",
     )
+    role: str = Field(
+        default="read_write",
+        description="Engine role: read_write or read_only.",
+    )
 
 
 PUBLIC_ERROR_RESPONSES = {
@@ -86,6 +91,7 @@ async def health() -> HealthResponse | JSONResponse:
         "service": "brainapi",
         "version": running_version(),
         "build": running_build_id(),
+        "role": engine_role(),
     }
     try:
         await asyncio.wait_for(
@@ -116,6 +122,7 @@ async def ready() -> HealthResponse | JSONResponse:
         "service": "brainapi",
         "version": running_version(),
         "build": running_build_id(),
+        "role": engine_role(),
     }
     if not loop_is_responsive():
         return JSONResponse(

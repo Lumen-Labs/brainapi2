@@ -295,7 +295,12 @@ def _enrich_kg_impl(
         chunks = chunk_text(input, max_chars=6000)
         per_chunk_entities: List[List[ScoutEntity]] = []
         with track_stage(cost_ledger, "scout"):
-            for chunk in chunks:
+            import os
+            from concurrent.futures import ThreadPoolExecutor
+
+            workers = max(1, int(os.getenv("SCOUT_PARALLELISM", "4")))
+
+            def _scout_chunk(chunk):
                 response = scout_agent._run_chunk(
                     chunk,
                     targeting=targeting,
@@ -305,7 +310,10 @@ def _enrich_kg_impl(
                     reference_time=source_timestamp,
                     preferred_extraction_entities=preferred_extraction_entities,
                 )
-                per_chunk_entities.append(list(response.entities))
+                return list(response.entities)
+
+            with ThreadPoolExecutor(max_workers=min(workers, max(1, len(chunks)))) as pool:
+                per_chunk_entities = list(pool.map(_scout_chunk, chunks))
 
         entities = _merge_entities(per_chunk_entities)
         logger.debug("[DEBUG (initial_scout_entities)]: %s", entities)

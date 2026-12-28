@@ -8,7 +8,6 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 -----
 """
 
-import json
 import os
 from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -18,7 +17,8 @@ from src.services.api.concurrency import run_sync
 from src.services.api.console_static import is_console_path
 from src.services.api.errors import error_response
 from src.services.api.middlewares.routing import request_matches_registered_route
-from src.services.kg_agent.main import cache_adapter
+from src.services.api.middlewares.scoped import authorize_rest
+from src.services.managed_keys import AccessError, scoped_token
 from src.services.data.main import data_adapter
 from src.utils.tokens import pat_matches
 
@@ -26,47 +26,10 @@ from src.utils.tokens import pat_matches
 def _resolve_brain_auth(brain_id: str, brainpat: str):
     from src.core.auth.scopes import effective_pat_scopes, principal_for_brain
 
-    stored_brain = None
-    scopes = None
-    cachepat_key = f"brainpat:{brain_id}"
-    scope_cache_key = f"brainpat-scopes:{brain_id}"
-    cached_brainpat = cache_adapter.get(key=cachepat_key, brain_id="system")
-
-    if not cached_brainpat:
-        stored_brain = data_adapter.get_brain(name_key=brain_id)
-        if not stored_brain or not pat_matches(brainpat, stored_brain.pat):
-            return None
-        cache_adapter.set(
-            key=cachepat_key, value=stored_brain.pat, brain_id="system"
-        )
-        scopes = effective_pat_scopes(stored_brain)
-        cache_adapter.set(
-            key=scope_cache_key,
-            value=json.dumps(scopes),
-            brain_id="system",
-            expires_in=30,
-        )
-    elif not pat_matches(brainpat, cached_brainpat):
+    stored_brain = data_adapter.get_brain(name_key=brain_id)
+    if not stored_brain or not pat_matches(brainpat, stored_brain.pat):
         return None
-    else:
-        cached_scopes = cache_adapter.get(key=scope_cache_key, brain_id="system")
-        if cached_scopes:
-            try:
-                scopes = json.loads(cached_scopes)
-            except (TypeError, ValueError):
-                scopes = None
-        if scopes is None:
-            stored_brain = data_adapter.get_brain(name_key=brain_id)
-            scopes = (
-                effective_pat_scopes(stored_brain) if stored_brain else []
-            )
-            cache_adapter.set(
-                key=scope_cache_key,
-                value=json.dumps(scopes),
-                brain_id="system",
-                expires_in=30,
-            )
-    return principal_for_brain(brain_id), scopes or []
+    return principal_for_brain(brain_id), effective_pat_scopes(stored_brain)
 
 
 class BrainPATMiddleware(BaseHTTPMiddleware):
@@ -79,6 +42,15 @@ class BrainPATMiddleware(BaseHTTPMiddleware):
     }
 
     async def dispatch(self, request: Request, call_next):
+        try:
+            token = scoped_token(request.headers)
+            if token:
+                await authorize_rest(request, token)
+        except AccessError as exc:
+            return error_response(request, status_code=exc.status, detail=str(exc))
+        if token:
+            return await call_next(request)
+
         if request.method == "OPTIONS":
             return await call_next(request)
 

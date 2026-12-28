@@ -21,7 +21,7 @@ from src.core.saving.identity import (
     stable_uuid,
 )
 from src.core.saving.source_revision_lock import source_revision_checkpoint
-from src.core.search.catalog_graph import node_embed_text
+from src.core.search.catalog_graph import node_embed_text, relationship_embed_text
 
 __all__ = [
     "IngestionManager",
@@ -66,6 +66,32 @@ class IngestionManager:
             self._text_embed_cache[text] = list(vector.embeddings)
         return vector
 
+    def prefetch_embeddings(self, texts: list[str]) -> None:
+        unique = []
+        seen = set()
+        for text in texts:
+            key = (text or "").strip()
+            if not key or key in seen or key in self._text_embed_cache:
+                continue
+            seen.add(key)
+            unique.append(key)
+        if not unique:
+            return
+        embed_texts = getattr(self.embeddings, "embed_texts", None)
+        if not callable(embed_texts):
+            for text in unique:
+                self._embed_text_cached(text)
+            return
+        vectors = embed_texts(unique)
+        for text, vector in zip(unique, vectors):
+            if vector and vector.embeddings:
+                self._text_embed_cache[text] = list(vector.embeddings)
+
+    def store_vectors(self, vectors: list[Vector], store: str, brain_id: str) -> list[str]:
+        if not vectors:
+            return []
+        return self.vector_store.add_vectors(vectors, store=store, brain_id=brain_id)
+
     def embed_node_vector(self, node_data: ScoutEntity) -> Vector | None:
         text, cache_key = node_embed_text(node_data)
         if cache_key in self.resolved_cache:
@@ -97,7 +123,9 @@ class IngestionManager:
             raise TypeError(
                 f"Expected ArchitectAgentRelationship, got {type(rel_data)}"
             )
-        text_to_embed = (rel_data.description or "").strip() or rel_data.name
+        text_to_embed = relationship_embed_text(
+            rel_data.name, rel_data.description, rel_data.properties
+        )
         if not text_to_embed:
             return None
         v_rel = self._embed_text_cached(text_to_embed)

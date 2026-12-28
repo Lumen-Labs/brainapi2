@@ -59,7 +59,9 @@ from src.core.agents.kg_agent import KGAgent
 from src.core.agents.scout_agent import ScoutAgent, ScoutEntity
 from src.core.plugins.prompts import prompt_registry
 from celery.exceptions import Ignore
+from src.core.backups.fence import write_access
 from src.core.saving.ingest_access_gate import guard_worker
+from src.core.saving.ingest_staging import crawl_attempt_idempotency_key
 from src.core.saving.ingest_cancellation import (
     chain_headers,
     checkpoint,
@@ -1923,6 +1925,7 @@ def extract_architect_relationships(
     from src.core.saving.batch_identity import strong_ids, type_family
     from src.core.saving.batch_resolve_lock import extract_checkpoint
     from src.core.saving.identity import stable_uuid
+    from src.core.search.catalog_graph import relationship_embed_text
 
     relationships = [ArchitectAgentRelationship(**row) for row in rows]
     _normalize_relationship_dates(relationships, reference_time=source_timestamp)
@@ -1968,7 +1971,9 @@ def extract_architect_relationships(
         facts.append({**data, **provenance, "effective_context": context})
 
     def fact_text(row):
-        return (row.get("description") or "").strip() or row["name"]
+        return relationship_embed_text(
+            row["name"], row.get("description"), row.get("properties")
+        )
 
     texts = list(dict.fromkeys(
         [m["surface"] for m in mentions.values()] + [fact_text(row) for row in facts]
@@ -3436,14 +3441,25 @@ def ingest_url(self, args: dict):
             if args.get("sync"):
                 from src.core.saving.url_sync import plan_sync
 
-                plan_sync(brain_id, staged_root, {**args, "group_tracking": group_tracking}, crawler_adapter, staged=True)
+                plan_sync(
+                    brain_id, staged_root, {
+                        **args,
+                        "group_tracking": group_tracking,
+                        "crawl_idempotency_key": crawl_attempt_idempotency_key(
+                            staged_root, brain_id, staged_root, self.request.id,
+                        ),
+                    },
+                    crawler_adapter, staged=True,
+                )
                 return []
             pages = crawler_adapter.crawl_pages(CrawlRequest(
                 url=args["url"],
                 max_pages=int(args.get("max_pages") or 10),
                 allowed_domains=args.get("allowed_domains") or [],
                 allowed_path_prefixes=args.get("allowed_path_prefixes") or [],
-                idempotency_key=self.request.id,
+                idempotency_key=crawl_attempt_idempotency_key(
+                    self.request.id, brain_id, staged_root, self.request.id,
+                ),
             ))
             if args.get("progressive"):
                 from src.core.saving.ingest_manifest import create_manifest
@@ -3688,5 +3704,6 @@ install_task_context()
 def mark_ingestion_chain_failed(
     request, exc, traceback, parent_task_id, brain_id, new_chunk_id=None
 ):
-    _unpublish_failed_revision(brain_id, new_chunk_id)
+    with write_access(brain_id, wait_seconds=3600):
+        _unpublish_failed_revision(brain_id, new_chunk_id)
     set_ingestion_task_status(parent_task_id, brain_id, "failed", stage="failed", error=str(exc))

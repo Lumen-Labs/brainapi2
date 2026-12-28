@@ -10,7 +10,7 @@ def scout_with_responses(*responses):
     scout = ScoutAgent(None, None, None, None, None)
     scout.agent = Mock()
     scout.agent.invoke.side_effect = responses
-    scout._get_agent = Mock()
+    scout._get_agent = Mock(return_value=scout.agent)
     return scout
 
 
@@ -22,7 +22,8 @@ def entity_response(name):
     return {"structured_response": {"entities": [{"type": "Project", "name": name}]}}
 
 
-def test_scout_retries_truncated_bedrock_output_in_smaller_sections():
+def test_scout_retries_truncated_bedrock_output_in_smaller_sections(monkeypatch):
+    monkeypatch.setenv("SCOUT_PARALLELISM", "1")
     first = "Aurora " * 30 + "Aurora."
     second = "Kepler " * 30 + "Kepler."
     scout = scout_with_responses(

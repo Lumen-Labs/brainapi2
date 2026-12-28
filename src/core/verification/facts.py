@@ -184,7 +184,7 @@ def _flatten_properties(data: dict[str, Any]) -> dict[str, Any]:
     if not nested:
         return merged
     for key, value in nested.items():
-        if is_reserved_verification_key(key) and merged.get(key) not in (None, ""):
+        if merged.get(key) not in (None, "") and is_reserved_verification_key(key):
             continue
         merged[key] = value
     return merged
@@ -246,12 +246,30 @@ def verification_extras(entity: Any) -> dict[str, Any]:
     return payload
 
 
+def _verification_state(entity: Any) -> VerificationState:
+    if entity is None:
+        return UNVERIFIED
+    is_map = isinstance(entity, dict)
+    data = entity if is_map else getattr(entity, "properties", None)
+    if not isinstance(data, dict):
+        data = _property_map(data)
+    value = data.get(STATE_FIELD)
+    if value in (None, ""):
+        nested = data.get("properties")
+        if not isinstance(nested, dict):
+            nested = _property_map(nested)
+        value = nested.get(STATE_FIELD, value)
+    if value in (None, "") and not is_map:
+        value = getattr(entity, STATE_FIELD, None)
+    return normalize_state(value)
+
+
 def entity_is_rejected(entity: Any) -> bool:
-    return extract_verification(entity).state == REJECTED
+    return _verification_state(entity) == REJECTED
 
 
 def entity_is_verified(entity: Any) -> bool:
-    return extract_verification(entity).state == VERIFIED
+    return _verification_state(entity) == VERIFIED
 
 
 def fact_tuple_is_rejected(*parts: Any) -> bool:

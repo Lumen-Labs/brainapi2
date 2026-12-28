@@ -90,6 +90,17 @@ def load_output(brain_id, root_id, output_ref):
     return document["operations"]
 
 
+def replace_output_operations(brain_id, root_id, output_ref, operations):
+    outputs = collection(brain_id, "ingest_staged_outputs")
+    result = outputs.update_one(
+        {"_id": output_ref, "import_id": root_id},
+        {"$set": {"operations": operations}},
+    )
+    if result.matched_count != 1:
+        raise LookupError("Staged ingestion output not found")
+    return operations
+
+
 def commit_output(brain_id, root_id, unit_id, attempt, operations, *, revision_status=None):
     """Make immutable output eligible for publication under the current claim."""
     from src.core.saving.ingest_staging import complete_unit

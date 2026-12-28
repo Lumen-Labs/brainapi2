@@ -49,12 +49,33 @@ class LoginInfoResponse(BaseModel):
     brain_id: str
 
 
+class MergeBrainsResponse(BaseModel):
+    output_brain_id: str
+    pat: str
+    nodes_in: int
+    relationships_in: int
+    passages_in: int
+    nodes_out: int
+    relationships_out: int
+    collapsed: list[dict]
+    conflicts: list[dict]
+    near_misses: list[dict]
+    embedding_action: Literal["copied", "reembedded"]
+
+
 class BrainLifecycleResponse(BaseModel):
     success: bool
     brain_id: str
     operation: Literal["clear", "delete"]
     existed: bool
     cleared_backends: list[str]
+
+
+class RotateBrainPatResponse(BaseModel):
+    id: str
+    name_key: str
+    pat: str
+    rotated_at: str
 
 
 class StringListResponse(RootModel[list[str]]):

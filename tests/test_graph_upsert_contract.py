@@ -54,6 +54,24 @@ class NetworkXUpsertContractTests(unittest.TestCase):
         self.assertEqual(brain.node_data("alice-1")["uuid"], "alice-1")
         self.assertEqual(brain.node_data("alice-1")["description"], "v1 | v2")
 
+    def test_saving_a_known_description_again_keeps_the_longer_one(self):
+        from src.lib.postgresql.graph_store import _BrainGraph
+
+        for saved, expected in (
+            (["v1", "v2", "v3", "v2"], "v1 | v2 | v3"),
+            (["Runs search", "runs SEARCH"], "Runs search"),
+            (["Search", "Search in Europe"], "Search in Europe"),
+            (["v1", ""], "v1"),
+        ):
+            brain = _BrainGraph("brain-a")
+            for description in saved:
+                brain.upsert_node(
+                    ["TOPIC"],
+                    {"uuid": "topic-1", "name": "Topic"},
+                    {"uuid": "topic-1", "name": "Topic", "description": description},
+                )
+            self.assertEqual(brain.node_data("topic-1")["description"], expected)
+
     def test_same_name_different_uuid_does_not_overwrite_existing_uuid(self):
         from src.lib.postgresql.graph_store import _BrainGraph
 

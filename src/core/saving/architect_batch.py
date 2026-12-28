@@ -187,9 +187,13 @@ def _ensure_endpoint_uuid(
         if scout_uuid:
             endpoint.uuid = str(scout_uuid)
             return
-    import uuid as _uuid
+    from src.core.saving.identity import stable_node_id
 
-    endpoint.uuid = str(_uuid.uuid4())
+    endpoint.uuid = stable_node_id(
+        endpoint.name,
+        endpoint.type,
+        happened_at=getattr(endpoint, "happened_at", None),
+    )
 
 
 def _admit_endpoint(
@@ -330,9 +334,11 @@ def validate_batch_extract(
                 )
                 continue
         if not node.uuid:
-            import uuid as _uuid
+            from src.core.saving.identity import stable_node_id
 
-            node.uuid = str(_uuid.uuid4())
+            node.uuid = stable_node_id(
+                node.name, node.type, happened_at=node.happened_at
+            )
         kept_nodes.append(node)
         if node.uuid:
             known_uuids.add(node.uuid)

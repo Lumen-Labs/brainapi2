@@ -19,6 +19,7 @@ disable_langchain_tracing()
 from src.lib.tracing.middleware import TraceMiddleware
 from src.lib.tracing.runtime import start_runtime_monitoring, stop_runtime_monitoring
 from src.services.mcp.errors import DatabaseOutageMiddleware
+from src.services.mcp.scoped import ScopedTransport, scoped_app
 from src.services.mcp.main import (
     auth_principal_var,
     auth_scopes_var,
@@ -113,7 +114,7 @@ _mcp_app = mcp.streamable_http_app()
 @asynccontextmanager
 async def _lifespan(app):
     start_runtime_monitoring("brainapi-mcp")
-    async with _mcp_app.router.lifespan_context(app):
+    async with _mcp_app.router.lifespan_context(app), scoped_app.router.lifespan_context(app):
         try:
             yield
         finally:
@@ -185,7 +186,16 @@ class AuthContextMiddleware:
 
 
 async def _health(_request):
-    return JSONResponse({"status": "ok"}, status_code=200)
+    from src.core.read_replica.mode import engine_role
+
+    return JSONResponse(
+        {"status": "ok", "role": engine_role(), "service": "brainapi-mcp"},
+        status_code=200,
+    )
+
+
+async def _ready(_request):
+    return await _health(_request)
 
 
 async def _mcp_info(_request):
@@ -205,6 +215,8 @@ _oauth_introspect = make_introspect_handler(lambda: oauth_provider)
 
 _custom_routes = [
     Route("/", _health, methods=["GET"]),
+    Route("/health", _health, methods=["GET"]),
+    Route("/ready", _ready, methods=["GET"]),
     Route("/mcp", _mcp_info, methods=["GET"]),
     Route("/mcp/info", _mcp_info, methods=["GET"]),
     Route("/internal/mcp-oauth/introspect", _oauth_introspect, methods=["POST"]),
@@ -214,6 +226,7 @@ app = Starlette(
     middleware=[
         Middleware(TraceMiddleware, service_name="brainapi-mcp"),
         Middleware(DatabaseOutageMiddleware),
+        Middleware(ScopedTransport),
         Middleware(AuthContextMiddleware),
     ],
     lifespan=_lifespan,

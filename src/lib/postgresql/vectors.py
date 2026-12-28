@@ -24,6 +24,7 @@ from src.config import config
 from src.constants.embeddings import EMBEDDING_STORES_SIZES, Vector
 from src.lib.postgresql.read_query import READ_QUERY_TIMEOUT_MS
 
+from .write_track import WriteTrackingConnection
 from ._provisioning import (
     borrow,
     clear_brain_database,
@@ -163,7 +164,7 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
         self._ensure_extension(brain_id)
         with borrow(get_brain_pool(brain_id)) as conn:
             register_vector(conn)
-            yield conn
+            yield WriteTrackingConnection(conn, brain_id)
 
     def _ensure_extension(self, brain_id: str) -> None:
         if brain_id in self._brain_extensions_ready:
@@ -171,8 +172,13 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
         with self._lock:
             if brain_id in self._brain_extensions_ready:
                 return
+            from src.core.read_replica.mode import is_read_only_replica
+
+            if is_read_only_replica():
+                self._brain_extensions_ready.add(brain_id)
+                return
             ensure_brain_database(brain_id)
-            with borrow(get_brain_pool(brain_id)) as conn:
+            with borrow(get_brain_pool(brain_id, write=True)) as conn:
                 with conn.cursor() as cur:
                     cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
                 conn.commit()
@@ -180,6 +186,9 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
 
     def clear_brain_data(self, brain_id: str) -> None:
         clear_brain_database(brain_id, table_prefixes=("vectors_",))
+        from src.core.read_replica.revision import bump_published_revision
+
+        bump_published_revision(brain_id)
 
     def _ensure_store(self, store: str, brain_id: str) -> None:
         if store not in EMBEDDING_STORES_SIZES:
@@ -189,6 +198,11 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
             return
         with self._lock:
             if key in self._initialized_stores:
+                return
+            from src.core.read_replica.mode import is_read_only_replica
+
+            if is_read_only_replica():
+                self._initialized_stores.add(key)
                 return
             dimension = EMBEDDING_STORES_SIZES[store]
             table = self._store_table(store)
@@ -684,6 +698,58 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
                 )
             )
         return results, total
+
+
+    def page_vectors(
+        self, store: str, brain_id: str, *, limit: int, offset: int
+    ) -> list[Vector]:
+        if store not in EMBEDDING_STORES_SIZES or limit <= 0:
+            return []
+        table = self._store_table(store)
+        with self._connection(brain_id) as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute("SELECT to_regclass(%s) AS rel", (table,))
+                found = cur.fetchone()
+                if not found or not found["rel"]:
+                    return []
+                cur.execute(
+                    f"""
+                    SELECT id, uuid, embeddings, metadata
+                    FROM {table}
+                    ORDER BY uuid
+                    LIMIT %s OFFSET %s
+                    """,
+                    (limit, offset),
+                )
+                rows = cur.fetchall()
+        results: list[Vector] = []
+        for row in rows:
+            embeddings = row["embeddings"]
+            if embeddings is not None and not isinstance(embeddings, list):
+                embeddings = list(embeddings)
+            metadata = dict(row["metadata"] or {})
+            if row.get("uuid") and not metadata.get("uuid"):
+                metadata["uuid"] = str(row["uuid"])
+            results.append(
+                Vector(
+                    id=str(row["uuid"] or row["id"]),
+                    embeddings=embeddings,
+                    metadata=metadata,
+                )
+            )
+        return results
+
+    def vector_dimension(self, store: str, brain_id: str) -> Optional[int]:
+        if store not in EMBEDDING_STORES_SIZES:
+            return None
+        table = self._store_table(store)
+        with self._connection(brain_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT to_regclass(%s)", (table,))
+                found = cur.fetchone()
+                if not found or not found[0]:
+                    return None
+                return _table_vector_dimension(cur, table)
 
 
 _postgresql_vector_store_client: Optional[PostgreSQLVectorStoreClient] = None
