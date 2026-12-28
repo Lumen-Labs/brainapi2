@@ -194,15 +194,21 @@ def new_upload_path() -> Path:
     return folder / f"{uuid.uuid4().hex}.part"
 
 
+def upload_missing() -> BackupError:
+    return BackupError(
+        "UPLOAD_NOT_FOUND",
+        "This upload does not exist or has expired.",
+        "Start a new upload.",
+        status_code=404,
+    )
+
+
 def upload_path(upload_id: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{32}", upload_id):
+        raise upload_missing()
     path = jobs.backups_dir() / "uploads" / f"{upload_id}.part"
-    if not re.fullmatch(r"[0-9a-f]{32}", upload_id) or not path.is_file():
-        raise BackupError(
-            "UPLOAD_NOT_FOUND",
-            "This upload does not exist or has expired.",
-            "Start a new upload.",
-            status_code=404,
-        )
+    if not path.is_file():
+        raise upload_missing()
     return path
 
 
