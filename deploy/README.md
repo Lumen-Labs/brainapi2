@@ -181,6 +181,39 @@ curl -H "BrainPAT: $BRAINPAT_TOKEN" https://HOST/system/imports/TASK_ID
 - Files are deleted after `BACKUP_RETENTION_HOURS` (24). Uploads are limited by
   `BACKUP_MAX_UPLOAD_BYTES` and by `client_max_body_size` in nginx (both 10 GB).
 
+### Copy brains to storage outside the server
+
+`POST /system/backups` copies some or all brains to storage you control. The
+server never gets the storage's keys. It asks an https address of yours for
+upload links, and sends each object to its link.
+
+```bash
+curl -X POST -H "BrainPAT: $BRAINPAT_TOKEN" -H "Content-Type: application/json" \
+  -d '{"links_url": "https://YOUR_SERVICE/links", "token": "A_TOKEN_FOR_THIS_BACKUP"}' \
+  https://HOST/system/backups
+curl -H "BrainPAT: $BRAINPAT_TOKEN" https://HOST/system/backups/TASK_ID
+```
+
+Add `"brains": ["BRAIN"]` to copy only some brains.
+
+The server sends `{"paths": [...]}` to `links_url`, at most 16 at a time, with
+the token as a bearer token. Answer with
+`{"links": [{"path", "url", "headers"}]}` for the objects you don't have yet,
+and an empty list when you have them all. The server sends each object with
+`PUT` and those headers. `200` means stored, and `412` means you already had it.
+Objects are named by their SHA-256, so your storage can check them.
+
+- `result.snapshot` identifies the finished backup. Its file is sent last, so a
+  backup without it is incomplete.
+- The first backup sends everything. Later ones send only what changed.
+- A failed backup can be started again. It doesn't send stored objects twice.
+- One backup runs at a time, and it shares the worker with ingestion.
+- The server keeps a compressed copy of the latest backup in
+  `BACKUPS_DIR/offsite`, to work out what changed. If it is deleted, the next
+  backup sends everything again.
+- Access keys are never included. Anyone who can read the storage can read the
+  brains.
+
 ### Repair relationships that share an embedding
 
 Up to v2.23.10, relationships with the same text could share one stored

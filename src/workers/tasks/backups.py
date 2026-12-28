@@ -28,3 +28,10 @@ def import_brain(job_id):
     from src.core.backups.importer import run_import
 
     _run(job_id, run_import)
+
+
+@ingestion_app.task(name="src.workers.tasks.backups.back_up_offsite", acks_late=False)
+def back_up_offsite(job_id):
+    from src.core.backups.offsite import run_backup
+
+    _run(job_id, run_backup)

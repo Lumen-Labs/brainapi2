@@ -63,11 +63,12 @@ def open_published_snapshot(brain_id: str) -> Iterator[Any]:
         opened.__exit__(None, None, None)
 
 
-def write_archive(brain: Brain, folder: Path, job: RunningJob) -> dict:
+def write_snapshot(
+    repository: Repository, brain: Brain, job: RunningJob, parent: str | None = None
+) -> str:
     from src.lib.postgresql.backup_codec import VECTOR_OWNERS
 
     storage = backup_storage()
-    repository = Repository(folder / "work")
     started = datetime.now(timezone.utc).isoformat()
     model = current_embedding_model()
     with (
@@ -103,8 +104,15 @@ def write_archive(brain: Brain, folder: Path, job: RunningJob) -> dict:
                 for store, dimensions in sorted(snapshot.dimensions.items())
             ],
             excluded=[{"name": "access key", "reason": "secret"}, *snapshot.excluded],
+            parent=parent,
         )
         check()
+    return snapshot_id
+
+
+def write_archive(brain: Brain, folder: Path, job: RunningJob) -> dict:
+    repository = Repository(folder / "work")
+    snapshot_id = write_snapshot(repository, brain, job)
     job.update(stage="verifying")
     report = repository.verify(snapshot_id)
     job.update(stage="packing")
@@ -117,7 +125,7 @@ def write_archive(brain: Brain, folder: Path, job: RunningJob) -> dict:
         "bytes": target.stat().st_size,
         "sha256": file_digest(target),
         "records": {name: item["count"] for name, item in report["streams"].items()},
-        "embedding_model": model,
+        "embedding_model": current_embedding_model(),
         "excluded": manifest["excluded"],
         "dangling_edges": report["dangling_edges"],
         "orphan_vectors": report["orphan_vectors"],
@@ -129,21 +137,26 @@ def _counted(job: RunningJob, name: str, rows):
     return job.count(name, rows())
 
 
-def run_export(job_id: str) -> None:
+@contextmanager
+def locked_brain(brain_id: str) -> Iterator[Brain]:
     from src.core.instances import cache_adapter, data_adapter
 
+    with hold_brain_lock(cache_adapter.cache.client, brain_id):
+        brain = data_adapter.get_brain(name_key=brain_id)
+        if brain is None:
+            raise BackupError(
+                "BRAIN_NOT_FOUND",
+                "The brain was not found.",
+                "List brains and retry with an existing brain ID.",
+                status_code=404,
+            )
+        yield brain
+
+
+def run_export(job_id: str) -> None:
     with run_job(job_id) as job:
         if job is None:
             return
         backup_storage()
-        brain_id = job.job["brain_id"]
-        with hold_brain_lock(cache_adapter.cache.client, brain_id):
-            brain = data_adapter.get_brain(name_key=brain_id)
-            if brain is None:
-                raise BackupError(
-                    "BRAIN_NOT_FOUND",
-                    "The brain was not found.",
-                    "List brains and retry with an existing brain ID.",
-                    status_code=404,
-                )
+        with locked_brain(job.job["brain_id"]) as brain:
             job.job["result"] = write_archive(brain, job.folder, job)

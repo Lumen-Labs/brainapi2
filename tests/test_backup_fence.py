@@ -278,6 +278,7 @@ def test_every_task_that_writes_a_brain_is_paused(brain):
         if name.startswith("src.") and not hasattr(task.run, "pauses_during_backup")
     }
     assert unguarded == {
+        "src.workers.tasks.backups.back_up_offsite",
         "src.workers.tasks.backups.export_brain",
         "src.workers.tasks.backups.import_brain",
         "src.workers.tasks.explore.build_atlas",
