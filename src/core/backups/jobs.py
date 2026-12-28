@@ -169,10 +169,14 @@ def fail_job(job_id: str, error: BackupError) -> None:
         _write({**job, "status": "failed", "error": error.as_dict()})
 
 
-def require_free_space(needed: int) -> None:
+def _disk_usage():
     folder = backups_dir()
     folder.mkdir(parents=True, exist_ok=True)
-    free = shutil.disk_usage(folder).free
+    return shutil.disk_usage(folder)
+
+
+def require_free_space(needed: int) -> None:
+    free = _disk_usage().free
     if free < needed + FREE_SPACE_MARGIN:
         raise BackupError(
             "BACKUP_DISK_FULL",
@@ -181,8 +185,10 @@ def require_free_space(needed: int) -> None:
             status_code=507,
             details={"free_bytes": free, "needed_bytes": needed + FREE_SPACE_MARGIN},
         )
+
+
 def reserved_disk_bytes() -> int:
-    total = shutil.disk_usage(backups_dir()).total
+    total = _disk_usage().total
     return max(FREE_SPACE_MARGIN, min(total // 10, MAX_RESERVED_DISK_BYTES))
 
 
