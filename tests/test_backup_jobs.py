@@ -93,6 +93,15 @@ def test_free_space_is_checked_first():
             jobs.require_free_space(11)
 
 
+def test_disk_headroom_creates_a_missing_backups_folder(tmp_path, monkeypatch):
+    missing = tmp_path / "fresh-backups"
+    monkeypatch.setenv("BACKUPS_DIR", str(missing))
+    assert not missing.exists()
+    jobs.require_disk_headroom()
+    assert missing.is_dir()
+    assert jobs.reserved_disk_bytes() >= jobs.FREE_SPACE_MARGIN
+
+
 @pytest.mark.parametrize("path", ["exports", "create-backup"])
 def test_export_routes_start_one_task_per_brain(client, path):
     first = client.post(f"/system/brains/demo/{path}", headers=HEADERS)

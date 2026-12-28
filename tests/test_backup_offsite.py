@@ -236,6 +236,37 @@ def test_the_next_backup_sends_only_changes(folder, storage):
 
 
 @requires_postgres
+def test_backing_up_one_brain_keeps_the_others_last_copy(folder, storage, monkeypatch):
+    from src.core.instances import data_adapter
+
+    first, second = new_brain_name("aaa"), new_brain_name("bbb")
+    seed_brain(first), seed_brain(second)
+    assert back_up(first)["status"] == "completed"
+    assert back_up(second)["status"] == "completed"
+    local = offsite.open_repository()
+    assert set(offsite.latest_snapshots(local)) == {first, second}
+    sent = set(storage.uploads)
+    again = back_up(first)
+    assert again["status"] == "completed", again["error"]
+    assert all(path.startswith("snapshots/") for path in set(storage.uploads) - sent)
+    storage.open(folder / "copy").verify(again["result"]["snapshot"])
+    listed = [brain for brain in data_adapter.get_brains_list() if brain.name_key != second]
+    monkeypatch.setattr(type(data_adapter), "get_brains_list", lambda self: listed)
+    last = back_up(first)
+    assert last["status"] == "completed", last["error"]
+    assert set(offsite.latest_snapshots(offsite.open_repository())) == {first}
+
+
+def test_a_backup_waits_for_free_disk_space(client, monkeypatch):
+    def full():
+        raise BackupError("BACKUP_DISK_FULL", "The disk is nearly full.", "Free some space.", status_code=507)
+
+    monkeypatch.setattr(jobs, "require_disk_headroom", full)
+    response = client.post("/system/backups", json={"links_url": LINKS, "token": TOKEN}, headers={"BrainPAT": "system-token"})
+    assert (response.status_code, response.json()["error"]["code"]) == (507, "BACKUP_DISK_FULL")
+
+
+@requires_postgres
 def test_a_failed_backup_continues_where_it_stopped(folder, storage):
     brain = new_brain_name()
     seed_brain(brain)
