@@ -15,7 +15,8 @@ os.environ.setdefault("EMBEDDING_RELATIONSHIPS_DIMENSION", "3")
 from src.adapters.data import DataAdapter
 from src.adapters.embeddings import VectorStoreAdapter
 from src.adapters.graph import GraphAdapter
-from src.lib.milvus.client import MilvusClient
+from src.constants.embeddings import Vector
+from src.lib.milvus.client import MilvusClient, string_to_int64
 from src.lib.neo4j.client import Neo4jClient
 from src.lib.postgresql.data import PostgreSQLDataClient
 from src.lib.postgresql.graph_store import PostgreSQLGraphStore
@@ -199,8 +200,27 @@ def test_postgres_vectors_are_ordered_by_uuid():
     assert params == (6, 1)
 
 
-def test_milvus_pages_the_brain_database_and_orders_by_uuid():
-    queries = []
+class _FakeIterator:
+    def __init__(self, batches):
+        self.batches = list(batches)
+        self.closed = False
+
+    def next(self):
+        return self.batches.pop(0) if self.batches else []
+
+    def close(self):
+        self.closed = True
+
+
+def test_milvus_reads_every_batch_of_the_iterator_and_orders_by_uuid():
+    iterator = _FakeIterator([
+        [{"id": 1, "uuid": "c", "embeddings": [1.0, 0.0, 0.0], "name": "third"}],
+        [
+            {"id": 2, "uuid": "b", "embeddings": [1.0, 0.0, 0.0], "name": "second"},
+            {"id": 3, "uuid": "a", "embeddings": [0.0, 1.0, 0.0], "name": "first"},
+        ],
+    ])
+    calls = []
 
     class FakeMilvus:
         def has_collection(self, name):
@@ -209,29 +229,80 @@ def test_milvus_pages_the_brain_database_and_orders_by_uuid():
         def load_collection(self, name):
             return None
 
-        def query(self, **kwargs):
-            queries.append(kwargs)
-            return [
-                {
-                    "uuid": "b",
-                    "embeddings": [1.0, 0.0, 0.0],
-                    "name": "second",
-                },
-                {
-                    "uuid": "a",
-                    "embeddings": [0.0, 1.0, 0.0],
-                    "name": "first",
-                },
-            ]
+        def query_iterator(self, **kwargs):
+            calls.append(kwargs)
+            return iterator
 
     client = MilvusClient.__new__(MilvusClient)
     client._get_client = lambda brain_id: FakeMilvus()
-    rows = client.page_vectors("nodes", "alpha", limit=9, offset=11)
+    rows = client.all_vectors("nodes", "alpha", 9)
 
-    assert [row.metadata["uuid"] for row in rows] == ["a", "b"]
-    assert queries[0]["filter"] == "id >= 0"
-    assert queries[0]["limit"] == 9
-    assert queries[0]["offset"] == 11
+    assert [(row.id, row.metadata) for row in rows] == [
+        ("a", {"name": "first", "uuid": "a"}),
+        ("b", {"name": "second", "uuid": "b"}),
+        ("c", {"name": "third", "uuid": "c"}),
+    ]
+    assert rows[0].embeddings == [0.0, 1.0, 0.0]
+    assert calls[0]["collection_name"] == "nodes"
+    assert calls[0]["batch_size"] == 9
+    assert calls[0]["output_fields"] == ["embeddings", "$meta"]
+    assert iterator.closed
+
+
+def test_milvus_lists_vectors_with_their_stored_fields():
+    class FakeMilvus:
+        def load_collection(self, name):
+            return None
+
+        def get_collection_stats(self, name):
+            return {"row_count": 1}
+
+        def query(self, *, output_fields, **kwargs):
+            stored = {"uuid": "a", "name": "first"}
+            named = [field for field in output_fields if field in stored]
+            return [{"id": 1, **({key: stored[key] for key in named} if named else stored)}]
+
+    client = MilvusClient.__new__(MilvusClient)
+    client._get_client = lambda brain_id: FakeMilvus()
+    client._ensure_store = lambda store, brain_id: None
+
+    (row,), total = client.list_vectors("nodes", "alpha")
+
+    assert (row.id, row.metadata, total) == ("a", {"name": "first"}, 1)
+
+
+def test_milvus_writes_many_vectors_in_several_messages():
+    sizes = []
+
+    class FakeMilvus:
+        def upsert(self, store, rows):
+            sizes.append(len(rows))
+
+    client = MilvusClient.__new__(MilvusClient)
+    client._get_client = lambda brain_id: FakeMilvus()
+    client._ensure_store = lambda store, brain_id: None
+    vectors = [Vector(id=f"n{index}", embeddings=[0.1], metadata={}) for index in range(2500)]
+
+    ids = client.add_vectors(vectors, "nodes", "alpha")
+
+    assert sizes == [1000, 1000, 500]
+    assert ids == [string_to_int64(vector.id) for vector in vectors]
+
+
+def test_vector_adapter_pages_until_the_last_row_when_the_store_has_no_iterator():
+    stored = [f"v{index}" for index in range(5)]
+    seen = []
+
+    class Vectors:
+        def page_vectors(self, store, brain_id, *, limit, offset):
+            seen.append((store, brain_id, limit, offset))
+            return stored[offset : offset + limit]
+
+    adapter = VectorStoreAdapter.__new__(VectorStoreAdapter)
+    adapter.vector_store = Vectors()
+
+    assert adapter.all_vectors("nodes", "alpha", 2) == stored
+    assert seen == [("nodes", "alpha", 2, 0), ("nodes", "alpha", 2, 2), ("nodes", "alpha", 2, 4)]
 
 
 def test_data_and_vector_adapters_delegate_paging():
@@ -243,8 +314,8 @@ def test_data_and_vector_adapters_delegate_paging():
             return ["chunk"]
 
     class Vectors:
-        def page_vectors(self, store, brain_id, *, limit, offset):
-            seen.append((store, brain_id, limit, offset))
+        def all_vectors(self, store, brain_id, page_size):
+            seen.append((store, brain_id, page_size))
             return ["vector"]
 
     data = DataAdapter.__new__(DataAdapter)
@@ -253,5 +324,5 @@ def test_data_and_vector_adapters_delegate_paging():
     vectors.vector_store = Vectors()
 
     assert data.page_text_chunks("alpha", limit=2, offset=1) == ["chunk"]
-    assert vectors.page_vectors("nodes", "alpha", limit=2, offset=1) == ["vector"]
-    assert seen == [("alpha", 2, 1), ("nodes", "alpha", 2, 1)]
+    assert vectors.all_vectors("nodes", "alpha", 2) == ["vector"]
+    assert seen == [("alpha", 2, 1), ("nodes", "alpha", 2)]

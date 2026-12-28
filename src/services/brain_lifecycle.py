@@ -7,6 +7,9 @@ from dataclasses import dataclass
 import logging
 from typing import Any, Iterator, Protocol
 
+from src.core.backups.errors import BackupError
+from src.core.backups.locks import hold_brain_lock
+
 
 logger = logging.getLogger(__name__)
 
@@ -112,24 +115,15 @@ class BrainLifecycleService:
             yield
             return
 
-        lock = redis.lock(
-            f"system:brain-lifecycle:{brain_id}",
-            timeout=300,
-            blocking_timeout=1,
-        )
-        if not lock.acquire(blocking=True):
+        try:
+            with hold_brain_lock(redis, brain_id):
+                yield
+        except BackupError as error:
+            if error.code != "BRAIN_LIFECYCLE_BUSY":
+                raise
             raise BrainLifecycleBusyError(
                 f'Another lifecycle operation is running for brain "{brain_id}"'
-            )
-        try:
-            yield
-        finally:
-            try:
-                lock.release()
-            except Exception:
-                # The lock has a TTL and may already have expired. Cleanup must not
-                # turn a successful destructive operation into a false failure.
-                pass
+            ) from error
 
     @contextmanager
     def lock_brains(self, *brain_ids: str) -> Iterator[None]:

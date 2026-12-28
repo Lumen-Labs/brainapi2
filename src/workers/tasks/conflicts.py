@@ -1,6 +1,11 @@
 """On-demand and incremental conflict-detection jobs."""
 
+from src.core.backups.fence import pause_during_backup
 from src.workers.app import ingestion_app
+
+
+def _brain_id(args: dict | None = None) -> str:
+    return (args or {}).get("brain_id") or "default"
 
 
 @ingestion_app.task(
@@ -9,6 +14,7 @@ from src.workers.app import ingestion_app
     acks_late=True,
     reject_on_worker_lost=True,
 )
+@pause_during_backup(_brain_id)
 def scan_conflicts(self, args: dict | None = None):
     payload = args or {}
     brain_id = payload.get("brain_id") or "default"
@@ -54,6 +60,7 @@ def scan_conflicts(self, args: dict | None = None):
     acks_late=True,
     reject_on_worker_lost=True,
 )
+@pause_during_backup(_brain_id)
 def backfill_conflict_keys(self, args: dict | None = None):
     payload = args or {}
     brain_id = payload.get("brain_id") or "default"
@@ -102,6 +109,7 @@ def backfill_conflict_keys(self, args: dict | None = None):
     acks_late=True,
     reject_on_worker_lost=True,
 )
+@pause_during_backup(_brain_id)
 def detect_conflicts_incremental(self, args: dict | None = None):
     payload = args or {}
     brain_id = payload.get("brain_id") or "default"

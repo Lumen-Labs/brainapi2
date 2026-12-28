@@ -55,5 +55,5 @@ def hold_brain_lock(redis: Any, brain_id: str) -> Iterator[Callable[[], None]]:
         thread.join()
         try:
             lock.release()
-        except LockError:
+        except Exception:
             pass

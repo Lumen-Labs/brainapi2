@@ -229,9 +229,8 @@ class Memory:
     def rebuild_topic_index(self, brain_id):
         self.topics.append(brain_id)
 
-    def page_vectors(self, store, brain_id, *, limit, offset):
-        rows = self.vectors.get(brain_id, {}).get(store, [])
-        return list(rows)[offset : offset + limit]
+    def all_vectors(self, store, brain_id, page_size):
+        return list(self.vectors.get(brain_id, {}).get(store, []))
 
     def vector_dimension(self, store, brain_id):
         return EMBEDDING_STORES_SIZES[store]
