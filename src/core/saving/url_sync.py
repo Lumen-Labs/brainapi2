@@ -3,8 +3,11 @@ from __future__ import annotations
 import hashlib
 import logging
 import time
+from contextlib import contextmanager
+from threading import Event, Thread
 from types import SimpleNamespace
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
+from uuid import uuid4
 
 from src.adapters.interfaces.crawler import (
     CrawledPage,
@@ -41,6 +44,7 @@ REMOVED = "source section removed"
 ADOPTED = "source re-read by website sync"
 MAX_FINALIZE_ATTEMPTS = 5
 FINALIZE_RETRY_SECONDS = 120
+FINALIZE_LEASE_SECONDS = 120
 CHUNK_PAGE = 100
 DESCRIBED_PAGES = 20
 DESCRIBED_SECTIONS = 3
@@ -362,8 +366,48 @@ def ready_to_finalize(brain_id: str, import_id: str) -> bool:
     )
 
 
+@contextmanager
+def _finalize_lease(manifests: Any, import_id: str) -> Iterator[bool]:
+    owner, now = uuid4().hex, time.time()
+    claimed = manifests.update_one(
+        {
+            "_id": import_id, "sync.state": "planned",
+            "$or": [
+                {"finalize_lease_until": {"$exists": False}},
+                {"finalize_lease_until": {"$lt": now}},
+            ],
+        },
+        {"$set": {"finalize_owner": owner, "finalize_lease_until": now + FINALIZE_LEASE_SECONDS}},
+    )
+    if not claimed.matched_count:
+        yield False
+        return
+    held, stopped = {"_id": import_id, "finalize_owner": owner}, Event()
+
+    def renew() -> None:
+        while not stopped.wait(FINALIZE_LEASE_SECONDS / 4):
+            try:
+                until = time.time() + FINALIZE_LEASE_SECONDS
+                if not manifests.update_one(held, {"$set": {"finalize_lease_until": until}}).matched_count:
+                    return
+            except Exception:
+                log.warning("Could not renew website sync lease import=%s", import_id, exc_info=True)
+
+    heartbeat = Thread(target=renew, name="finalize-lease-renewal", daemon=True)
+    heartbeat.start()
+    try:
+        yield True
+    finally:
+        stopped.set()
+        heartbeat.join()
+        try:
+            manifests.update_one(held, {"$set": {"finalize_lease_until": 0}})
+        except Exception:
+            log.warning("Could not release website sync lease import=%s", import_id, exc_info=True)
+
+
 def finalize_sync(brain_id: str, import_id: str, data: Any = None, graph: Any = None) -> str | None:
-    from src.core.saving.ingest_manifest import collection, sections_collection
+    from src.core.saving.ingest_manifest import collection
 
     manifests = collection(brain_id)
     sync = (manifests.find_one({"_id": import_id}) or {}).get("sync") or {}
@@ -372,12 +416,21 @@ def finalize_sync(brain_id: str, import_id: str, data: Any = None, graph: Any = 
     if sync.get("state") != "planned" or not ready_to_finalize(brain_id, import_id):
         return None
 
-    # Read again after readiness checks in case a delivery already finished.
-    sync = (manifests.find_one({"_id": import_id}) or {}).get("sync") or {}
-    if sync.get("state") in {"finalized", "failed"}:
-        return sync.get("outcome")
-    if sync.get("state") != "planned":
-        return None
+    with _finalize_lease(manifests, import_id) as claimed:
+        # Read again after readiness checks in case a delivery already finished.
+        sync = (manifests.find_one({"_id": import_id}) or {}).get("sync") or {}
+        if sync.get("state") in {"finalized", "failed"}:
+            return sync.get("outcome")
+        if not claimed or sync.get("state") != "planned":
+            return None
+        return _settle_sync(brain_id, import_id, manifests, sync, data, graph)
+
+
+def _settle_sync(
+    brain_id: str, import_id: str, manifests: Any, sync: dict, data: Any, graph: Any,
+) -> str | None:
+    from src.core.saving.ingest_manifest import sections_collection
+
     if data is None or graph is None:
         from src.services.data.main import data_adapter
         from src.services.kg_agent.main import graph_adapter
@@ -448,7 +501,10 @@ def resume_finalize(brain_id: str, manifest: dict) -> None:
     resume_undo(brain_id, manifest)
     if manifest["sync"]["state"] != "planned":
         return
-    if time.time() - float(manifest.get("finalize_requested_at") or 0) < FINALIZE_RETRY_SECONDS:
+    now = time.time()
+    if now < float(manifest.get("finalize_lease_until") or 0):
+        return
+    if now - float(manifest.get("finalize_requested_at") or 0) < FINALIZE_RETRY_SECONDS:
         return
     try:
         request_finalize(brain_id, manifest["_id"])
