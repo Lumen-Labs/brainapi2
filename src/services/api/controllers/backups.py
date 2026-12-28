@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import fcntl
-import re
 import shutil
 import uuid
 from pathlib import Path
@@ -194,21 +193,16 @@ def new_upload_path() -> Path:
     return folder / f"{uuid.uuid4().hex}.part"
 
 
-def upload_missing() -> BackupError:
-    return BackupError(
-        "UPLOAD_NOT_FOUND",
-        "This upload does not exist or has expired.",
-        "Start a new upload.",
-        status_code=404,
-    )
-
-
 def upload_path(upload_id: str) -> Path:
-    if not re.fullmatch(r"[0-9a-f]{32}", upload_id):
-        raise upload_missing()
-    path = jobs.backups_dir() / "uploads" / f"{upload_id}.part"
-    if not path.is_file():
-        raise upload_missing()
+    uploads = (jobs.backups_dir() / "uploads").glob("*.part")
+    path = next((path for path in uploads if path.stem == upload_id), None)
+    if path is None:
+        raise BackupError(
+            "UPLOAD_NOT_FOUND",
+            "This upload does not exist or has expired.",
+            "Start a new upload.",
+            status_code=404,
+        )
     return path
 
 
