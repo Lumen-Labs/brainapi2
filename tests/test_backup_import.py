@@ -457,6 +457,12 @@ def test_the_api_exports_deletes_and_imports_a_brain(client, folder):
     assert not list((folder / "uploads").iterdir())
 
 
+def test_the_api_passes_the_import_options_on(client):
+    url = f"/system/imports?brain_id={new_brain_name()}&skip_spreadsheets=true"
+    task = client.post(url, headers=HEADERS, content=b"x").json()
+    assert jobs.read_job(task["id"])["options"] == {"reembed": False, "skip_spreadsheets": True}
+
+
 def test_the_api_limits_and_checks_uploads(client, folder, monkeypatch):
     brain = new_brain_name()
     url = f"/system/imports?brain_id={brain}"

@@ -20,6 +20,7 @@ if os.getenv("MILVUS_URI") and not os.getenv("MILVUS_URI").startswith(
 
 from pymilvus import MilvusClient as Milvus
 from pymilvus import connections, db
+from pymilvus.exceptions import ErrorCode, MilvusException
 from pymilvus.milvus_client.index import IndexParams
 
 from src.adapters.interfaces.embeddings import VectorStoreClient
@@ -227,11 +228,29 @@ class MilvusClient(VectorStoreClient):
         else:
             raise ValueError("Invalid Milvus configuration")
 
+        self._forget_stores(brain_id)
         if brain_id not in db.list_database():
             return
         client = self._get_client(brain_id)
         for collection in client.list_collections():
             client.drop_collection(collection_name=collection)
+
+    def _forget_stores(self, brain_id: str) -> None:
+        self._ready_stores = {
+            key for key in getattr(self, "_ready_stores", None) or () if key[0] != brain_id
+        }
+
+    def _upsert(self, client, store: str, brain_id: str, rows: list[dict]) -> None:
+        try:
+            client.upsert(store, rows)
+        except MilvusException as error:
+            if error.code != ErrorCode.COLLECTION_NOT_FOUND and (
+                "can't find collection" not in str(error)
+            ):
+                raise
+            self._forget_stores(brain_id)
+            self._ensure_store(store, brain_id)
+            client.upsert(store, rows)
 
     def _ensure_store(
         self,
@@ -291,7 +310,7 @@ class MilvusClient(VectorStoreClient):
             for vector in vectors
         ]
         for start in range(0, len(vs), _WRITE_BATCH_SIZE):
-            client.upsert(store, vs[start : start + _WRITE_BATCH_SIZE])
+            self._upsert(client, store, brain_id, vs[start : start + _WRITE_BATCH_SIZE])
         return [v["id"] for v in vs]
 
     def upsert_staged_vectors(self, vectors: list[Vector], store: str, brain_id: str):
@@ -299,7 +318,7 @@ class MilvusClient(VectorStoreClient):
             return
         client = self._get_client(brain_id)
         self._ensure_store(store, brain_id)
-        client.upsert(store, [
+        self._upsert(client, store, brain_id, [
             {
                 **(vector.metadata or {}),
                 "id": string_to_int64(vector.id),

@@ -20,6 +20,8 @@ from src.config import config
 from src.constants.conflicts import FactConflict, conflict_from_document, conflict_to_document
 from src.constants.data import Brain, KGChanges, Observation, StructuredData, TextChunk
 
+IMPORTS_COLLECTION = "brain_imports"
+
 
 class MongoClient(DataClient):
     """
@@ -256,10 +258,12 @@ class MongoClient(DataClient):
     def get_brains_list(self) -> List[Brain]:
         collection = self.get_collection("brains", config.mongo.system_database)
         result = collection.find()
+        imports = self.get_collection(IMPORTS_COLLECTION, config.mongo.system_database)
+        importing = {row["_id"] for row in imports.find({}, {"_id": 1})}
         return [
             brain
             for brain in (self._brain_from_mongo_doc(row) for row in result)
-            if brain is not None
+            if brain is not None and brain.name_key not in importing
         ]
 
     def update_brain_settings(

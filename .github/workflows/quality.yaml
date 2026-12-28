@@ -33,6 +33,10 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
+      backup-mongo:
+        image: mongo:8.0.16-noble
+        ports:
+          - 27017:27017
       pipeline-neo4j:
         image: neo4j:5.26.16
         env:
@@ -84,6 +88,39 @@ jobs:
           POSTGRES_SYSTEM_DATABASE: brainapi
           REDIS_HOST: localhost
           REDIS_PORT: "6379"
+      - name: Start Milvus
+        run: |
+          printf '%s\n' 'listen-client-urls: http://0.0.0.0:2379' 'advertise-client-urls: http://0.0.0.0:2379' > "$RUNNER_TEMP/embedEtcd.yaml"
+          docker run -d --name backup-milvus --security-opt seccomp:unconfined \
+            -e DEPLOY_MODE=STANDALONE -e ETCD_USE_EMBED=true -e ETCD_DATA_DIR=/var/lib/milvus/etcd \
+            -e ETCD_CONFIG_PATH=/milvus/configs/embedEtcd.yaml -e COMMON_STORAGETYPE=local \
+            -v "$RUNNER_TEMP/embedEtcd.yaml:/milvus/configs/embedEtcd.yaml:ro" \
+            -p 19530:19530 -p 9091:9091 milvusdb/milvus:v2.6.6 milvus run standalone
+          timeout 180 sh -c 'until curl -sf http://localhost:9091/healthz; do sleep 2; done' || { docker logs --tail 100 backup-milvus; exit 1; }
+      - name: Move brains between the light and heavy databases
+        run: poetry run pytest -q -rs tests/test_backup_heavy.py
+        env:
+          BACKUP_TEST_HEAVY: "1"
+          BACKUP_TEST_POSTGRES: "1"
+          DATA_DB: postgresql
+          GRAPH_DB: networkx
+          VECTOR_DB: postgresql
+          SEARCH_ENABLED: "true"
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: "5432"
+          POSTGRES_USERNAME: postgres
+          POSTGRES_PASSWORD: pipeline-test-only
+          POSTGRES_DATABASE: brainapi
+          POSTGRES_SYSTEM_DATABASE: brainapi
+          REDIS_HOST: localhost
+          REDIS_PORT: "6379"
+          MONGO_CONNECTION_STRING: mongodb://localhost:27017
+          NEO4J_HOST: localhost
+          NEO4J_PORT: "7687"
+          NEO4J_USERNAME: neo4j
+          NEO4J_PASSWORD: pipeline-test-only
+          MILVUS_HOST: localhost
+          MILVUS_PORT: "19530"
       - name: Audit actual Python environment
         run: uvx pip-audit --path .venv/lib/python3.12/site-packages
 

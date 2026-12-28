@@ -26,9 +26,9 @@ PUBLIC_FIELDS = (
 
 
 def require_backup_support() -> None:
-    from src.core.backups.backup_creator import require_supported_profile
+    from src.core.backups.storage import backup_storage
 
-    require_supported_profile()
+    backup_storage()
 
 
 def checked_brain_id(brain_id: str) -> str:
@@ -191,11 +191,11 @@ async def receive_upload(chunks: AsyncIterator[bytes]) -> Path:
         raise
 
 
-def start_import(brain_id: str, reembed: bool, upload: Path) -> dict:
+def start_import(brain_id: str, upload: Path, **options: bool) -> dict:
     from src.core.backups.importer import UPLOAD_NAME
 
     try:
-        job = jobs.create_job("import", brain_id, reembed=reembed)
+        job = jobs.create_job("import", brain_id, **options)
         work = jobs.job_folder(job["id"]) / "work"
         work.mkdir()
         upload.replace(work / UPLOAD_NAME)
