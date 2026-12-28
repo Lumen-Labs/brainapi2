@@ -550,6 +550,25 @@ def oversized_archive(folder, rows, size):
     return folder / "hostile.brain"
 
 
+@pytest.mark.parametrize("content", ["valid", "damaged"])
+def test_a_crash_while_the_check_shuts_down_does_not_change_its_answer(folder, content):
+    brain = new_brain_name()
+    seed_brain(brain)
+    _, archive = export(brain)
+    if content == "damaged":
+        archive.write_bytes(archive.read_bytes()[:5000])
+    code = "import atexit, os, sys; atexit.register(os.abort); from src.core.backups import archive_check; archive_check.run()"
+    limits = [str(768 * 2**20), str(2**30), "0"]
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(folder / "checked"), str(archive), *limits],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+    )
+    assert done.returncode == 0, done.stderr
+    assert ("snapshot" if content == "valid" else "error") in json.loads(done.stdout)
+
+
 def linux_only(*values):
     reason = "the memory limit needs Linux"
     return pytest.param(
