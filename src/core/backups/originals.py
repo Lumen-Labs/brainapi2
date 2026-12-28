@@ -1,28 +1,31 @@
 from __future__ import annotations
 
-import hashlib
 import json
 from typing import Any, Callable
 
-ORIGINAL_KEY = "_brain_archive"
+from brain_archive.canonical import canonical_bytes, decode_value, encode_value, sha256_hex
 
 
-def _fingerprint(stored: dict) -> str:
-    text = json.dumps(stored, sort_keys=True, default=str)
-    return hashlib.sha256(text.encode()).hexdigest()
+def _text(value: Any) -> bytes:
+    return canonical_bytes(encode_value(value))
 
 
-def keep_original(stored: dict, record: dict, read: Callable[[dict], dict]) -> dict:
-    if json.dumps(read(stored), sort_keys=True) == json.dumps(record, sort_keys=True):
-        return stored
-    original = {"stored": _fingerprint(stored), "record": record}
-    return {**stored, ORIGINAL_KEY: json.dumps(original, ensure_ascii=False)}
+def original_of(state: Any, record: dict, read: Callable[[Any], dict]) -> dict | None:
+    expected = _text(record)
+    if _text(read(state)) == expected:
+        return None
+    return {"stored": sha256_hex(_text(state)), "record": expected.decode()}
 
 
-def read_original(stored: dict, read: Callable[[dict], dict]) -> dict:
-    live = {key: value for key, value in stored.items() if key != ORIGINAL_KEY}
-    if ORIGINAL_KEY in stored:
-        original = json.loads(stored[ORIGINAL_KEY])
-        if original["stored"] == _fingerprint(live):
-            return original["record"]
-    return read(live)
+def read_with_original(state: Any, original: dict | None, read: Callable[[Any], dict]) -> dict:
+    if original and original.get("stored") == sha256_hex(_text(state)):
+        return decode_value(json.loads(original["record"]))
+    return read(state)
+
+
+def unattached(record: dict) -> dict:
+    return {"unattached": True, "record": _text(record).decode()}
+
+
+def read_unattached(row: dict) -> dict:
+    return decode_value(json.loads(row["record"]))

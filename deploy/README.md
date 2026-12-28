@@ -144,8 +144,8 @@ plus an individual custom-format dump for every `brain_*` PostgreSQL database.
 
 ### Export and import one brain
 
-On the light profile, the API can export a single brain while the stack runs
-and import it into this or another light server. Files use the open
+The API can export a single brain while the stack runs and import it into this
+or another server, light or heavy. Files use the open
 [Brain Archive Format](https://github.com/Lumen-Labs/brain-archive-format).
 All calls need the system key.
 
@@ -168,6 +168,11 @@ curl -H "BrainPAT: $BRAINPAT_TOKEN" https://HOST/system/imports/TASK_ID
   stays hidden until every record matches the archive.
 - If the server uses another embedding model, the import stops. Add
   `&reembed=true` to embed every text again, which your provider charges for.
+- The heavy profile cannot store spreadsheets, so it refuses an archive that
+  has some. Add `&skip_spreadsheets=true` to import everything else. The task
+  result lists what was left out.
+- On the heavy profile, an export pauses writes to that brain until its data is
+  copied. Writes wait or return HTTP 503 with `Retry-After` in the meantime.
 - Ingestion history and website sync state are not exported. "Purge this
   import" and undoing a website update do not work for data ingested before
   the export, and scheduled website updates must be set up again.

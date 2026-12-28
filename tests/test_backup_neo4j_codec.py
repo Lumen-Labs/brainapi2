@@ -3,7 +3,6 @@ from copy import deepcopy
 
 import pytest
 
-from src.core.backups.originals import ORIGINAL_KEY
 from src.lib.neo4j import backup_codec as codec
 from src.lib.postgresql.backup_codec import encode_edge, encode_node, string_to_int64
 
@@ -44,17 +43,21 @@ EDGES = {
 }
 
 
+def stored(value):
+    return json.loads(json.dumps(value))
+
+
 @pytest.mark.parametrize("record", NODES.values(), ids=NODES)
 def test_nodes_come_back_unchanged(record):
-    labels, stored = codec.node_to_neo4j(deepcopy(record))
-    assert codec.node_from_neo4j(labels, json.loads(json.dumps(stored)), RESOLVED) == record
+    labels, properties, original = codec.node_to_neo4j(deepcopy(record))
+    assert codec.node_from_neo4j(labels, stored(properties), RESOLVED, stored(original)) == record
 
 
 @pytest.mark.parametrize("record", EDGES.values(), ids=EDGES)
 def test_relationships_come_back_unchanged(record):
-    name, stored = codec.edge_to_neo4j(deepcopy(record))
-    stored = json.loads(json.dumps(stored))
-    assert codec.edge_from_neo4j(name, "ada", "town", stored, RESOLVED) == record
+    name, properties, original = codec.edge_to_neo4j(deepcopy(record))
+    values = (name, "ada", "town", stored(properties), RESOLVED, stored(original))
+    assert codec.edge_from_neo4j(*values) == record
 
 
 @pytest.mark.parametrize("record", [*NODES.values(), *EDGES.values()], ids=[*NODES, *EDGES])
@@ -73,15 +76,23 @@ def test_converting_a_relationship_leaves_its_record_alone():
 
 
 def test_ordinary_records_are_not_stored_twice():
-    assert ORIGINAL_KEY not in codec.node_to_neo4j(NODES["plain"])[1]
-    assert ORIGINAL_KEY not in codec.node_to_neo4j(NODES["metadata"])[1]
-    assert ORIGINAL_KEY not in codec.edge_to_neo4j(EDGES["engine shape"])[1]
+    assert codec.node_to_neo4j(NODES["plain"])[2] is None
+    assert codec.node_to_neo4j(NODES["metadata"])[2] is None
+    assert codec.edge_to_neo4j(EDGES["engine shape"])[2] is None
 
 
 def test_later_changes_win_over_the_kept_original():
-    labels, stored = codec.node_to_neo4j(NODES["nested"])
-    assert ORIGINAL_KEY in stored
-    stored["description"] = "edited"
-    data = codec.node_from_neo4j(labels, stored, RESOLVED)["props"]["data"]
-    assert data["description"] == "edited"
-    assert ORIGINAL_KEY not in data
+    labels, properties, original = codec.node_to_neo4j(NODES["nested"])
+    assert original
+    edited = {**properties, "description": "edited"}
+    record = codec.node_from_neo4j(labels, edited, RESOLVED, original)
+    assert record["props"]["data"]["description"] == "edited"
+    record = codec.node_from_neo4j([*labels, "AUTHOR"], properties, RESOLVED, original)
+    assert record["labels"] == ["AUTHOR", "PERSON"]
+
+
+def test_a_relationship_moved_to_another_node_is_exported_as_it_is_now():
+    name, properties, original = codec.edge_to_neo4j(EDGES["blank values"])
+    assert original
+    record = codec.edge_from_neo4j(name, "ada", "city", properties, RESOLVED, original)
+    assert record["target"] == "city"

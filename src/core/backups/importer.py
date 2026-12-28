@@ -5,15 +5,14 @@ from pathlib import Path
 from typing import Any
 
 import jsonschema
-import psycopg2
 from brain_archive import ArchiveError, Repository
 
 from src.config import config
-from src.core.backups.backup_creator import require_supported_profile
 from src.core.backups.embeddings import match_embeddings
 from src.core.backups.errors import BackupError
 from src.core.backups.jobs import RunningJob, is_active, job_folder, run_job
 from src.core.backups.locks import hold_brain_lock
+from src.core.backups.storage import BrainExistsError, backup_storage
 
 logger = logging.getLogger(__name__)
 
@@ -35,24 +34,7 @@ def _lifecycle() -> Any:
 
 
 def require_free_name(brain_id: str) -> None:
-    from src.core.instances import data_adapter
-    from src.lib.postgresql._naming import brain_db_name
-    from src.lib.postgresql.backup_database import database_exists, database_has_rows
-    from src.lib.postgresql.backup_reader import connect_brain
-
-    name = brain_db_name(brain_id)
-    plain = name.removeprefix("brain_")
-    taken = any(data_adapter.get_brain(name_key=key) for key in {brain_id, plain}) or any(
-        brain_db_name(brain.name_key) == name and brain.name_key != plain
-        for brain in data_adapter.get_brains_list()
-    )
-    if not taken and database_exists(brain_id):
-        connection = connect_brain(brain_id)
-        try:
-            taken = database_has_rows(connection)
-        finally:
-            connection.close()
-    if taken:
+    if backup_storage().name_in_use(brain_id):
         raise name_taken()
 
 
@@ -114,13 +96,13 @@ def open_archive(repository: Repository, upload: Path) -> tuple[str, dict]:
 
 def discard_import(pending: Any) -> None:
     _lifecycle().delete_unlocked(pending.brain_id)
+    backup_storage().forget_import(pending.brain_id)
 
 
 def remove_abandoned_imports(held: str | None = None) -> None:
     from src.core.instances import cache_adapter
-    from src.lib.postgresql.backup_database import pending_imports
 
-    for pending in pending_imports():
+    for pending in backup_storage().pending_imports():
         if is_active(pending.job_id):
             continue
         try:
@@ -137,39 +119,53 @@ def remove_abandoned_imports(held: str | None = None) -> None:
             )
 
 
-def _load(repository: Repository, snapshot_id: str, brain_id: str, job: RunningJob, check) -> None:
-    from src.lib.postgresql.backup_reader import connect_brain, prepare_connection
-    from src.lib.postgresql.backup_writer import LOAD_ORDER, PostgresLoader
+def leave_out_unsupported(manifest: dict, skip_spreadsheets: bool) -> list[dict]:
+    unsupported = backup_storage().UNSUPPORTED_STREAMS
+    found = [
+        {"name": item["name"], "count": item["count"]}
+        for item in manifest["streams"]
+        if item["name"] in unsupported and item["count"]
+    ]
+    if found and not skip_spreadsheets:
+        raise BackupError(
+            "SPREADSHEETS_UNSUPPORTED",
+            "The archive holds spreadsheets, and this server cannot store them.",
+            "Import into a server with the PostgreSQL (light) profile to keep them, or "
+            "import again with skip_spreadsheets=true to leave them out.",
+            status_code=422,
+            details={item["name"]: item["count"] for item in found},
+        )
+    return found
 
-    streams = {item["name"]: item for item in repository.manifest(snapshot_id)["streams"]}
-    connection = connect_brain(brain_id)
-    try:
-        loader = PostgresLoader(connection)
-        loader.prepare(brain_id, set(streams))
-        prepare_connection(connection)
-        for name in LOAD_ORDER:
+
+def _load(repository: Repository, snapshot_id: str, brain_id: str, job: RunningJob, check) -> None:
+    storage = backup_storage()
+    streams = {
+        item["name"]
+        for item in repository.manifest(snapshot_id)["streams"]
+        if item["name"] not in storage.UNSUPPORTED_STREAMS
+    }
+    with storage.open_loader(brain_id, streams) as loader:
+        for name in storage.LOAD_ORDER:
             if name not in streams:
                 continue
             check()
             job.update(stage=f"loading {name}")
             loader.load(name, job.count(name, repository.read(snapshot_id, name)))
-            connection.commit()
-    finally:
-        connection.close()
 
 
 def _compare(repository: Repository, snapshot_id: str, brain_id: str) -> None:
-    from src.lib.postgresql.backup_reader import open_snapshot
-
+    storage = backup_storage()
     expected = {
         item["name"]: (item["count"], item["digest"])
         for item in repository.manifest(snapshot_id)["streams"]
+        if item["count"] and item["name"] not in storage.UNSUPPORTED_STREAMS
     }
-    with open_snapshot(brain_id) as snapshot:
+    with storage.open_snapshot(brain_id) as snapshot:
         found = {}
         for name, (kind, rows) in snapshot.streams().items():
             digest = repository.digest(kind, rows())
-            if digest["count"] or name in expected:
+            if digest["count"]:
                 found[name] = (digest["count"], digest["digest"])
         left_out = [item["name"] for item in snapshot.excluded if item["count"]]
     different = sorted(
@@ -192,22 +188,16 @@ def restore(
     job: RunningJob,
     check,
 ) -> None:
-    from src.core.instances import graph_adapter
     from src.core.read_replica.revision import bump_published_revision
     from src.core.saving.conflicts import invalidate_brain_conflict_detect_cache
-    from src.lib.postgresql.backup_database import begin_import, finish_import
-    from src.lib.postgresql.backup_writer import build_vector_indexes
-    from src.lib.postgresql.data import PostgreSQLDataClient
-    from src.lib.postgresql.networkx_client import NetworkXGraphClient
 
+    storage = backup_storage()
     require_free_name(brain_id)
-    pending = begin_import(brain_id, job.job["id"])
+    pending = storage.begin_import(brain_id, job.job["id"])
     try:
-        data = PostgreSQLDataClient()
-        data.create_brain(brain_id)
-        data.update_brain_settings(brain_id, conflict_detect=settings["conflict_detect"])
-    except psycopg2.errors.UniqueViolation as error:
-        finish_import(brain_id)
+        storage.create_brain(brain_id, settings)
+    except BrainExistsError as error:
+        storage.finish_import(brain_id)
         raise name_taken() from error
     except BaseException:
         discard_import(pending)
@@ -218,15 +208,11 @@ def restore(
         _compare(repository, snapshot_id, brain_id)
         check()
         job.update(stage="building indexes")
-        build_vector_indexes(brain_id)
-        graph = NetworkXGraphClient()
-        graph.rebuild_hub_bridge_index(brain_id)
-        graph.rebuild_topic_index(brain_id)
-        graph_adapter.graph._store.invalidate_brain(brain_id)
+        storage.build_indexes(brain_id)
         check()
         bump_published_revision(brain_id)
         invalidate_brain_conflict_detect_cache(brain_id)
-        finish_import(brain_id)
+        storage.finish_import(brain_id)
     except BaseException:
         try:
             discard_import(pending)
@@ -241,7 +227,7 @@ def run_import(job_id: str) -> None:
     with run_job(job_id) as job:
         if job is None:
             return
-        require_supported_profile()
+        backup_storage()
         brain_id = job.job["brain_id"]
         upload = job_folder(job_id) / "work" / UPLOAD_NAME
         repository = Repository(job_folder(job_id) / "work" / "repository")
@@ -252,6 +238,9 @@ def run_import(job_id: str) -> None:
             snapshot_id, settings = open_archive(repository, upload)
             upload.unlink()
             source = repository.manifest(snapshot_id)
+            left_out = leave_out_unsupported(
+                source, bool(job.job["options"].get("skip_spreadsheets"))
+            )
             loaded_id, embeddings = match_embeddings(
                 repository, snapshot_id, reembed=bool(job.job["options"].get("reembed")), job=job
             )
@@ -263,8 +252,11 @@ def run_import(job_id: str) -> None:
             "source_created_at": source["created_at"],
             "source_version": source["source"].get("version"),
             "records": {
-                item["name"]: item["count"] for item in repository.manifest(loaded_id)["streams"]
+                item["name"]: item["count"]
+                for item in repository.manifest(loaded_id)["streams"]
+                if item["name"] not in backup_storage().UNSUPPORTED_STREAMS
             },
+            "left_out": left_out,
             "embeddings": embeddings,
             "excluded": source["excluded"],
             "search_enabled": bool(config.search_enabled),

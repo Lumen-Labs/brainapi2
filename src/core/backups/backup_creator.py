@@ -11,27 +11,16 @@ from typing import Any, Iterator
 
 from brain_archive import Repository
 
-from src.config import config
 from src.constants.data import BRAIN_VERSION, Brain
 from src.core.backups.embeddings import current_embedding_model
 from src.core.backups.errors import BackupError
 from src.core.backups.fence import write_fence
 from src.core.backups.jobs import RunningJob, require_free_space, run_job
 from src.core.backups.locks import hold_brain_lock
+from src.core.backups.storage import backup_storage
 
 ARCHIVE_NAME = "archive.brain"
 PUBLICATION_WAIT_SECONDS = 600
-
-
-def require_supported_profile() -> None:
-    profile = (config.data_db, config.graph_db, config.vector_db)
-    if profile != ("postgresql", "networkx", "postgresql"):
-        raise BackupError(
-            "BACKUP_PROFILE_UNSUPPORTED",
-            "Export and import currently work only with the PostgreSQL (light) profile.",
-            "Use the volume backup tooling for this deployment.",
-            status_code=501,
-        )
 
 
 def file_digest(path: Path) -> str:
@@ -41,8 +30,7 @@ def file_digest(path: Path) -> str:
 
 @contextmanager
 def open_published_snapshot(brain_id: str) -> Iterator[Any]:
-    from src.lib.postgresql.backup_reader import open_snapshot
-
+    open_snapshot = backup_storage().open_snapshot
     if os.getenv("STAGED_INGESTION_ENABLED") != "1":
         with open_snapshot(brain_id) as snapshot:
             yield snapshot
@@ -78,6 +66,7 @@ def open_published_snapshot(brain_id: str) -> Iterator[Any]:
 def write_archive(brain: Brain, folder: Path, job: RunningJob) -> dict:
     from src.lib.postgresql.backup_codec import VECTOR_OWNERS
 
+    storage = backup_storage()
     repository = Repository(folder / "work")
     started = datetime.now(timezone.utc).isoformat()
     model = current_embedding_model()
@@ -92,13 +81,13 @@ def write_archive(brain: Brain, folder: Path, job: RunningJob) -> dict:
         }
         snapshot_id = repository.write_brain(
             streams,
-            source={"system": "brainapi", "version": BRAIN_VERSION, "profile": "postgresql"},
+            source={"system": "brainapi", "version": BRAIN_VERSION, "profile": storage.NAME},
             brain={
                 "name": brain.name_key,
                 "settings": {"conflict_detect": brain.conflict_detect},
             },
             consistency=lambda: {
-                "level": "snapshot",
+                "level": storage.CONSISTENCY,
                 "started_at": started,
                 "finished_at": datetime.now(timezone.utc).isoformat(),
             },
@@ -146,7 +135,7 @@ def run_export(job_id: str) -> None:
     with run_job(job_id) as job:
         if job is None:
             return
-        require_supported_profile()
+        backup_storage()
         brain_id = job.job["brain_id"]
         with hold_brain_lock(cache_adapter.cache.client, brain_id):
             brain = data_adapter.get_brain(name_key=brain_id)

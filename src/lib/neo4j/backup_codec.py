@@ -4,10 +4,15 @@ import json
 from functools import partial
 from typing import Any
 
-from src.core.backups.originals import keep_original, read_original
+from src.core.backups.originals import original_of, read_with_original
 from src.core.saving.validity import validity_props_from_mapping
 from src.core.verification.facts import is_reserved_verification_key
-from src.lib.neo4j.client import _neo4j_client, normalize_predicate, normalize_value
+from src.lib.neo4j.client import (
+    _jsonable_neo4j_value,
+    _neo4j_client,
+    normalize_predicate,
+    normalize_value,
+)
 from src.lib.postgresql.backup_codec import (
     ENGINE_KEY,
     decode_edge,
@@ -46,7 +51,8 @@ def _parsed(value: Any) -> Any:
     return parsed if isinstance(parsed, (dict, list)) else value
 
 
-def _read_node(uuid: str, labels: list[str], resolved: dict, stored: dict) -> dict:
+def _read_node(uuid: str, resolved: dict, state: tuple[list[str], dict]) -> dict:
+    labels, stored = state
     data = {key: value for key, value in stored.items() if key not in ("uuid", "name_key")}
     for key in NODE_TEXT_FIELDS:
         if key in data:
@@ -56,7 +62,8 @@ def _read_node(uuid: str, labels: list[str], resolved: dict, stored: dict) -> di
     return encode_node(uuid, dump_json(data), resolved)
 
 
-def _read_edge(identity: tuple[str, str, str, str], resolved: dict, stored: dict) -> dict:
+def _read_edge(uuid: str, resolved: dict, state: tuple[str, str, str, dict]) -> dict:
+    rel_type, source, target, stored = state
     values = {key: value for key, value in stored.items() if key not in ("uuid", "pred_key")}
     data = {
         key: value
@@ -69,24 +76,27 @@ def _read_edge(identity: tuple[str, str, str, str], resolved: dict, stored: dict
         data["v_id"] = properties["v_id"]
     if properties:
         data["properties"] = properties
-    return encode_edge((*identity, dump_json(data)), resolved)
+    return encode_edge((uuid, rel_type, source, target, dump_json(data)), resolved)
 
 
-def node_to_neo4j(record: dict) -> tuple[list[str], dict]:
+def node_to_neo4j(record: dict) -> tuple[list[str], dict, dict | None]:
     uuid, document = decode_node(record)
     data = json.loads(document)
     labels = sorted(set(_neo4j_client._clean_labels(record["labels"])))
     stored = _bind({key: value for key, value in data.items() if key not in ("uuid", "labels")})
     stored.update(uuid=uuid, name_key=normalize_value(record["name"]))
-    read = partial(_read_node, uuid, labels, _references(record))
-    return labels, keep_original(stored, record, read)
+    read = partial(_read_node, uuid, _references(record))
+    return labels, stored, original_of((labels, stored), record, read)
 
 
-def node_from_neo4j(labels: list[str], stored: dict, resolved: dict) -> dict:
-    return read_original(stored, partial(_read_node, stored["uuid"], labels, resolved))
+def node_from_neo4j(
+    labels: list[str], stored: dict, resolved: dict, original: dict | None = None
+) -> dict:
+    state = (sorted(labels), _jsonable_neo4j_value(stored))
+    return read_with_original(state, original, partial(_read_node, stored["uuid"], resolved))
 
 
-def edge_to_neo4j(record: dict) -> tuple[str, dict]:
+def edge_to_neo4j(record: dict) -> tuple[str, dict, dict | None]:
     uuid, rel_type, source, target, document = decode_edge(record)
     data = json.loads(document)
     properties = data.pop("properties", None)
@@ -97,12 +107,17 @@ def edge_to_neo4j(record: dict) -> tuple[str, dict]:
         stored.update(_bind({"properties": properties}))
     name = _neo4j_client._clean_labels([rel_type])[0]
     stored.update(uuid=uuid, pred_key=normalize_predicate(rel_type))
-    read = partial(_read_edge, (uuid, name, source, target), _references(record))
-    return name, keep_original(stored, record, read)
+    read = partial(_read_edge, uuid, _references(record))
+    return name, stored, original_of((name, source, target, stored), record, read)
 
 
 def edge_from_neo4j(
-    rel_type: str, source: str, target: str, stored: dict, resolved: dict
+    rel_type: str,
+    source: str,
+    target: str,
+    stored: dict,
+    resolved: dict,
+    original: dict | None = None,
 ) -> dict:
-    identity = (stored["uuid"], rel_type, source, target)
-    return read_original(stored, partial(_read_edge, identity, resolved))
+    state = (rel_type, source, target, _jsonable_neo4j_value(stored))
+    return read_with_original(state, original, partial(_read_edge, stored["uuid"], resolved))

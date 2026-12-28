@@ -194,7 +194,7 @@ def test_a_running_export_does_not_block_a_process_that_opens_the_brain_for_the_
         fresh = type(data)()
 
         def first_use():
-            fresh.get_text_chunks_by_ids(["chunk-1-0"], brain)
+            fresh.get_text_chunks_by_ids(["chunk-1-0"], brain_id=brain)
             graph.get_brain(brain)
             vectors.get_by_ids(["vector-ada"], "nodes", brain)
 

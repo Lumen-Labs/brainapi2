@@ -37,7 +37,10 @@ def test_backups_on_an_unsupported_profile_return_structured_501():
     install_error_handlers(app)
     app.include_router(system_router)
 
-    with patch("src.config.config.data_db", "mongo"):
+    with (
+        patch("src.config.config.data_db", "mongo"),
+        patch("src.config.config.graph_db", "networkx"),
+    ):
         response = TestClient(app).post("/system/brains/demo/create-backup")
 
     assert response.status_code == 501

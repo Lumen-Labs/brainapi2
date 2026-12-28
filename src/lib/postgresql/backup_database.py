@@ -1,20 +1,16 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Iterator, NamedTuple
+from typing import Iterator
 
 import psycopg2
 from psycopg2 import sql
 
 from src.config import config
+from src.core.backups.storage import PendingImport
 from src.lib.postgresql import _provisioning
 from src.lib.postgresql._naming import brain_db_name
 from src.lib.postgresql.backup_reader import ENGINE_STATE_TABLES
-
-
-class PendingImport(NamedTuple):
-    brain_id: str
-    job_id: str
 
 
 @contextmanager

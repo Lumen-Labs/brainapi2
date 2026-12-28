@@ -118,6 +118,10 @@ async def create_import(
         description="Allow embedding every text again when the archive uses another embedding model. "
         "Your embedding provider charges for this.",
     ),
+    skip_spreadsheets: bool = Query(
+        default=False,
+        description="Import without the archive's spreadsheets when this server cannot store them.",
+    ),
 ):
     """Create a brain from an archive. Send the .brain file as the raw request body."""
     declared = request.headers.get("content-length", "")
@@ -125,7 +129,13 @@ async def create_import(
     try:
         brain_id = await asyncio.to_thread(controller.prepare_import, brain_id, size)
         upload = await controller.receive_upload(request.stream())
-        return await asyncio.to_thread(controller.start_import, brain_id, reembed, upload)
+        return await asyncio.to_thread(
+            controller.start_import,
+            brain_id,
+            upload,
+            reembed=reembed,
+            skip_spreadsheets=skip_spreadsheets,
+        )
     except BackupError as error:
         return backup_error(request, error)
 
