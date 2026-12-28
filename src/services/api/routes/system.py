@@ -8,7 +8,7 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 -----
 """
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse
 from src.services.api.constants.requests import CreateBrainRequest, MergeBrainsRequest
 from src.services.api.controllers.system import (
@@ -19,6 +19,7 @@ from src.services.api.controllers.system import (
     get_brain_merge_service,
     get_brains_list as get_brains_list_controller,
     merge_brains as merge_brains_controller,
+    rotate_brain_pat as rotate_brain_pat_controller,
     start_conflict_key_backfill as start_conflict_key_backfill_controller,
 )
 from src.constants.data import Brain
@@ -26,6 +27,7 @@ from src.services.api.constants.responses import (
     BrainLifecycleResponse,
     ConflictKeyBackfillAcceptedResponse,
     MergeBrainsResponse,
+    RotateBrainPatResponse,
 )
 from src.services.api.errors import error_response
 from src.services.api.routes.backups import backups_router
@@ -42,6 +44,7 @@ system_router = APIRouter(prefix="/system", tags=["system"])
 
 @system_router.get(path="/brains-list", response_model=list[Brain])
 async def get_brains_list(
+    response: Response,
     include_pats: bool = Query(
         False,
         description=(
@@ -56,14 +59,16 @@ async def get_brains_list(
     returns the new PAT once. Self-host consoles and MaaS adapters that need
     keys must send the system token and this query flag.
     """
+    response.headers["Cache-Control"] = "no-store"
     return await get_brains_list_controller(include_pats=include_pats)
 
 
 @system_router.post(path="/brains", response_model=Brain)
-async def create_brain(request: CreateBrainRequest):
+async def create_brain(request: CreateBrainRequest, response: Response):
     """
     Create a new brain
     """
+    response.headers["Cache-Control"] = "no-store"
     return await create_new_brain_controller(request)
 
 
@@ -166,6 +171,60 @@ async def delete_brain(brain_id: str, request: Request):
 async def backfill_conflict_keys(brain_id: str):
     """Fill missing name_key/pred_key values. System PAT only."""
     return await start_conflict_key_backfill_controller(brain_id)
+
+
+@system_router.post(
+    path="/brains/{brain_id}/rotate-pat",
+    response_model=RotateBrainPatResponse,
+)
+async def rotate_brain_pat(brain_id: str, request: Request):
+    """Replace a brain's PAT, revoke the old one immediately, and return the new PAT once."""
+    try:
+        payload = await rotate_brain_pat_controller(
+            brain_id,
+            get_brain_lifecycle_service(),
+        )
+    except InvalidBrainIdError as error:
+        return error_response(
+            request,
+            status_code=400,
+            detail=str(error),
+            code="BRAIN_ID_INVALID",
+            message="The brain identifier is invalid.",
+            resolution="Use an alphanumeric brain ID that starts with a letter.",
+        )
+    except BrainNotFoundError as error:
+        return error_response(
+            request,
+            status_code=404,
+            detail=str(error),
+            code="BRAIN_NOT_FOUND",
+            message="The brain was not found.",
+            resolution="List brains and retry with an existing brain ID.",
+        )
+    except BrainLifecycleBusyError as error:
+        return error_response(
+            request,
+            status_code=409,
+            detail=str(error),
+            code="BRAIN_LIFECYCLE_BUSY",
+            message="Another lifecycle operation is already running.",
+            resolution="Wait for the current operation to finish, then retry.",
+        )
+    except BrainCleanupError as error:
+        return error_response(
+            request,
+            status_code=503,
+            detail="Credential cache invalidation failed.",
+            code="BRAIN_PAT_CACHE_INVALIDATION_FAILED",
+            message="The PAT was replaced but cached credentials could not be cleared.",
+            resolution="Read the new PAT from /system/brains-list?include_pats=true and retry rotation after checking cache health.",
+            extra={"failed_backends": error.failed_backends},
+        )
+    return JSONResponse(
+        content=payload,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @system_router.post(

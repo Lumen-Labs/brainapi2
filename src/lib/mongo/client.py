@@ -11,7 +11,8 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 import os
 from datetime import datetime
 from typing import Any, List, Optional, Tuple
-from pymongo import MongoClient as PyMongoClient
+from bson import ObjectId
+from pymongo import MongoClient as PyMongoClient, ReturnDocument
 from pymongo.database import Database
 from pymongo.collection import Collection
 from pymongo.errors import DuplicateKeyError
@@ -19,6 +20,9 @@ from src.adapters.interfaces.data import DataClient, SearchResult
 from src.config import config
 from src.constants.conflicts import FactConflict, conflict_from_document, conflict_to_document
 from src.constants.data import Brain, KGChanges, Observation, StructuredData, TextChunk
+
+from src.lib.brain_credentials import PURPOSE, protected_pat, recover_pat
+from src.utils.credential_cipher import CredentialCipher
 
 IMPORTS_COLLECTION = "brain_imports"
 
@@ -232,14 +236,28 @@ class MongoClient(DataClient):
         payload = dict(result)
         payload["id"] = str(result.get("_id") or result.get("id") or "")
         payload.pop("_id", None)
-        return Brain.model_validate(payload)
+        pat = recover_pat(
+            CredentialCipher(PURPOSE), payload["id"], payload["name_key"], payload,
+            payload.get("pat_digest"),
+        )
+        brain = Brain.model_validate({**payload, "pat": ""})
+        brain.pat = pat
+        return brain
 
     def create_brain(self, name_key: str, pat_scopes: list[str] | None = None) -> Brain:
         collection = self.get_collection("brains", config.mongo.system_database)
         brain = Brain(name_key=name_key, pat_scopes=list(pat_scopes or []))
-        brain_dict = brain.model_dump(mode="json", exclude={"id"})
-        result = collection.insert_one(brain_dict)
-        brain.id = str(result.inserted_id)
+        object_id = ObjectId()
+        brain.id = str(object_id)
+        collection.insert_one(
+            {
+                "_id": object_id,
+                **brain.model_dump(mode="json", exclude={"id", "pat"}),
+                **protected_pat(
+                    CredentialCipher(PURPOSE), brain.id, name_key, brain.pat
+                ),
+            }
+        )
         return brain
 
     def get_brain(self, name_key: str) -> Brain:
@@ -247,9 +265,43 @@ class MongoClient(DataClient):
         result = collection.find_one({"name_key": name_key})
         return self._brain_from_mongo_doc(result)
 
-    def get_brain_by_pat(self, pat: str) -> Brain | None:
+    def _brains_collection_indexed(self) -> Collection:
         collection = self.get_collection("brains", config.mongo.system_database)
-        result = collection.find_one({"pat": pat})
+        if not getattr(self, "_brain_indexes_ready", False):
+            collection.create_index("pat_digest")
+            collection.create_index("name_key")
+            self._brain_indexes_ready = True
+        return collection
+
+    def get_brain_by_pat(self, pat: str) -> Brain | None:
+        if not pat:
+            return None
+        collection = self._brains_collection_indexed()
+        digest = CredentialCipher(PURPOSE).fingerprint(pat)
+        result = collection.find_one({"pat_digest": digest})
+        if not result:
+            return None
+        return self._brain_from_mongo_doc(result)
+
+    def update_brain_pat(self, name_key: str, pat: str) -> Brain | None:
+        collection = self._brains_collection_indexed()
+        current = collection.find_one({"name_key": name_key})
+        if not current:
+            return None
+        # Authenticate the old record before replacing it, including on a misconfigured host.
+        brain = self._brain_from_mongo_doc(current)
+        replacement = protected_pat(CredentialCipher(PURPOSE), brain.id, name_key, pat)
+        result = collection.find_one_and_update(
+            {
+                "_id": current["_id"],
+                "name_key": name_key,
+                "pat_digest": current["pat_digest"],
+            },
+            {"$set": replacement},
+            return_document=ReturnDocument.AFTER,
+        )
+        if not result:
+            return None
         return self._brain_from_mongo_doc(result)
 
     def ping(self) -> None:

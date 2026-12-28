@@ -29,6 +29,9 @@ from src.constants.data import (
     TextChunk,
 )
 
+from src.lib.brain_credentials import PURPOSE, protected_pat, recover_pat
+from src.utils.credential_cipher import CredentialCipher, CredentialError
+
 from ._naming import (
     brain_db_name,
     brain_id_from_db_name,
@@ -60,6 +63,7 @@ CREATE TABLE IF NOT EXISTS data_brains (
     document JSONB NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE INDEX IF NOT EXISTS idx_data_brains_pat ON data_brains (pat);
 CREATE TABLE IF NOT EXISTS data_crawl_specs (
     brain_id TEXT PRIMARY KEY,
     enabled BOOLEAN NOT NULL DEFAULT TRUE,
@@ -353,6 +357,19 @@ CREATE TABLE IF NOT EXISTS data_ingest_group_meters (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 """
+
+
+def _registered_brain(row: dict) -> Brain:
+    document = row["document"]
+    if document.get("id") != row["id"] or document.get("name_key") != row["name_key"]:
+        raise CredentialError("Brain registry identity mismatch")
+    pat = recover_pat(
+        CredentialCipher(PURPOSE), row["id"], row["name_key"], document, row["pat"]
+    )
+    # Validate unrelated metadata before including a secret in the model.
+    brain = Brain.model_validate({**document, "pat": ""})
+    brain.pat = pat
+    return brain
 
 
 class PostgreSQLDataClient(DataClient):
@@ -835,7 +852,10 @@ class PostgreSQLDataClient(DataClient):
 
     def create_brain(self, name_key: str, pat_scopes: list[str] | None = None) -> Brain:
         brain = Brain(name_key=name_key, pat_scopes=list(pat_scopes or []))
-        document = brain.model_dump(mode="json")
+        # Keep the existing indexed pat column for keyed fingerprints only.
+        protected = protected_pat(CredentialCipher(PURPOSE), brain.id, name_key, brain.pat)
+        document = brain.model_dump(mode="json", exclude={"pat"})
+        document["pat_ciphertext"] = protected["pat_ciphertext"]
         with self._system_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -846,7 +866,7 @@ class PostgreSQLDataClient(DataClient):
                     (
                         brain.id,
                         brain.name_key,
-                        brain.pat,
+                        protected["pat_digest"],
                         json.dumps(document, default=str),
                     ),
                 )
@@ -858,25 +878,53 @@ class PostgreSQLDataClient(DataClient):
         with self._system_connection() as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 cur.execute(
-                    "SELECT document FROM data_brains WHERE name_key = %s",
+                    "SELECT id, name_key, pat, document FROM data_brains WHERE name_key = %s",
                     (name_key,),
                 )
                 row = cur.fetchone()
         if not row:
             return None
-        return Brain.model_validate(row["document"])
+        return _registered_brain(row)
 
-    def get_brain_by_pat(self, pat: str) -> Optional[Brain]:
+    def update_brain_pat(self, name_key: str, pat: str) -> Optional[Brain]:
         with self._system_connection() as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 cur.execute(
-                    "SELECT document FROM data_brains WHERE pat = %s",
-                    (pat,),
+                    "SELECT id, name_key, pat, document FROM data_brains WHERE name_key = %s FOR UPDATE",
+                    (name_key,),
+                )
+                current = cur.fetchone()
+                if not current:
+                    return None
+                brain = _registered_brain(current)
+                protected = protected_pat(CredentialCipher(PURPOSE), brain.id, name_key, pat)
+                cur.execute(
+                    """
+                    UPDATE data_brains
+                    SET pat = %s,
+                        document = jsonb_set(document, '{pat_ciphertext}', to_jsonb(%s::text))
+                    WHERE id = %s
+                    RETURNING id, name_key, pat, document
+                    """,
+                    (protected["pat_digest"], protected["pat_ciphertext"], brain.id),
+                )
+                updated = _registered_brain(cur.fetchone())
+            conn.commit()
+        return updated
+
+    def get_brain_by_pat(self, pat: str) -> Optional[Brain]:
+        if not pat:
+            return None
+        with self._system_connection() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    "SELECT id, name_key, pat, document FROM data_brains WHERE pat = %s",
+                    (CredentialCipher(PURPOSE).fingerprint(pat),),
                 )
                 row = cur.fetchone()
         if not row:
             return None
-        return Brain.model_validate(row["document"])
+        return _registered_brain(row)
 
     def ping(self) -> None:
         from src.lib.postgresql._provisioning import ping_system_database
@@ -886,9 +934,9 @@ class PostgreSQLDataClient(DataClient):
     def get_brains_list(self) -> List[Brain]:
         with self._system_connection() as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute("SELECT document FROM data_brains")
+                cur.execute("SELECT id, name_key, pat, document FROM data_brains")
                 rows = cur.fetchall()
-        registered = [Brain.model_validate(row["document"]) for row in rows]
+        registered = [_registered_brain(row) for row in rows]
         by_key = {brain.name_key: brain for brain in registered}
         known_db_names = {
             brain_db_name(brain.name_key) for brain in registered
@@ -908,7 +956,7 @@ class PostgreSQLDataClient(DataClient):
             if not suffix or is_internal_brain_db_suffix(suffix):
                 continue
             if suffix not in by_key:
-                by_key[suffix] = Brain(name_key=suffix)
+                by_key[suffix] = Brain(name_key=suffix, pat="")
 
         return sorted(by_key.values(), key=lambda brain: brain.name_key)
 
@@ -930,15 +978,16 @@ class PostgreSQLDataClient(DataClient):
                         true
                     )
                     WHERE name_key = %s
-                    RETURNING document
+                    RETURNING id, name_key, pat, document
                     """,
                     (mode, name_key),
                 )
                 row = cur.fetchone()
+                if not row:
+                    raise KeyError(name_key)
+                brain = _registered_brain(row)
             conn.commit()
-        if not row:
-            raise KeyError(name_key)
-        return Brain.model_validate(row["document"])
+        return brain
 
     def set_conflict_keys_backfill(
         self, name_key: str, *, status: str
@@ -958,15 +1007,16 @@ class PostgreSQLDataClient(DataClient):
                         true
                     )
                     WHERE name_key = %s
-                    RETURNING document
+                    RETURNING id, name_key, pat, document
                     """,
                     (marker, name_key),
                 )
                 row = cur.fetchone()
+                if not row:
+                    raise KeyError(name_key)
+                brain = _registered_brain(row)
             conn.commit()
-        if not row:
-            raise KeyError(name_key)
-        return Brain.model_validate(row["document"])
+        return brain
 
     def clear_brain_data(self, brain_id: str) -> None:
         clear_brain_database(brain_id)

@@ -172,6 +172,9 @@ class DataAdapter:
         """
         return self.data.get_brain(name_key=name_key)
 
+    def update_brain_pat(self, name_key: str, pat: str) -> Brain | None:
+        return self.data.update_brain_pat(name_key=name_key, pat=pat)
+
     def get_brain_by_pat(self, pat: str) -> Brain | None:
         """
         Get a brain from the data client by its PAT.
