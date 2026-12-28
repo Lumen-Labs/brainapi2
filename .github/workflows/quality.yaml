@@ -64,6 +64,11 @@ jobs:
           uv lock --check
       - run: poetry install
       - run: poetry run python -m compileall -q src tests deploy/backup_restore.py
+      - name: Use one credential key for every step that shares the databases
+        run: |
+          key="$(openssl rand -base64 32)"
+          echo "::add-mask::$key"
+          echo "BRAIN_PAT_ENCRYPTION_KEY=$key" >> "$GITHUB_ENV"
       - run: poetry run pytest -q
         env:
           PROGRESSIVE_POSTGRES_TEST_URI: postgresql://postgres:pipeline-test-only@localhost:5432/postgres
