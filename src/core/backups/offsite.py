@@ -36,7 +36,17 @@ def require_https(url: str) -> str:
     return url
 
 
+def _hide_signatures(record: logging.LogRecord) -> bool:
+    if isinstance(record.args, tuple):
+        record.args = tuple(
+            item.copy_with(query=None) if isinstance(item, httpx.URL) else item
+            for item in record.args
+        )
+    return True
+
+
 def open_client() -> httpx.Client:
+    logging.getLogger("httpx").addFilter(_hide_signatures)
     return httpx.Client(timeout=TIMEOUT, follow_redirects=False)
 
 

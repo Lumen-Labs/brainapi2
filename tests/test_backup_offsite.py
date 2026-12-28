@@ -147,6 +147,14 @@ def test_a_refused_token_stops_at_once(folder, storage):
     assert (caught.value.code, storage.asked) == ("BACKUP_REFUSED", 1)
 
 
+def test_signed_links_stay_out_of_the_logs(caplog):
+    with caplog.at_level("INFO", logger="httpx"), offsite.open_client() as client:
+        client._transport = httpx.MockTransport(lambda request: httpx.Response(200))
+        client._mounts = {}
+        client.put("https://storage.test/objects/a?X-Amz-Signature=secret")
+    assert "storage.test/objects/a" in caplog.text and "secret" not in caplog.text
+
+
 @pytest.mark.parametrize("url", ["http://dashboard.test/links", "file:///etc/passwd", "https://", ""])
 def test_only_https_addresses_are_used(url):
     with pytest.raises(BackupError) as caught:
