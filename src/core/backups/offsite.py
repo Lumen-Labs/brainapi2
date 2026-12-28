@@ -225,7 +225,8 @@ def back_up(job: RunningJob, destination: Destination, brain_ids: list[str] | No
         members, source={"system": "brainapi", "version": BRAIN_VERSION}
     )
     sent += destination.upload(repository.root, [f"snapshots/{backup_id}.json"])
-    repository.prune([member["snapshot"] for member in members])
+    kept = latest_snapshots(repository)
+    repository.prune([snapshot for brain, snapshot in kept.items() if brain in existing])
     return {
         "snapshot": backup_id,
         "members": members,

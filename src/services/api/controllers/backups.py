@@ -105,6 +105,7 @@ def start_backup(links_url: str, token: str, brains: list[str] | None) -> dict:
 
     require_backup_support()
     require_https(links_url)
+    jobs.require_disk_headroom()
     if brains is not None:
         brains = [checked_brain_id(brain) for brain in brains]
     for job in jobs.list_jobs():
