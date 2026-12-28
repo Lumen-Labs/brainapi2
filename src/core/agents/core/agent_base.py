@@ -491,6 +491,28 @@ class MessagesDict(TypedDict):
     messages: list[AgentMessage]
 
 
+_MAX_REPEATED_TOOL_CALLS = 5
+_MAX_TOOL_LOOP_ITERATIONS = 50
+_GENERATION_LOOP_MAX_RETRIES = 2
+
+
+def _detect_generation_loop(
+    text: str, min_chunk: int = 50, min_repeats: int = 3
+) -> Optional[str]:
+    if not text or len(text) < min_chunk * min_repeats:
+        return None
+    for start in range(0, min(len(text) // 2, 500), 10):
+        end = start + min_chunk
+        if end > len(text):
+            break
+        chunk = text[start:end]
+        if text.count(chunk) >= min_repeats:
+            second = text.find(chunk, start + len(chunk))
+            if second > start:
+                return text[:second].strip()
+    return None
+
+
 class AgentBase:
     model: BaseChatModel
     system_prompt: str
@@ -619,6 +641,28 @@ class AgentBase:
 
     def _call_tool(self, tool: BaseTool, input: Any):
         normalized = self._normalize_tool_input(tool, input)
+        history = getattr(self, "_tool_call_history", None)
+        if history is not None:
+            try:
+                key = (tool.name, json.dumps(normalized, sort_keys=True, default=str))
+            except (TypeError, ValueError):
+                key = (tool.name, str(normalized))
+            history.append(key)
+            if len(history) >= _MAX_REPEATED_TOOL_CALLS and all(
+                k == history[-1] for k in history[-_MAX_REPEATED_TOOL_CALLS:]
+            ):
+                if self.debug:
+                    print(
+                        f"[DEBUG (agent_base)]: Repetitive tool call detected for {tool.name}, skipping"
+                    )
+                self._repetitive_tool_detected = True
+                return (
+                    f"SYSTEM: Repetitive tool call detected. "
+                    f"'{tool.name}' has been called {_MAX_REPEATED_TOOL_CALLS} times "
+                    f"consecutively with identical arguments and succeeded each time. "
+                    f"Do NOT call this tool again with the same arguments. "
+                    f"Move on to a different step or provide your final answer."
+                )
         if self.debug:
             print(
                 f"[DEBUG (agent_base)]: calling tool {tool.name} with input: {normalized}"
@@ -712,6 +756,9 @@ class AgentBase:
         )
         self.messages.extend(messages)
         tool_call_id_counter = 0
+        self._tool_call_history = []
+        self._repetitive_tool_detected = False
+        self._generation_loop_count = 0
 
         if self.debug:
             tags = (config or {}).get("tags", [])
@@ -724,7 +771,14 @@ class AgentBase:
 
         n_message = None
         structured_response = None
+        _outer_iterations = 0
         while True:
+            _outer_iterations += 1
+            if _outer_iterations > _MAX_TOOL_LOOP_ITERATIONS or self._repetitive_tool_detected:
+                if self.debug:
+                    reason = "repetitive tool calls" if self._repetitive_tool_detected else "max iterations"
+                    print(f"[DEBUG (agent_base)]: Breaking outer loop: {reason}")
+                break
             _did_retry_recovered_tool_call = False
             while n_message is None:
                 _did_retry_unknown_finish = False
@@ -743,6 +797,14 @@ class AgentBase:
                     if reasoning:
                         print("[DEBUG (agent_base)]: Reasoning: ", reasoning)
                 n_message = raw_content
+                _loop_text = _detect_generation_loop(n_message)
+                if _loop_text is not None:
+                    n_message = _loop_text
+                    raw_content = _loop_text
+                    self._generation_loop_count += 1
+                    if self._generation_loop_count >= _GENERATION_LOOP_MAX_RETRIES:
+                        self._repetitive_tool_detected = True
+                        break
                 tool_call_id = (
                     _get_first_tool_call_id(_n_message)
                     or f"call_{tool_call_id_counter}"
@@ -889,7 +951,16 @@ class AgentBase:
                     )
                     tool_call_id_counter += 1
                     _did_retry_recovered_next_tool_call = False
+                    _inner_iterations = 0
                     while True:
+                        _inner_iterations += 1
+                        if _inner_iterations > _MAX_TOOL_LOOP_ITERATIONS or self._repetitive_tool_detected:
+                            if self.debug:
+                                reason = "repetitive tool calls" if self._repetitive_tool_detected else "max iterations"
+                                print(f"[DEBUG (agent_base)]: Breaking inner loop: {reason}")
+                            if n_message is None:
+                                n_message = ""
+                            break
                         _next_attempts = 3
                         for _next_attempt in range(_next_attempts):
                             next_response = self.model.invoke(self.messages, config)
@@ -910,6 +981,14 @@ class AgentBase:
                                 if isinstance(next_response, dict)
                                 else getattr(next_response, "content", None)
                             )
+                            _loop_text = _detect_generation_loop(next_content)
+                            if _loop_text is not None:
+                                next_content = _loop_text
+                                self._generation_loop_count += 1
+                                if self._generation_loop_count >= _GENERATION_LOOP_MAX_RETRIES:
+                                    self._repetitive_tool_detected = True
+                                    n_message = next_content
+                                    break
                             next_tool_call_id = (
                                 _get_first_tool_call_id(next_response)
                                 or f"call_{tool_call_id_counter}"
