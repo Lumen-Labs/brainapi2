@@ -185,6 +185,7 @@ def _restore_references(data: dict, engine: dict) -> None:
     for reference in engine.get("vectors", ()):
         holder = data
         for key in reference["path"][:-1]:
+            holder[key] = dict(holder[key])
             holder = holder[key]
         number = vector_row_id(reference["id"])
         holder[reference["path"][-1]] = str(number) if reference["text"] else number
