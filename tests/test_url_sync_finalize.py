@@ -26,6 +26,16 @@ class Manifest:
         return deepcopy(self.document)
 
     def update_one(self, query, update):
+        if "finalize_owner" in query:
+            matched = self.document.get("finalize_owner") == query["finalize_owner"]
+            if matched:
+                self.document.update(update["$set"])
+            return SimpleNamespace(matched_count=int(matched))
+        if "$or" in query:
+            now = query["$or"][1]["finalize_lease_until"]["$lt"]
+            if self.document.get("finalize_lease_until", 0) >= now:
+                return SimpleNamespace(matched_count=0)
+            query = {key: value for key, value in query.items() if key != "$or"}
         assert query == {"_id": "import", "sync.state": "planned"}
         if self.document["sync"]["state"] != "planned":
             return SimpleNamespace(matched_count=0)
