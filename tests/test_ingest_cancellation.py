@@ -117,6 +117,23 @@ def test_expired_staging_claim_can_be_redispatched(run, monkeypatch):
     assert staging.complete_unit("brain", "staged", unit, second, "current")
 
 
+def test_staged_worker_can_renew_a_delayed_claim_before_takeover(run, monkeypatch):
+    from src.core.saving import ingest_staging as staging
+
+    now = 1000
+    monkeypatch.setattr(staging, "time", lambda: now)
+    staging.create_run("brain", "staged")
+    unit = staging.register_unit("brain", "staged", "page:1", {"task": "page"})
+    attempt = staging.claim_unit("brain", "staged", unit)
+
+    now += staging.CLAIM_SECONDS + 1
+    assert staging.pending_dispatches("brain", "staged")
+    assert staging.renew_claim("brain", "staged", unit, attempt)
+    assert not staging.pending_dispatches("brain", "staged")
+    assert staging.claim_unit("brain", "staged", unit) is None
+    assert staging.complete_unit("brain", "staged", unit, attempt, "result")
+
+
 @pytest.mark.parametrize(("mode", "status"), [
     ("keep_saved", "publishing"), ("rollback", "discarding"),
 ])

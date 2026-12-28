@@ -326,7 +326,7 @@ def claim_unit(brain_id, root_id, unit_id):
 def renew_claim(brain_id, root_id, unit_id, token):
     def renew(unit):
         now = time()
-        if unit.get("token") != token or unit["expires_at"] <= now:
+        if unit["state"] != "running" or unit.get("token") != token:
             return None
         return {**unit, "expires_at": now + CLAIM_SECONDS}
 
