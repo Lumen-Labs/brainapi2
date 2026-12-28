@@ -34,6 +34,11 @@ Starting the light or heavy Compose files does not by itself change those terms.
 
 ## Quick start
 
+Set `BRAIN_PAT_ENCRYPTION_KEY` to a persistent, deployment-specific secret containing
+32 random bytes in standard base64. Use the same key across API, MCP, workers and
+restore operations. For an existing installation, follow the [offline upgrade
+instructions](../docs/brain-pat-storage.md) before starting this image.
+
 The heavy profile uses Neo4j Enterprise (`neo4j:5.26.16-enterprise`) because each brain is a Neo4j database. Set `NEO4J_ACCEPT_LICENSE_AGREEMENT` to `yes` or `eval` only if you hold a Neo4j licence; Compose refuses to start when it is unset. Community is not a drop-in replacement for this profile.
 
 ```bash

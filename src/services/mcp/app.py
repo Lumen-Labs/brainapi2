@@ -19,6 +19,7 @@ disable_langchain_tracing()
 from src.lib.tracing.middleware import TraceMiddleware
 from src.lib.tracing.runtime import start_runtime_monitoring, stop_runtime_monitoring
 from src.services.mcp.errors import DatabaseOutageMiddleware
+from src.services.mcp.scoped import ScopedTransport, scoped_app
 from src.services.mcp.main import (
     auth_principal_var,
     auth_scopes_var,
@@ -113,7 +114,7 @@ _mcp_app = mcp.streamable_http_app()
 @asynccontextmanager
 async def _lifespan(app):
     start_runtime_monitoring("brainapi-mcp")
-    async with _mcp_app.router.lifespan_context(app):
+    async with _mcp_app.router.lifespan_context(app), scoped_app.router.lifespan_context(app):
         try:
             yield
         finally:
@@ -225,6 +226,7 @@ app = Starlette(
     middleware=[
         Middleware(TraceMiddleware, service_name="brainapi-mcp"),
         Middleware(DatabaseOutageMiddleware),
+        Middleware(ScopedTransport),
         Middleware(AuthContextMiddleware),
     ],
     lifespan=_lifespan,

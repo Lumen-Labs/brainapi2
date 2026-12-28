@@ -129,6 +129,11 @@ class DataClient(ABC):
         raise NotImplementedError("get_brain method not implemented")
 
     @abstractmethod
+    def update_brain_pat(self, name_key: str, pat: str) -> Optional[Brain]:
+        """Replace only the registered PAT, preserving scopes and metadata."""
+        raise NotImplementedError
+
+    @abstractmethod
     def get_brain_by_pat(self, pat: str) -> Optional[Brain]:
         """
         Get a brain from the data client by its PAT.

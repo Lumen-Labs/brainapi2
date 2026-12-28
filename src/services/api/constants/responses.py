@@ -71,6 +71,13 @@ class BrainLifecycleResponse(BaseModel):
     cleared_backends: list[str]
 
 
+class RotateBrainPatResponse(BaseModel):
+    id: str
+    name_key: str
+    pat: str
+    rotated_at: str
+
+
 class StringListResponse(RootModel[list[str]]):
     pass
 

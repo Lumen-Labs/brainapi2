@@ -1,7 +1,8 @@
 import base64
+import hashlib
 import hmac
 import json
-import logging
+from functools import cached_property
 import re
 import secrets
 import time
@@ -23,8 +24,8 @@ from mcp.server.auth.provider import (
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
-logger = logging.getLogger(__name__)
-_FERNET_PREFIX = "gAAAAA"
+from src.lib.oauth_credentials import OAuthStorage
+from src.utils.credential_cipher import CredentialError
 
 
 class BrainapiMcpOAuthProvider(
@@ -74,22 +75,13 @@ class BrainapiMcpOAuthProvider(
             self._credential_cipher = Fernet(base64.urlsafe_b64encode(key))
         if chatgpt_only and self._credential_cipher is None:
             raise ValueError("Hosted MCP OAuth needs a credential encryption secret")
-        if self._credential_cipher:
-            self.purge_plaintext_pats()
 
     def _store_pat(self, key: str, pat: str, ttl: int | None) -> None:
         value = self._credential_cipher.encrypt(pat.encode()).decode() if self._credential_cipher else pat
         self._set_text(key, value, ttl)
 
-    def _as_text(self, value: bytes | str | None) -> str | None:
-        if value is None:
-            return None
-        if isinstance(value, bytes):
-            return value.decode("utf-8")
-        return value
-
     def _decode_pat(self, value: bytes | str | None, *, key: str | None = None) -> str | None:
-        text = self._as_text(value)
+        text = self._ascii(value) if value else None
         if not text:
             return None
         if self._credential_cipher:
@@ -97,76 +89,46 @@ class BrainapiMcpOAuthProvider(
                 return self._credential_cipher.decrypt(text).decode()
             except InvalidToken:
                 if key:
-                    self._drop_undecryptable_pat(key)
+                    self._redis.delete(key)
                 return None
         return text
 
     def _load_pat(self, key: str) -> str | None:
         return self._decode_pat(self._get_text(key), key=key)
 
-    def _drop_undecryptable_pat(self, key: str) -> None:
-        token = key.rsplit(":", 1)[-1]
-        if key.startswith(self._key("access_pat", "")):
-            at = self._get_model(self._access_key(token), AccessToken)
-            self._delete_access_token(token, at.client_id if at else None)
-        elif key.startswith(self._key("refresh_pat", "")):
-            self._redis.delete(key, self._refresh_key(token))
-        elif key.startswith(self._key("code_pat", "")):
-            self._redis.delete(key, self._auth_code_key(token))
-        else:
-            self._redis.delete(key)
+    def _grant_allowed(self, pat: str | None, scopes: list[str]) -> bool:
+        # A rotated PAT or removed permission must also invalidate delegated access.
+        if not pat:
+            return False
+        if self._pat_scope_resolver is None:
+            return bool(self._pat_verifier(pat))
+        current = self._pat_scope_resolver(pat)
+        return bool(current) and set(scopes).issubset(current)
 
-    def _scan_keys(self, pattern: str):
-        scan = getattr(self._redis, "scan", None)
-        if not callable(scan):
-            return
-        cursor = 0
-        while True:
-            cursor, keys = scan(cursor, match=pattern, count=200)
-            for key in keys:
-                text = self._as_text(key)
-                if text:
-                    yield text
-            if cursor in (0, "0", b"0"):
-                break
+    @cached_property
+    def _cipher(self) -> OAuthStorage:
+        return OAuthStorage()
 
-    def purge_plaintext_pats(self) -> int:
-        if self._credential_cipher is None:
-            return 0
-        removed = 0
-        for kind, companion in (
-            ("access_pat", "access"),
-            ("refresh_pat", "refresh"),
-            ("code_pat", "auth_code"),
-        ):
-            for key in self._scan_keys(self._key(kind, "*")):
-                raw = self._get_text(key)
-                if raw is None or raw.startswith(_FERNET_PREFIX):
-                    continue
-                token = key.rsplit(":", 1)[-1]
-                if kind == "access_pat":
-                    at = self._get_model(self._access_key(token), AccessToken)
-                    self._delete_access_token(token, at.client_id if at else None)
-                else:
-                    self._redis.delete(key, self._key(companion, token))
-                removed += 1
-        if removed:
-            logger.info("Removed %s leftover plaintext MCP PAT records", removed)
-        return removed
+    def _key(self, kind: str, identifier: str) -> str:
+        return self._cipher.key(kind, identifier)
 
-    def _key(self, *parts: str) -> str:
-        return "mcp:oauth:" + ":".join(parts)
+    @staticmethod
+    def _ascii(value: str | bytes) -> str:
+        try:
+            return value.decode("ascii") if isinstance(value, bytes) else value
+        except UnicodeDecodeError:
+            raise CredentialError("Invalid OAuth storage record") from None
 
-    def _get_text(self, key: str) -> str | None:
-        value = self._redis.get(key)
+    def _get_text(self, key: str, *, consume: bool = False) -> str | None:
+        value = self._redis.getdel(key) if consume else self._redis.get(key)
         if value is None:
             return None
-        if isinstance(value, bytes):
-            return value.decode("utf-8")
-        return value
+        return self._cipher.open(self._ascii(value), key)
 
     def _set_text(self, key: str, value: str, ttl: int | None = None) -> None:
-        self._redis.set(key, value, **({"ex": ttl} if ttl else {}))
+        self._redis.set(
+            key, self._cipher.seal(value, key), **({"ex": ttl} if ttl else {})
+        )
 
     def _set_model(self, key: str, value, ttl: int | None = None) -> None:
         if hasattr(value, "model_dump_json"):
@@ -211,20 +173,24 @@ class BrainapiMcpOAuthProvider(
         self, client_id: str, access_token: str, ttl: int
     ) -> None:
         key = self._client_access_key(client_id)
-        self._redis.sadd(key, access_token)
+        # Keep individual revocation possible without deterministic encryption.
+        field, value = self._cipher.access_member(key, access_token)
+        self._redis.hset(key, field, value)
         self._redis.expire(key, ttl)
 
     def _client_access_tokens(self, client_id: str) -> list[str]:
-        values = self._redis.smembers(self._client_access_key(client_id))
+        key = self._client_access_key(client_id)
         return [
-            value.decode("utf-8") if isinstance(value, bytes) else value
-            for value in values
+            self._cipher.open(self._ascii(value), f"{key}:{self._ascii(field)}")
+            for field, value in self._redis.hgetall(key).items()
         ]
 
     def _delete_access_token(self, token: str, client_id: str | None = None) -> None:
         self._redis.delete(self._access_key(token), self._access_pat_key(token))
         if client_id:
-            self._redis.srem(self._client_access_key(client_id), token)
+            self._redis.hdel(
+                self._client_access_key(client_id), self._cipher.fingerprint(token)
+            )
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         return self._get_model(self._client_key(client_id), OAuthClientInformationFull)
@@ -257,7 +223,7 @@ class BrainapiMcpOAuthProvider(
         if not re.fullmatch(r"[A-Za-z0-9_-]{43}", request_id):
             return None
         key = self._key("consent", request_id)
-        value = self._redis.getdel(key) if consume else self._get_text(key)
+        value = self._get_text(key, consume=consume)
         return json.loads(value) if value else None
 
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
@@ -303,8 +269,8 @@ class BrainapiMcpOAuthProvider(
     ) -> OAuthToken:
         self._redis.delete(self._auth_code_key(authorization_code.code))
         code_pat_key = self._code_pat_key(authorization_code.code)
-        brainpat = self._decode_pat(self._redis.getdel(code_pat_key), key=code_pat_key)
-        if not brainpat:
+        brainpat = self._decode_pat(self._get_text(code_pat_key, consume=True), key=code_pat_key)
+        if not self._grant_allowed(brainpat, authorization_code.scopes):
             raise TokenError(error="invalid_grant", error_description="missing credentials")
 
         access = secrets.token_urlsafe(32)
@@ -354,9 +320,9 @@ class BrainapiMcpOAuthProvider(
         scopes: list[str],
     ) -> OAuthToken:
         refresh_pat_key = self._refresh_pat_key(refresh_token.token)
-        brainpat = self._decode_pat(self._redis.getdel(refresh_pat_key), key=refresh_pat_key)
+        brainpat = self._decode_pat(self._get_text(refresh_pat_key, consume=True), key=refresh_pat_key)
         self._redis.delete(self._refresh_key(refresh_token.token))
-        if not brainpat:
+        if not self._grant_allowed(brainpat, scopes) or not set(scopes).issubset(refresh_token.scopes):
             raise TokenError(error="invalid_grant", error_description="refresh token not found")
 
         client_id = client.client_id or ""
@@ -420,7 +386,7 @@ class BrainapiMcpOAuthProvider(
             return None
         if at.resource != self._resource_server_url:
             return None
-        if self._credential_cipher and not self._load_pat(self._access_pat_key(token)):
+        if not self._grant_allowed(self._load_pat(self._access_pat_key(token)), at.scopes):
             self._delete_access_token(token, at.client_id)
             return None
         return at
@@ -451,12 +417,10 @@ class BrainapiMcpOAuthProvider(
         if at.resource != self._resource_server_url:
             return {"active": False}
         pat = self._load_pat(self._access_pat_key(token))
-        if self._credential_cipher and not pat:
+        if not self._grant_allowed(pat, at.scopes):
             self._delete_access_token(token, at.client_id)
             return {"active": False}
-        if not pat:
-            return {"active": False}
-        return {"active": True, "token_type": "oauth", "pat": pat}
+        return {"active": True, "pat_hash": hashlib.sha256(pat.encode()).hexdigest()}
 
     def issue_auth_code(
         self,

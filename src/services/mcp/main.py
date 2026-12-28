@@ -381,27 +381,45 @@ def _traverse_graph_sync(
 ) -> Any:
     try:
         _require_brain_access(brain_id)
-        if direction not in {"in", "out", "both"}:
-            raise McpToolError("Error: direction must be in, out, or both")
-        with verification_scope(include_rejected=include_rejected):
-            result = graph_adapter.traverse_graph(
-                brain_id=brain_id,
-                start_uuid=start_uuid or None,
-                start_name=start_name or None,
-                start_labels=start_labels,
-                depth=depth,
-                rel_types=rel_types,
-                node_labels=node_labels,
-                direction=direction,
-                limit=limit,
-            )
-        if isinstance(result, dict) and isinstance(result.get("hops"), list):
-            result["invalidated"] = invalidated_hops(result["hops"])
-        return json.dumps(result, default=str)
+        return _traversal_data(
+            brain_id, start_uuid, start_name, start_labels, depth, rel_types,
+            node_labels, direction, limit, include_rejected,
+        )
     except McpToolError:
         raise
     except Exception as e:
         raise McpToolError(f"Error traversing graph: {e}") from e
+
+
+def _traversal_data(
+    brain_id: str,
+    start_uuid: str,
+    start_name: str,
+    start_labels: list[str] | None,
+    depth: int,
+    rel_types: list[str] | None,
+    node_labels: list[str] | None,
+    direction: str,
+    limit: int,
+    include_rejected: bool = False,
+) -> Any:
+    if direction not in {"in", "out", "both"}:
+        raise McpToolError("Error: direction must be in, out, or both")
+    with verification_scope(include_rejected=include_rejected):
+        result = graph_adapter.traverse_graph(
+            brain_id=brain_id,
+            start_uuid=start_uuid or None,
+            start_name=start_name or None,
+            start_labels=start_labels,
+            depth=depth,
+            rel_types=rel_types,
+            node_labels=node_labels,
+            direction=direction,
+            limit=limit,
+        )
+    if isinstance(result, dict) and isinstance(result.get("hops"), list):
+        result["invalidated"] = invalidated_hops(result["hops"])
+    return json.dumps(result, default=str)
 
 
 @mcp.tool()
@@ -502,78 +520,87 @@ def _search_semantically_sync(
 ) -> Any:
     try:
         _require_brain_access(brain_id)
-        from src.core.saving.validity import (
-            InvalidAsOf,
-            VALIDITY_UNKNOWN,
-            VALIDITY_VALID,
-            dedupe_unknown_items,
-            format_instant,
-            optional_instant,
-            predicate_validity_status,
-            unknown_fact,
-            unknown_relationship_id,
-        )
-        from src.services.api.constants.requests import jsonable_graph_value
-
-        try:
-            as_of_dt = optional_instant(as_of)
-        except InvalidAsOf as exc:
-            raise McpToolError(f"Error: {exc}") from exc
-        query_embedding = embeddings_adapter.embed_text(query)
-        data_vectors = vector_search.search_nodes(
-            query_embedding.embeddings,
-            brain_id=brain_id,
-            k=5,
-        )
-        as_of_stamp = format_instant(as_of_dt) if as_of_dt is not None else None
-        seed_uuids = [v.metadata.get("uuid") for v in data_vectors]
-        with verification_scope(include_rejected=include_rejected):
-            try:
-                triplets = graph_adapter.get_event_centric_neighbors(
-                    seed_uuids, brain_id=brain_id, as_of=as_of_stamp
-                )
-            except TypeError:
-                triplets = graph_adapter.get_event_centric_neighbors(
-                    seed_uuids, brain_id=brain_id
-                )
-        if as_of_dt is None:
-            return triplets
-        kept = []
-        unknown_items: list[dict[str, Any]] = []
-        for triple in triplets or []:
-            if not isinstance(triple, (list, tuple)) or len(triple) < 4:
-                kept.append(triple)
-                continue
-            rel = triple[1]
-            rel2 = triple[3]
-            status_r = predicate_validity_status(rel, as_of_dt)
-            status_r2 = predicate_validity_status(rel2, as_of_dt)
-            if status_r == VALIDITY_UNKNOWN or status_r2 == VALIDITY_UNKNOWN:
-                unknown_items.append(
-                    unknown_fact(
-                        target="relationship",
-                        item_id=unknown_relationship_id(
-                            rel, rel2, status_r, status_r2
-                        ),
-                        payload=jsonable_graph_value(triple),
-                    )
-                )
-                continue
-            if status_r != VALIDITY_VALID or status_r2 != VALIDITY_VALID:
-                continue
-            kept.append(triple)
-        unknown_items = dedupe_unknown_items(unknown_items)
-        envelope: dict[str, Any] = {
-            "results": kept,
-            "validity_unknown_count": len(unknown_items),
-        }
-        if include_validity_unknown:
-            envelope["validity_unknown"] = unknown_items
-        return envelope
+        return _semantic_data(query, brain_id, include_rejected, as_of, include_validity_unknown)
     except McpToolError:
         raise
     except Exception as e:
         raise McpToolError(f"Error executing graph operation: {e}") from e
+
+
+def _semantic_data(
+    query: str,
+    brain_id: str,
+    include_rejected: bool = False,
+    as_of: str | None = None,
+    include_validity_unknown: bool = False,
+) -> Any:
+    from src.core.saving.validity import (
+        InvalidAsOf,
+        VALIDITY_UNKNOWN,
+        VALIDITY_VALID,
+        dedupe_unknown_items,
+        format_instant,
+        optional_instant,
+        predicate_validity_status,
+        unknown_fact,
+        unknown_relationship_id,
+    )
+    from src.services.api.constants.requests import jsonable_graph_value
+    try:
+        as_of_dt = optional_instant(as_of)
+    except InvalidAsOf as exc:
+        raise McpToolError(f"Error: {exc}") from exc
+    query_embedding = embeddings_adapter.embed_text(query)
+    data_vectors = vector_search.search_nodes(
+        query_embedding.embeddings,
+        brain_id=brain_id,
+        k=5,
+    )
+    as_of_stamp = format_instant(as_of_dt) if as_of_dt is not None else None
+    seed_uuids = [v.metadata.get("uuid") for v in data_vectors]
+    with verification_scope(include_rejected=include_rejected):
+        try:
+            triplets = graph_adapter.get_event_centric_neighbors(
+                seed_uuids, brain_id=brain_id, as_of=as_of_stamp
+            )
+        except TypeError:
+            triplets = graph_adapter.get_event_centric_neighbors(
+                seed_uuids, brain_id=brain_id
+            )
+    if as_of_dt is None:
+        return triplets
+    kept = []
+    unknown_items: list[dict[str, Any]] = []
+    for triple in triplets or []:
+        if not isinstance(triple, (list, tuple)) or len(triple) < 4:
+            kept.append(triple)
+            continue
+        rel = triple[1]
+        rel2 = triple[3]
+        status_r = predicate_validity_status(rel, as_of_dt)
+        status_r2 = predicate_validity_status(rel2, as_of_dt)
+        if status_r == VALIDITY_UNKNOWN or status_r2 == VALIDITY_UNKNOWN:
+            unknown_items.append(
+                unknown_fact(
+                    target="relationship",
+                    item_id=unknown_relationship_id(
+                        rel, rel2, status_r, status_r2
+                    ),
+                    payload=jsonable_graph_value(triple),
+                )
+            )
+            continue
+        if status_r != VALIDITY_VALID or status_r2 != VALIDITY_VALID:
+            continue
+        kept.append(triple)
+    unknown_items = dedupe_unknown_items(unknown_items)
+    envelope: dict[str, Any] = {
+        "results": kept,
+        "validity_unknown_count": len(unknown_items),
+    }
+    if include_validity_unknown:
+        envelope["validity_unknown"] = unknown_items
+    return envelope
 
 
 @mcp.tool()

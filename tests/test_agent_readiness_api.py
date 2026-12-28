@@ -141,7 +141,7 @@ class StructuredErrorTests(unittest.TestCase):
             return {"ok": True}
 
         with patch.dict(os.environ, {"BRAINPAT_TOKEN": "system-token"}), patch(
-            "src.services.api.middlewares.auth.cache_adapter.get",
+            "src.services.api.middlewares.auth.data_adapter.get_brain",
             side_effect=ConnectionError("mongo secret"),
         ):
             response = TestClient(app).get(
