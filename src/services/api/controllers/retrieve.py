@@ -2617,7 +2617,9 @@ async def _build_context(
 
     elements = await asyncio.to_thread(_extract_elements)
     with profile_stage("nlp.query_variants") as detail:
-        variants = _collect_query_variants(request.text, elements)
+        variants = await asyncio.to_thread(
+            _collect_query_variants, request.text, elements
+        )
         detail["variants"] = len(variants)
     max_passages = max(1, request.max_passages)
     historical_context: list[str] = []

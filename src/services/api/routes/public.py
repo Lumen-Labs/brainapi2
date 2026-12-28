@@ -5,16 +5,24 @@ from __future__ import annotations
 import os
 import re
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from src.config import config
 from src.constants.data import BRAIN_VERSION
+from src.services.api.concurrency import run_sync
 from src.services.api.constants.requests import SearchRequestBody, SearchResponse
 from src.services.api.controllers.search import search as search_controller
 from src.core.read_replica.mode import engine_role
 from src.services.api.errors import ErrorResponse
+from src.services.api.readiness import (
+    loop_is_responsive,
+    probe_data_store as probe_data_store_ready,
+    ready_timeout_seconds,
+)
 
 
 def running_build_id() -> str:
@@ -41,12 +49,7 @@ def running_version() -> str:
 
 
 def probe_data_store() -> None:
-    from src.services.data.main import data_adapter
-
-    ping = getattr(data_adapter, "ping", None)
-    if not callable(ping):
-        raise RuntimeError("Data store health check is unavailable")
-    ping()
+    probe_data_store_ready(timeout=ready_timeout_seconds())
 
 
 class HealthResponse(BaseModel):
@@ -91,7 +94,10 @@ async def health() -> HealthResponse | JSONResponse:
         "role": engine_role(),
     }
     try:
-        probe_data_store()
+        await asyncio.wait_for(
+            run_sync(probe_data_store),
+            timeout=ready_timeout_seconds(),
+        )
     except Exception:
         return JSONResponse(
             status_code=503,
@@ -104,14 +110,36 @@ async def health() -> HealthResponse | JSONResponse:
     "/ready",
     response_model=HealthResponse,
     responses={
-        503: {"model": HealthResponse, "description": "A required database is down"},
+        503: {
+            "model": HealthResponse,
+            "description": "The worker is wedged, lagged, or a required database is down",
+        },
     },
     openapi_extra={"security": []},
 )
 async def ready() -> HealthResponse | JSONResponse:
-    """Return readiness, including the engine read/write role."""
-
-    return await health()
+    payload = {
+        "service": "brainapi",
+        "version": running_version(),
+        "build": running_build_id(),
+        "role": engine_role(),
+    }
+    if not loop_is_responsive():
+        return JSONResponse(
+            status_code=503,
+            content={**payload, "status": "degraded"},
+        )
+    try:
+        await asyncio.wait_for(
+            run_sync(probe_data_store),
+            timeout=ready_timeout_seconds(),
+        )
+    except Exception:
+        return JSONResponse(
+            status_code=503,
+            content={**payload, "status": "degraded"},
+        )
+    return HealthResponse(status="ok", **payload)
 
 
 @public_router.get(

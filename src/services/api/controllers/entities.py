@@ -25,6 +25,7 @@ from src.services.api.constants.requests import (
 )
 from src.core.search.entity_sibilings import EntitySinergyRetriever
 from src.core.search.recommend import EntityRecommendRetriever
+from src.services.api.concurrency import run_sync
 from src.services.data.main import data_adapter
 from src.services.input.agents import embeddings_adapter
 from src.services.kg_agent.main import graph_adapter, vector_store_adapter
@@ -33,7 +34,7 @@ from src.utils.vector_search import VectorSearchFacade
 vector_search = VectorSearchFacade(vector_store_adapter)
 
 
-async def get_entity_info(
+def _entity_info(
     target: str, query: str, max_depth: int = 3, brain_id: str = "default"
 ) -> GetEntityInfoResponse:
     """
@@ -62,7 +63,13 @@ async def get_entity_info(
     return GetEntityInfoResponse(target_node=paths.target_node, path=paths)
 
 
-async def get_entity_context(
+async def get_entity_info(
+    target: str, query: str, max_depth: int = 3, brain_id: str = "default"
+) -> GetEntityInfoResponse:
+    return await run_sync(_entity_info, target, query, max_depth, brain_id)
+
+
+def _entity_context(
     target: str, context_depth: int = 3, brain_id: str = "default"
 ) -> GetEntityContextResponse:
     """
@@ -100,7 +107,13 @@ async def get_entity_context(
     )
 
 
-async def get_entity_sibilings(
+async def get_entity_context(
+    target: str, context_depth: int = 3, brain_id: str = "default"
+) -> GetEntityContextResponse:
+    return await run_sync(_entity_context, target, context_depth, brain_id)
+
+
+def _entity_sibilings(
     target: str,
     polarity: Literal["same", "opposite"] = "same",
     do: bool = False,
@@ -157,7 +170,24 @@ async def get_entity_sibilings(
     )
 
 
-async def get_recommendations(
+async def get_entity_sibilings(
+    target: str,
+    polarity: Literal["same", "opposite"] = "same",
+    do: bool = False,
+    pa: bool = False,
+    ppa: bool = False,
+    top_k: int = 50,
+    labels: Optional[List[str]] = None,
+    brain_id: str = "default",
+) -> GetEntitySibilingsResponse:
+    return await run_sync(
+        lambda: _entity_sibilings(
+            target, polarity, do, pa, ppa, top_k, labels, brain_id
+        )
+    )
+
+
+def _recommendations(
     target: str,
     polarity: Literal["same", "opposite"] = "same",
     top_k: int = 20,
@@ -211,7 +241,43 @@ async def get_recommendations(
     )
 
 
-async def get_entity_status(
+async def get_recommendations(
+    target: str,
+    polarity: Literal["same", "opposite"] = "same",
+    top_k: int = 20,
+    labels: Optional[List[str]] = None,
+    include_asymmetric: bool = True,
+    include_multi_interest: bool = True,
+    diversify: bool = True,
+    asymmetric_direction: Literal["outbound", "inbound", "both"] = "outbound",
+    brain_id: str = "default",
+    exclude_seen: bool = False,
+    recency_half_life_days: Optional[float] = None,
+    dampen_degree: bool = False,
+    include_attribute_pref: bool = False,
+    behavior_weights: Optional[dict] = None,
+) -> RecommendResponse:
+    return await run_sync(
+        lambda: _recommendations(
+            target,
+            polarity,
+            top_k,
+            labels,
+            include_asymmetric,
+            include_multi_interest,
+            diversify,
+            asymmetric_direction,
+            brain_id,
+            exclude_seen,
+            recency_half_life_days,
+            dampen_degree,
+            include_attribute_pref,
+            behavior_weights,
+        )
+    )
+
+
+def _entity_status(
     target: str,
     types: List[str] | None = None,
     brain_id: str = "default",
@@ -274,3 +340,11 @@ async def get_entity_status(
         relationships=rel_tuples[target_node.uuid],
         observations=observations,
     )
+
+
+async def get_entity_status(
+    target: str,
+    types: List[str] | None = None,
+    brain_id: str = "default",
+) -> GetEntityStatusResponse:
+    return await run_sync(_entity_status, target, types, brain_id)

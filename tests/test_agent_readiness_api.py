@@ -258,10 +258,12 @@ class PublicApiTests(unittest.TestCase):
         client = TestClient(app)
         with patch("src.services.api.routes.public.probe_data_store"):
             health = client.get("/health", headers={"Origin": "https://agent.example"})
+            ready = client.get("/ready")
         openapi = client.get("/openapi.json")
         protected = client.get("/tasks/", headers={"X-Request-ID": "auth-check"})
 
         self.assertEqual(health.status_code, 200)
+        self.assertEqual(ready.status_code, 200)
         self.assertNotIn("Access-Control-Allow-Origin", health.headers)
         self.assertEqual(openapi.status_code, 200)
         self.assertEqual(openapi.json()["openapi"], "3.1.0")
@@ -453,6 +455,10 @@ class OpenApiContractTests(unittest.TestCase):
         health_params = schema["paths"]["/health"]["get"].get("parameters", [])
         self.assertFalse(
             any(param.get("name") == "X-Brain-ID" for param in health_params)
+        )
+        ready_params = schema["paths"]["/ready"]["get"].get("parameters", [])
+        self.assertFalse(
+            any(param.get("name") == "X-Brain-ID" for param in ready_params)
         )
 
         generic_refs = [

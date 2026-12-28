@@ -100,7 +100,7 @@ class PurgeIngestionRequest(BaseModel):
 
 
 @tasks_router.post("/{task_id}/purge", response_model=PurgeIngestionResponse)
-async def purge_ingestion(
+def purge_ingestion(
     task_id: str,
     body: PurgeIngestionRequest,
     brain_id: str = Depends(get_brain_id),
@@ -138,7 +138,7 @@ class CancelIngestionResponse(BaseModel):
 
 
 @tasks_router.post("/{task_id}/cancel", status_code=202, response_model=CancelIngestionResponse)
-async def cancel_ingestion(
+def cancel_ingestion(
     task_id: str,
     body: CancelIngestionRequest,
     brain_id: str = Depends(get_brain_id),

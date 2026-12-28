@@ -67,6 +67,10 @@ SCHEMA_RACE_SQLSTATES = frozenset(
 SCHEMA_ENSURE_ATTEMPTS = 3
 
 
+_INGEST_SLOT_LOCK = threading.Lock()
+_INGEST_SLOT_CONNS: dict[int, object] = {}
+
+
 _SCHEMA_RACE_ERRORS = tuple(
     error
     for name in (
@@ -140,7 +144,18 @@ def _default_max_conn() -> int:
 
 
 def _max_conn() -> int:
-    requested = _env_int("POSTGRES_POOL_MAX_CONN", _default_max_conn(), minimum=1)
+    if os.getenv("CELERY_WORKER_ROLE"):
+        ingest_max = os.getenv("POSTGRES_INGEST_POOL_MAX_CONN")
+        if ingest_max is not None and str(ingest_max).strip():
+            requested = _env_int(
+                "POSTGRES_INGEST_POOL_MAX_CONN", _default_max_conn(), minimum=1
+            )
+        else:
+            requested = _env_int(
+                "POSTGRES_POOL_MAX_CONN", _default_max_conn(), minimum=1
+            )
+    else:
+        requested = _env_int("POSTGRES_POOL_MAX_CONN", _default_max_conn(), minimum=1)
     raw_limit = os.getenv("POSTGRES_MAX_CONNECTIONS")
     if raw_limit is None or not str(raw_limit).strip():
         return requested
@@ -149,6 +164,16 @@ def _max_conn() -> int:
     reserved = _env_int("POSTGRES_RESERVED_CONNECTIONS", 10, minimum=0)
     budget = max(1, (server_limit - reserved) // max(1, processes * _max_open_pools()))
     return min(requested, budget)
+
+
+def retrieval_reserved_connections() -> int:
+    if os.getenv("CELERY_WORKER_ROLE"):
+        return 0
+    reserved = _env_int("POSTGRES_POOL_RETRIEVAL_RESERVED", 4, minimum=0)
+    maxconn = _max_conn()
+    if reserved >= maxconn:
+        return max(0, maxconn - 1)
+    return reserved
 
 
 def pool_timeout_seconds() -> float:
@@ -287,6 +312,28 @@ def _wait_limiter_of(
     return _attach_wait_limiter(pool, maxconn)
 
 
+def _ingest_limiter_of(
+    pool: psycopg2.pool.ThreadedConnectionPool,
+) -> threading.BoundedSemaphore | None:
+    reserved = int(getattr(pool, "_retrieval_reserved", 0) or 0)
+    if reserved <= 0:
+        return None
+    limiter = getattr(pool, "_ingest_limiter", None)
+    if limiter is not None:
+        return limiter
+    maxconn = int(getattr(pool, "maxconn", None) or _max_conn())
+    ingest_slots = max(1, maxconn - reserved)
+    limiter = threading.BoundedSemaphore(ingest_slots)
+    pool._ingest_limiter = limiter
+    return limiter
+
+
+def _needs_ingest_slot() -> bool:
+    from src.lib.postgresql._workload import WORKLOAD_RETRIEVAL, current_db_workload
+
+    return current_db_workload() != WORKLOAD_RETRIEVAL
+
+
 class _PoolRegistry:
     def __init__(self, *, read: bool = False) -> None:
         self._read = read
@@ -329,6 +376,12 @@ class _PoolRegistry:
         pool.dbname = dbname
         pool.maxconn = maxconn
         pool._wait_limiter = threading.BoundedSemaphore(maxconn)
+        reserved = retrieval_reserved_connections()
+        if reserved >= maxconn:
+            reserved = max(0, maxconn - 1)
+        ingest_slots = max(1, maxconn - reserved) if reserved else maxconn
+        pool._ingest_limiter = threading.BoundedSemaphore(ingest_slots)
+        pool._retrieval_reserved = reserved
         pool._brainapi_registry = self
         return pool
 
@@ -507,6 +560,8 @@ class _PoolRegistry:
         limiter = getattr(pool, "_wait_limiter", None) if pool is not None else None
         if limiter is not None:
             limiter.release()
+        if pool is not None:
+            _release_ingest_slot(pool, conn)
         with self._lock:
             self._unpin(dbname)
 
@@ -549,10 +604,16 @@ def get_system_pool(*, write: bool = False) -> psycopg2.pool.ThreadedConnectionP
     return _registry_for(write=write).get(_system_dbname())
 
 
-def ping_system_database() -> None:
-    conn = psycopg2.connect(
-        **connect_kwargs(_system_dbname(), read=using_read_connection() or is_read_only_replica())
+def ping_system_database(timeout: float | None = None) -> None:
+    kwargs = connect_kwargs(
+        _system_dbname(),
+        read=using_read_connection() or is_read_only_replica(),
     )
+    if timeout is not None:
+        limit = max(1, int(timeout))
+        kwargs["connect_timeout"] = limit
+        kwargs["options"] = f"-c statement_timeout={max(100, int(timeout * 1000))}"
+    conn = psycopg2.connect(**kwargs)
     try:
         conn.autocommit = True
         with conn.cursor() as cur:
@@ -584,16 +645,45 @@ def getconn_wait(
     timeout: float | None = None,
 ) -> psycopg2.extensions.connection:
     wait = pool_timeout_seconds() if timeout is None else max(0.0, float(timeout))
+    deadline = time.monotonic() + wait
+    ingest_limiter = _ingest_limiter_of(pool) if _needs_ingest_slot() else None
+    if ingest_limiter is not None:
+        remaining = max(0.0, deadline - time.monotonic())
+        if not ingest_limiter.acquire(timeout=remaining):
+            raise PoolTimeout("connection pool timeout")
     limiter = _wait_limiter_of(pool)
-    if not limiter.acquire(timeout=wait):
+    remaining = max(0.0, deadline - time.monotonic())
+    if not limiter.acquire(timeout=remaining):
+        if ingest_limiter is not None:
+            ingest_limiter.release()
         raise PoolTimeout("connection pool timeout")
     try:
-        return pool.getconn()
+        conn = pool.getconn()
     except Exception as exc:
         limiter.release()
+        if ingest_limiter is not None:
+            ingest_limiter.release()
         if isinstance(exc, psycopg2.pool.PoolError):
             raise PoolTimeout("connection pool timeout") from exc
         raise
+    if ingest_limiter is not None:
+        _mark_ingest_slot(conn)
+    return conn
+
+
+def _mark_ingest_slot(conn: object) -> None:
+    with _INGEST_SLOT_LOCK:
+        _INGEST_SLOT_CONNS[id(conn)] = conn
+
+
+def _release_ingest_slot(pool: object, conn: object) -> None:
+    with _INGEST_SLOT_LOCK:
+        held = _INGEST_SLOT_CONNS.pop(id(conn), None)
+    if held is None:
+        return
+    limiter = getattr(pool, "_ingest_limiter", None)
+    if limiter is not None:
+        limiter.release()
 
 
 @contextmanager
@@ -616,6 +706,7 @@ def borrow(
             limiter = getattr(pool, "_wait_limiter", None)
             if limiter is not None:
                 limiter.release()
+            _release_ingest_slot(pool, conn)
         return
     conn = registry.acquire(dbname)
     try:

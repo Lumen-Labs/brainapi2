@@ -8,12 +8,12 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 -----
 """
 
-import asyncio
 import os
 from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette import status
 
+from src.services.api.concurrency import run_sync
 from src.services.api.console_static import is_console_path
 from src.services.api.errors import error_response
 from src.services.api.middlewares.routing import request_matches_registered_route
@@ -21,6 +21,15 @@ from src.services.api.middlewares.scoped import authorize_rest
 from src.services.managed_keys import AccessError, scoped_token
 from src.services.data.main import data_adapter
 from src.utils.tokens import pat_matches
+
+
+def _resolve_brain_auth(brain_id: str, brainpat: str):
+    from src.core.auth.scopes import effective_pat_scopes, principal_for_brain
+
+    stored_brain = data_adapter.get_brain(name_key=brain_id)
+    if not stored_brain or not pat_matches(brainpat, stored_brain.pat):
+        return None
+    return principal_for_brain(brain_id), effective_pat_scopes(stored_brain)
 
 
 class BrainPATMiddleware(BaseHTTPMiddleware):
@@ -97,28 +106,24 @@ class BrainPATMiddleware(BaseHTTPMiddleware):
             request.state.principal = principal_for_system()
             request.state.scopes = env_system_pat_scopes()
             return await call_next(request)
-        from src.core.auth.scopes import effective_pat_scopes, principal_for_brain
 
         try:
-            # A stale cache entry must never authorize a rotated or deleted PAT.
-            stored_brain = await asyncio.to_thread(
-                data_adapter.get_brain, name_key=brain_id
-            )
-            if not stored_brain or not pat_matches(brainpat, stored_brain.pat):
-                return error_response(
-                    request,
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Invalid or missing BrainPAT header",
-                )
+            resolved = await run_sync(_resolve_brain_auth, brain_id, brainpat)
         except Exception:
             return error_response(
                 request,
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Authentication store unavailable",
             )
-
-        request.state.principal = principal_for_brain(brain_id)
-        request.state.scopes = effective_pat_scopes(stored_brain)
+        if resolved is None:
+            return error_response(
+                request,
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or missing BrainPAT header",
+            )
+        principal, scopes = resolved
+        request.state.principal = principal
+        request.state.scopes = scopes
 
         response = await call_next(request)
 
