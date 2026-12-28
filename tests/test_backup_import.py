@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
+from brain_archive import Repository
 from fastapi.testclient import TestClient
 
 from src.constants.embeddings import EMBEDDING_STORES_SIZES, Vector
@@ -455,6 +457,169 @@ def test_the_api_exports_deletes_and_imports_a_brain(client, folder):
     assert done["status"] == "completed", done["error"]
     assert dump_tables(brain) == before
     assert not list((folder / "uploads").iterdir())
+
+
+def upload_in_parts(client, content, part=5000):
+    upload = client.post(f"/system/imports/uploads?size={len(content)}", headers=HEADERS)
+    assert upload.status_code == 201
+    url = f"/system/imports/uploads/{upload.json()['id']}"
+    for start in range(0, len(content), part):
+        sent = client.put(
+            f"{url}?offset={start}", headers=HEADERS, content=content[start : start + part]
+        )
+        assert sent.status_code == 200
+        assert sent.json()["received"] == min(start + part, len(content))
+    return upload.json()["id"], url
+
+
+def test_the_api_imports_an_archive_sent_in_parts(client, folder):
+    source, target = new_brain_name(), new_brain_name()
+    seed_brain(source)
+    content = export(source)[1].read_bytes()
+    upload_id, url = upload_in_parts(client, content)
+    again = client.put(f"{url}?offset=0", headers=HEADERS, content=content[:10])
+    assert (again.status_code, again.json()["error"]["code"]) == (409, "UPLOAD_OFFSET_MISMATCH")
+    assert again.json()["received"] == len(content)
+
+    start = f"/system/imports?brain_id={target}&upload_id={upload_id}"
+    started = client.post(start, headers=HEADERS)
+    assert started.status_code == 202
+    done = client.get(f"/system/imports/{started.json()['id']}", headers=HEADERS).json()
+    assert done["status"] == "completed", done["error"]
+    assert dump_tables(target) == dump_tables(source)
+    assert not list((folder / "uploads").iterdir())
+    used = client.post(start.replace(target, new_brain_name()), headers=HEADERS)
+    assert (used.status_code, used.json()["error"]["code"]) == (404, "UPLOAD_NOT_FOUND")
+
+
+def test_a_part_that_breaks_off_leaves_the_upload_where_it_was(client, folder):
+    upload_id, url = upload_in_parts(client, b"x" * 100)
+
+    async def broken():
+        yield b"y" * 50
+        raise ConnectionError
+
+    with pytest.raises(ConnectionError):
+        asyncio.run(controller.append_upload(upload_id, 100, broken()))
+    resumed = client.put(f"{url}?offset=100", headers=HEADERS, content=b"z" * 10)
+    assert resumed.json()["received"] == 110
+    assert (folder / "uploads" / f"{upload_id}.part").read_bytes() == b"x" * 100 + b"z" * 10
+
+
+def test_two_parts_cannot_be_written_at_once(client):
+    upload_id, url = upload_in_parts(client, b"x" * 100)
+
+    async def slow():
+        yield b"y"
+        during = client.put(f"{url}?offset=100", headers=HEADERS, content=b"z")
+        assert (during.status_code, during.json()["error"]["code"]) == (409, "UPLOAD_BUSY")
+
+    asyncio.run(controller.append_upload(upload_id, 100, slow()))
+
+
+def test_the_api_checks_uploads_in_parts(client, folder, monkeypatch):
+    assert client.post("/system/imports/uploads?size=5").status_code == 401
+    assert client.post("/system/imports/uploads?size=0", headers=HEADERS).status_code == 422
+    upload_id, url = upload_in_parts(client, b"x" * 8)
+    assert client.put(f"{url}?offset=8", content=b"x").status_code == 401
+    monkeypatch.setenv("BACKUP_MAX_UPLOAD_BYTES", "10")
+    assert client.post("/system/imports/uploads?size=11", headers=HEADERS).status_code == 413
+    assert client.put(f"{url}?offset=8", headers=HEADERS, content=b"xxx").status_code == 413
+    assert (folder / "uploads" / f"{upload_id}.part").stat().st_size == 8
+    unknown = client.put(f"/system/imports/uploads/{'0' * 32}?offset=0", headers=HEADERS)
+    assert unknown.status_code == 404
+    with pytest.raises(controller.BackupError):
+        controller.upload_path("../jobs")
+
+
+def oversized_archive(folder, rows, size):
+    repository = Repository(folder / "hostile")
+
+    def nodes():
+        for number in range(rows):
+            yield {"id": f"n{number}", "name": "a" * size, "labels": ["X"], "props": {}}
+
+    snapshot = repository.write_brain(
+        {"nodes": ("nodes", nodes)},
+        source={"system": "brainapi", "version": "2"},
+        brain={"name": "b", "settings": {}},
+        consistency={"level": "snapshot", "started_at": "a", "finished_at": "b"},
+        segment_bytes=2**30,
+    )
+    repository.pack(snapshot, folder / "hostile.brain")
+    return folder / "hostile.brain"
+
+
+@pytest.mark.parametrize("content", ["valid", "damaged"])
+def test_a_crash_while_the_check_shuts_down_does_not_change_its_answer(folder, content):
+    brain = new_brain_name()
+    seed_brain(brain)
+    _, archive = export(brain)
+    if content == "damaged":
+        archive.write_bytes(archive.read_bytes()[:5000])
+    code = "import atexit, os, sys; atexit.register(os.abort); from src.core.backups import archive_check; archive_check.run()"
+    limits = [str(768 * 2**20), str(2**30), "0"]
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(folder / "checked"), str(archive), *limits],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+    )
+    assert done.returncode == 0, done.stderr
+    assert ("snapshot" if content == "valid" else "error") in json.loads(done.stdout)
+
+
+def linux_only(*values):
+    reason = "the memory limit needs Linux"
+    return pytest.param(
+        *values, marks=pytest.mark.skipif(not sys.platform.startswith("linux"), reason=reason)
+    )
+
+
+@pytest.mark.parametrize(
+    ("rows", "size", "settings"),
+    [
+        (30, 1_000_000, {"BACKUP_MAX_IMPORT_BYTES": "10000000"}),
+        (250, 1_400_000, {}),
+        linux_only(600, 1_000_000, {"BACKUP_IMPORT_MEMORY_BYTES": str(512 * 1024**2)}),
+    ],
+    ids=["total", "batch", "memory"],
+)
+def test_a_small_file_that_unpacks_to_too_much_is_refused(
+    tmp_path, monkeypatch, rows, size, settings
+):
+    archive = oversized_archive(tmp_path, rows, size)
+    assert archive.stat().st_size < 1_000_000
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    target = new_brain_name()
+    job = run(archive, target)
+    assert (job["status"], job["error"]["code"]) == ("failed", "ARCHIVE_TOO_LARGE")
+    assert_nothing_left(target)
+
+
+@pytest.mark.parametrize("stage", ["check", "load"])
+def test_an_import_stops_before_the_disk_is_full(monkeypatch, stage):
+    source, target = new_brain_name(), new_brain_name()
+    seed_brain(source)
+    _, archive = export(source)
+    job_id = new_import(archive, target)
+    if stage == "check":
+        monkeypatch.setattr(importer, "require_disk_headroom", lambda: None)
+        monkeypatch.setattr(importer, "reserved_disk_bytes", lambda: 2**60)
+        run_import(job_id)
+        assert jobs.read_job(job_id)["error"]["code"] == "ARCHIVE_TOO_LARGE"
+    else:
+        original = importer._load
+
+        def filling(*args):
+            monkeypatch.setattr(jobs, "reserved_disk_bytes", lambda: 2**60)
+            original(*args)
+
+        monkeypatch.setattr(importer, "_load", filling)
+        run_import(job_id)
+        assert jobs.read_job(job_id)["error"]["code"] == "BACKUP_DISK_FULL"
+    assert_nothing_left(target)
 
 
 def test_the_api_passes_the_import_options_on(client):

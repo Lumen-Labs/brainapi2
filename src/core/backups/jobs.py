@@ -23,6 +23,7 @@ STALE_SECONDS = 120
 ABANDONED_UPLOAD_SECONDS = 3600
 ACTIVE = ("queued", "running")
 FREE_SPACE_MARGIN = 200 * 1024 * 1024
+MAX_RESERVED_DISK_BYTES = 5 * 1024**3
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -36,6 +37,14 @@ def retention_seconds() -> float:
 
 def max_upload_bytes() -> int:
     return int(os.getenv("BACKUP_MAX_UPLOAD_BYTES") or 10 * 1024**3)
+
+
+def max_import_bytes() -> int:
+    return int(os.getenv("BACKUP_MAX_IMPORT_BYTES") or 20 * 1024**3)
+
+
+def import_memory_bytes() -> int:
+    return int(os.getenv("BACKUP_IMPORT_MEMORY_BYTES") or 768 * 1024**2)
 
 
 def job_folder(job_id: str) -> Path:
@@ -172,6 +181,13 @@ def require_free_space(needed: int) -> None:
             status_code=507,
             details={"free_bytes": free, "needed_bytes": needed + FREE_SPACE_MARGIN},
         )
+def reserved_disk_bytes() -> int:
+    total = shutil.disk_usage(backups_dir()).total
+    return max(FREE_SPACE_MARGIN, min(total // 10, MAX_RESERVED_DISK_BYTES))
+
+
+def require_disk_headroom() -> None:
+    require_free_space(reserved_disk_bytes() - FREE_SPACE_MARGIN)
 
 
 class RunningJob:

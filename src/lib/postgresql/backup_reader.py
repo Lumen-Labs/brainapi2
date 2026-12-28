@@ -169,7 +169,7 @@ class PostgresSnapshot:
                 }
             )
 
-    def _stream(self, statement: str, size: int = 2000) -> Iterator[tuple]:
+    def _stream(self, statement: str, size: int = 200) -> Iterator[tuple]:
         with self.connection.cursor(name="brainapi_backup") as cursor:
             cursor.itersize = size
             cursor.execute(statement)
@@ -202,7 +202,7 @@ class PostgresSnapshot:
         return resolved
 
     def _nodes(self) -> Iterator[dict]:
-        for batch in _batches(self._stream("SELECT uuid, data::text FROM kg_nodes"), 1000):
+        for batch in _batches(self._stream("SELECT uuid, data::text FROM kg_nodes"), 200):
             resolved = self._resolve([row[1] for row in batch], ("nodes",))
             for uuid, document in batch:
                 yield encode_node(uuid, document, resolved)
@@ -211,7 +211,7 @@ class PostgresSnapshot:
         rows = self._stream(
             "SELECT uuid, rel_type, source_uuid, target_uuid, data::text FROM kg_relationships"
         )
-        for batch in _batches(rows, 1000):
+        for batch in _batches(rows, 200):
             resolved = self._resolve([row[4] for row in batch], ("relationships", "nodes"))
             for row in batch:
                 yield encode_edge(row, resolved)

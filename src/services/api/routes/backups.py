@@ -21,6 +21,11 @@ class BackupFailure(BaseModel):
     details: Optional[dict[str, Any]] = None
 
 
+class ArchiveUpload(BaseModel):
+    id: str = Field(description="Upload ID. Pass it to POST /system/imports as upload_id.")
+    received: int = Field(description="Bytes stored so far. The next part starts here.")
+
+
 class BackupTask(BaseModel):
     id: str = Field(description="Task ID. Use it to follow the task.")
     kind: Literal["export", "import", "backup"]
@@ -99,13 +104,47 @@ async def download_export(export_id: str, request: Request):
     )
 
 
+@backups_router.post("/imports/uploads", response_model=ArchiveUpload, status_code=201)
+async def create_upload(
+    request: Request,
+    size: int = Query(gt=0, description="Size of the whole archive in bytes."),
+):
+    """Start sending an archive in parts. An upload is deleted an hour after its last part."""
+    try:
+        return await asyncio.to_thread(controller.begin_upload, size)
+    except BackupError as error:
+        return backup_error(request, error)
+
+
+@backups_router.put(
+    "/imports/uploads/{upload_id}",
+    response_model=ArchiveUpload,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
+        }
+    },
+)
+async def add_upload_part(
+    upload_id: str,
+    request: Request,
+    offset: int = Query(ge=0, description="Where this part starts in the archive, in bytes."),
+):
+    """Add the next part as the raw request body. After a failure, continue from received."""
+    try:
+        return await controller.append_upload(upload_id, offset, request.stream())
+    except BackupError as error:
+        return backup_error(request, error)
+
+
 @backups_router.post(
     "/imports",
     response_model=BackupTask,
     status_code=202,
     openapi_extra={
         "requestBody": {
-            "required": True,
+            "required": False,
             "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
         }
     },
@@ -122,13 +161,20 @@ async def create_import(
         default=False,
         description="Import without the archive's spreadsheets when this server cannot store them.",
     ),
+    upload_id: Optional[str] = Query(
+        default=None, description="Use an archive that was sent in parts instead of the body."
+    ),
 ):
-    """Create a brain from an archive. Send the .brain file as the raw request body."""
+    """Create a brain from an archive. Send the .brain file as the raw request body, or
+    send it in parts first and pass upload_id."""
     declared = request.headers.get("content-length", "")
     size = int(declared) if declared.isdecimal() else None
     try:
         brain_id = await asyncio.to_thread(controller.prepare_import, brain_id, size)
-        upload = await controller.receive_upload(request.stream())
+        if upload_id:
+            upload = controller.upload_path(upload_id)
+        else:
+            upload = await controller.receive_upload(request.stream())
         return await asyncio.to_thread(
             controller.start_import,
             brain_id,
