@@ -91,6 +91,23 @@ def test_expired_staging_claim_can_be_redispatched(run, monkeypatch):
     assert staging.complete_unit("brain", "staged", unit, second, "current")
 
 
+def test_staged_worker_can_renew_a_delayed_claim_before_takeover(run, monkeypatch):
+    from src.core.saving import ingest_staging as staging
+
+    now = 1000
+    monkeypatch.setattr(staging, "time", lambda: now)
+    staging.create_run("brain", "staged")
+    unit = staging.register_unit("brain", "staged", "page:1", {"task": "page"})
+    attempt = staging.claim_unit("brain", "staged", unit)
+
+    now += staging.CLAIM_SECONDS + 1
+    assert staging.pending_dispatches("brain", "staged")
+    assert staging.renew_claim("brain", "staged", unit, attempt)
+    assert not staging.pending_dispatches("brain", "staged")
+    assert staging.claim_unit("brain", "staged", unit) is None
+    assert staging.complete_unit("brain", "staged", unit, attempt, "result")
+
+
 @pytest.mark.parametrize(("mode", "status"), [
     ("keep_saved", "publishing"), ("rollback", "discarding"),
 ])
@@ -380,6 +397,20 @@ def test_ocr_callback_registers_work_and_rejects_late_payload(run, monkeypatch):
     assert late.status_code == 409
     assert dispatch.call_count == 1
     set_status.assert_not_called()
+
+
+def test_remote_ocr_status_changes_when_the_parser_hands_off_pages(run):
+    from src.core.saving import ingest_staging as staging
+
+    staging.create_run("brain", "ocr-document", callback_deadline=1000)
+    cached = {"status": "queued", "stage": "queued"}
+    assert cancellation.public_state("brain", "ocr-document", cached)["status"] == "queued"
+
+    staging.accept_ocr_document("brain", "ocr-document", [{"payload": {"page": 2}}])
+    state = cancellation.public_state("brain", "ocr-document", cached)
+    assert state["status"] == "processing"
+    assert state["stage"] == "ingesting"
+    assert state["cancellation_modes"] == ["keep_saved", "rollback"]
 
 
 def test_ocr_document_is_atomic_and_retries_do_not_replace_pages(run):
