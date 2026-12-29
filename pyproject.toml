@@ -162,6 +162,7 @@ max-statements = 50
 good-names = ["i", "j", "k", "ex", "Run", "_", "id", "db", "ai", "llm"]
 
 [tool.pytest.ini_options]
+pythonpath = [".", "packages/brainapi_plugin_sdk"]
 testpaths = ["tests"]
 markers = [
     "live: merge check against the configured stores; skipped when a store is down",

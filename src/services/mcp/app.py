@@ -37,6 +37,7 @@ logger = logging.getLogger("brainapi.plugins")
 def _load_mcp_plugins():
     from src.core.plugins.context import PluginContext
     from src.core.plugins.loader import PluginLoader
+    from src.core.plugins.policy import enforce_plugin_results
 
     ctx = PluginContext.from_mcp(mcp)
     from src.core.plugins.paths import plugin_search_dirs
@@ -48,16 +49,9 @@ def _load_mcp_plugins():
         extra_dirs=search_dirs[1:],
     )
     results = loader.load_all()
+    loader.write_status("mcp")
     _log_plugin_banner(loader, results)
-    failed = sorted(name for name, loaded in results.items() if not loaded)
-    default_policy = (
-        "warn" if os.getenv("ENV", "production").lower() == "development" else "fail"
-    )
-    policy = os.getenv("PLUGIN_FAILURE_POLICY", default_policy).strip().lower()
-    if policy not in {"fail", "warn"}:
-        raise RuntimeError("PLUGIN_FAILURE_POLICY must be 'fail' or 'warn'")
-    if failed and policy == "fail":
-        raise RuntimeError(f"Required plugins failed to load: {', '.join(failed)}")
+    enforce_plugin_results(results)
 
 
 def _log_plugin_banner(loader, results: dict[str, bool]):

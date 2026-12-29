@@ -1029,6 +1029,30 @@ class PostgreSQLDataClient(DataClient):
             conn.commit()
         return brain
 
+    def set_brain_enabled_plugins(
+        self, name_key: str, plugins: List[str]
+    ) -> Optional[Brain]:
+        with self._system_connection() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    UPDATE data_brains
+                    SET document = jsonb_set(
+                        COALESCE(document, '{}'::jsonb),
+                        '{enabled_plugins}',
+                        %s::jsonb,
+                        true
+                    )
+                    WHERE name_key = %s
+                    RETURNING id, name_key, pat, document
+                    """,
+                    (json.dumps(list(plugins)), name_key),
+                )
+                row = cur.fetchone()
+                brain = _registered_brain(row) if row else None
+            conn.commit()
+        return brain
+
     def set_conflict_keys_backfill(
         self, name_key: str, *, status: str
     ) -> Brain:

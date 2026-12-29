@@ -30,6 +30,8 @@ RerankFn = Callable[[str, list[dict[str, Any]], int], list[dict[str, Any]]]
 
 _retrievers: dict[str, RetrieveFn] = {}
 _rerankers: dict[str, RerankFn] = {}
+_retriever_owners: dict[str, str] = {}
+_reranker_owners: dict[str, str] = {}
 
 
 class SearchPluginError(ValueError):
@@ -39,20 +41,42 @@ class SearchPluginError(ValueError):
 def reset_search_plugins() -> None:
     _retrievers.clear()
     _rerankers.clear()
+    _retriever_owners.clear()
+    _reranker_owners.clear()
 
 
-def register_search_retriever(name: str, fn: RetrieveFn) -> None:
+def register_search_retriever(
+    name: str, fn: RetrieveFn, plugin: Optional[str] = None
+) -> None:
     key = _clean_name(name)
     if not key:
         raise SearchPluginError("Retriever name is required.")
     _retrievers[key] = fn
+    if plugin:
+        _retriever_owners[key] = plugin
+    else:
+        _retriever_owners.pop(key, None)
 
 
-def register_search_reranker(name: str, fn: RerankFn) -> None:
+def register_search_reranker(
+    name: str, fn: RerankFn, plugin: Optional[str] = None
+) -> None:
     key = _clean_name(name)
     if not key:
         raise SearchPluginError("Reranker name is required.")
     _rerankers[key] = fn
+    if plugin:
+        _reranker_owners[key] = plugin
+    else:
+        _reranker_owners.pop(key, None)
+
+
+def retriever_owner(name: str) -> Optional[str]:
+    return _retriever_owners.get(_clean_name(name))
+
+
+def reranker_owner(name: str) -> Optional[str]:
+    return _reranker_owners.get(_clean_name(name))
 
 
 def get_search_retriever(name: str) -> Optional[RetrieveFn]:

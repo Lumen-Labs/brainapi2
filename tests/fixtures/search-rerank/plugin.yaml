@@ -1,0 +1,4 @@
+name: search-rerank
+version: "0.1.0"
+entry_point: main
+runtime: sandboxed

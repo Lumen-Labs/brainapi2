@@ -337,6 +337,17 @@ class MongoClient(DataClient):
             raise KeyError(name_key)
         return brain
 
+    def set_brain_enabled_plugins(
+        self, name_key: str, plugins: List[str]
+    ) -> Brain | None:
+        collection = self.get_collection("brains", config.mongo.system_database)
+        result = collection.find_one_and_update(
+            {"name_key": name_key},
+            {"$set": {"enabled_plugins": list(plugins)}},
+            return_document=ReturnDocument.AFTER,
+        )
+        return self._brain_from_mongo_doc(result)
+
     def set_conflict_keys_backfill(
         self, name_key: str, *, status: str
     ) -> Brain:

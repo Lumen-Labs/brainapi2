@@ -20,12 +20,17 @@ from src.core.search.graph_channels import (
     selected_graph_channels,
 )
 from src.core.search.health import mark_partial, partial_search
+from src.core.plugins.gate import PluginNotEnabledError, plugin_gate
 from src.core.search.hooks import (
     SearchPluginError,
+    parse_plugin_channels,
+    parse_rerank,
     rerank_max_k_for_mode,
+    reranker_owner,
     resolve_reranker,
     resolve_retrievers,
     retrieve_k_for_mode,
+    retriever_owner,
 )
 from src.core.search.hybrid import (
     collect_bm25_passages,
@@ -73,6 +78,21 @@ def _require_search_enabled() -> None:
 
 def _plugin_http(exc: SearchPluginError) -> HTTPException:
     return HTTPException(status_code=400, detail=str(exc))
+
+
+def _enforce_search_plugins(
+    brain_id: str, rerank: str | None, retriever_names: list[str]
+) -> None:
+    owners: list[str | None] = []
+    rerank_name = parse_rerank(rerank)
+    if rerank_name:
+        owners.append(reranker_owner(rerank_name))
+    owners.extend(retriever_owner(name) for name in retriever_names)
+    for owner in dict.fromkeys(o for o in owners if o):
+        try:
+            plugin_gate.require(brain_id, owner)
+        except PluginNotEnabledError as exc:
+            raise HTTPException(status_code=403, detail=exc.detail()) from exc
 
 
 def _fetch_snippets(ids: list[str], known: dict[str, str], brain_id: str) -> dict[str, str]:
@@ -272,6 +292,11 @@ async def _search(request: SearchRequestBody) -> SearchResponse:
     try:
         reranker = resolve_reranker(request.rerank)
         plugin_retrievers = resolve_retrievers(request.channels)
+        _enforce_search_plugins(
+            request.brain_id,
+            request.rerank,
+            parse_plugin_channels(request.channels),
+        )
     except SearchPluginError as exc:
         raise _plugin_http(exc) from exc
 
