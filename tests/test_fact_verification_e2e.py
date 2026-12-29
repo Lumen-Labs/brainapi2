@@ -57,6 +57,43 @@ from src.services.api.routes.retrieve import retrieve_router
 BRAIN_ID = "factverif"
 
 
+def _memory_locked_update(store):
+    def _update(brain_id, entity_uuid, spec, brain):
+        is_relationship = bool(spec.get("is_relationship"))
+        new_properties = spec.get("new_properties") or {}
+        properties_to_remove = spec.get("properties_to_remove") or []
+        history_entry = spec.get("history_entry")
+        if is_relationship:
+            for source, target, key, data in brain.graph.edges(keys=True, data=True):
+                if data.get("uuid") != entity_uuid and key != entity_uuid:
+                    continue
+                if spec.get("expected_open") and (data.get("invalid_at") or data.get("valid_to")):
+                    return None
+                store._apply_property_update(
+                    data, new_properties, properties_to_remove, history_entry
+                )
+                store._persist_relationship(
+                    brain_id, key, data.get("rel_type"), source, target, data
+                )
+                payload = dict(data)
+                payload["uuid"] = key
+                return {"data": payload}
+            return None
+        if entity_uuid not in brain.graph:
+            return None
+        data = dict(brain.graph.nodes[entity_uuid])
+        store._apply_property_update(
+            data, new_properties, properties_to_remove, history_entry
+        )
+        node = brain.graph.nodes[entity_uuid]
+        node.clear()
+        node.update(data)
+        store._persist_node(brain_id, entity_uuid, data)
+        return {"data": data}
+
+    return _update
+
+
 def _memory_graph_client() -> NetworkXGraphClient:
     client = NetworkXGraphClient.__new__(NetworkXGraphClient)
     store = PostgreSQLGraphStore.__new__(PostgreSQLGraphStore)
@@ -67,6 +104,7 @@ def _memory_graph_client() -> NetworkXGraphClient:
     store._search_ready_brains = set()
     store._persist_node = MagicMock()
     store._persist_relationship = MagicMock()
+    store._update_locked_entity_row = _memory_locked_update(store)
 
     def ensure(brain_id):
         store._brains.setdefault(brain_id, _BrainGraph(brain_id))
