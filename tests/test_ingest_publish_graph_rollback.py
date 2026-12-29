@@ -687,16 +687,35 @@ def test_a_vector_without_an_id_gets_the_same_one_on_every_try():
 
 
 class FakeVectors:
-    def __init__(self, ids=()):
-        self.ids = set(ids)
+    def __init__(self, ids=(), records=()):
+        from src.constants.embeddings import Vector
+
+        self.records = {}
+        for item in ids:
+            self.records[item] = Vector(id=str(item), embeddings=[0.0], metadata={})
+        for vector in records:
+            self.records[_pointer(vector.id)] = vector
+        self.ids = set(self.records)
 
     def add_vectors(self, vectors, store, brain_id):
-        from src.lib.postgresql.vectors import string_to_int64
+        for vector in vectors:
+            key = _pointer(vector.id)
+            self.records[key] = vector
+            self.ids.add(key)
 
-        self.ids.update(string_to_int64(vector.id) for vector in vectors)
+    def get_by_ids(self, ids, _store, _brain_id):
+        found = []
+        for item in ids:
+            record = self.records.get(item if isinstance(item, int) else _pointer(item))
+            if record is not None:
+                found.append(record)
+        return found
 
     def remove_vectors(self, ids, store, brain_id):
-        self.ids.difference_update(ids)
+        for item in ids:
+            key = item if isinstance(item, int) else _pointer(item)
+            self.records.pop(key, None)
+            self.ids.discard(key)
 
 
 def _vector_op(method, *ids):
@@ -758,3 +777,35 @@ def test_rollback_changes_nothing_when_a_removed_vector_was_there_before(run, mo
     assert "cannot be restored" in stored["rollback_reason"]
     assert "alice-1" in graph.nodes
     assert vectors.ids == before
+
+
+def test_rollback_keeps_a_vector_that_existed_before_add_vectors_overwrote_it(
+    run, monkeypatch, tmp_path,
+):
+    from src.constants.embeddings import Vector
+    from src.core.saving import ingest_publication, ingest_staging as staging
+
+    original = Vector(id="rel:old", embeddings=[0.9, 0.8], metadata={"note": "kept"})
+    vectors = FakeVectors(records=[original])
+    graph = _publish_with_vectors(
+        run, monkeypatch, tmp_path, [_vector_op("add_vectors", "rel:old")], vectors,
+    )
+    overwritten = vectors.get_by_ids(["rel:old"], "relationships", "brain")
+    assert overwritten[0].embeddings == [0.1]
+    touches = [
+        touch
+        for values in staging.graph_touches("brain", "staged").values()
+        for touch in values
+    ]
+    assert touches[0]["created"] is False
+    assert touches[0]["prior"]["embeddings"] == [0.9, 0.8]
+    assert touches[0]["prior"]["metadata"]["note"] == "kept"
+
+    ingest_publication.rollback_published_run("brain", "staged", Mock(), vectors, graph)
+    staging.finish_publish_rollback("brain", "staged")
+    restored = vectors.get_by_ids(["rel:old"], "relationships", "brain")
+    assert _pointer("rel:old") in vectors.ids
+    assert restored[0].embeddings == [0.9, 0.8]
+    assert restored[0].metadata["note"] == "kept"
+    assert not graph.nodes
+    assert cancellation.public_state("brain", "staged", {})["status"] == "failed"

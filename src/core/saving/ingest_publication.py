@@ -182,18 +182,83 @@ def replay_vector_operation(client, brain_id, operation):
     upsert(vectors, args["store"], brain_id)
 
 
-def rollback_vector_operation(client, brain_id, operation):
-    if operation["method"] != "add_vectors":
-        raise ValueError("Unsupported staged vector rollback")
+def _vector_store_key(vector_id):
     from src.lib.postgresql.vectors import string_to_int64
 
+    text = str(vector_id)
+    return int(text) if text.lstrip("-").isdigit() else string_to_int64(text)
+
+
+def _vector_snapshot(vector):
+    if hasattr(vector, "model_dump"):
+        dump = vector.model_dump(mode="json")
+    elif isinstance(vector, dict):
+        dump = dict(vector)
+    else:
+        return None
+    dump.pop("distance", None)
+    return _jsonable(dump)
+
+
+def _existing_vectors(client, brain_id, store, ids):
+    getter = getattr(client, "get_by_ids", None)
+    if not callable(getter) or not ids:
+        return {}
+    found = {}
+    for vector in getter(ids, store, brain_id) or []:
+        vector_id = getattr(vector, "id", None)
+        if vector_id is None and isinstance(vector, dict):
+            vector_id = vector.get("id")
+        if vector_id is None:
+            continue
+        found[_vector_store_key(vector_id)] = vector
+    return found
+
+
+def _touches_for_vector_operation(client, brain_id, operation):
+    if operation.get("method") != "add_vectors":
+        return []
+    args = operation.get("args") or {}
+    store = args.get("store")
+    vectors = args.get("vectors") or []
+    existing_ids = [vector["id"] for vector in vectors if vector.get("id") is not None]
+    existing = _existing_vectors(client, brain_id, store, existing_ids)
+    touches = []
+    for vector in vectors:
+        vector_id = vector.get("id")
+        prior = existing.get(_vector_store_key(vector_id)) if vector_id is not None else None
+        touches.append({
+            "kind": "vector",
+            "id": vector_id,
+            "created": prior is None,
+            "prior": None if prior is None else _vector_snapshot(prior),
+        })
+    return touches
+
+
+def rollback_vector_operation(client, brain_id, operation, touches=None):
+    if operation["method"] != "add_vectors":
+        raise ValueError("Unsupported staged vector rollback")
+
     args = operation["args"]
-    ids = []
-    for vector in args["vectors"]:
-        vector_id = vector["id"]
-        ids.append(vector_id if isinstance(vector_id, int) else string_to_int64(str(vector_id)))
-    if ids:
-        client.remove_vectors(ids, args["store"], brain_id)
+    if touches is None:
+        ids = [_vector_store_key(vector["id"]) for vector in args["vectors"]]
+        if ids:
+            client.remove_vectors(ids, args["store"], brain_id)
+        return
+
+    created_ids = []
+    restore = []
+    for touch in touches:
+        if touch.get("created"):
+            created_ids.append(_vector_store_key(touch["id"]))
+        elif touch.get("prior"):
+            restore.append(Vector.model_validate(touch["prior"]))
+    if created_ids:
+        client.remove_vectors(created_ids, args["store"], brain_id)
+    if restore:
+        upsert = getattr(client, "upsert_staged_vectors", client.add_vectors)
+        upsert(restore, args["store"], brain_id)
 
 
 class GraphRollbackUnsafe(ValueError):
@@ -203,11 +268,8 @@ class GraphRollbackUnsafe(ValueError):
 
 
 def _precheck_vector_removals(steps):
-    from src.lib.postgresql.vectors import string_to_int64
-
     def key(store, vector_id):
-        text = str(vector_id)
-        return store, int(text) if text.lstrip("-").isdigit() else string_to_int64(text)
+        return store, _vector_store_key(vector_id)
 
     added = set()
     for operation, _touches, _operation_id in reversed(steps):
@@ -1007,6 +1069,20 @@ def _unit_node_uuids(operations):
     return found
 
 
+def _record_pending_vector_touches(brain_id, root_id, unit, pending_vectors, vector_client):
+    if vector_client is None or not root_id:
+        return
+    for items in pending_vectors.values():
+        for index, operation in items:
+            operation_id = f'{unit["operation_id"]}:{index}'
+            if graph_touch(brain_id, root_id, operation_id) is not None:
+                continue
+            record_graph_touch(
+                brain_id, root_id, operation_id,
+                _touches_for_vector_operation(vector_client, brain_id, operation),
+            )
+
+
 def _replay_unit_writes(
     brain_id,
     unit,
@@ -1041,10 +1117,18 @@ def _replay_unit_writes(
                 pending_vectors.setdefault(store, []).append((index, operation))
                 continue
             if pending_vectors:
+                _record_pending_vector_touches(
+                    brain_id, getattr(replay_operation, "root_id", None), unit,
+                    pending_vectors, getattr(replay_operation, "vector_client", None),
+                )
                 _flush_vector_batches(brain_id, unit, pending_vectors, replay_operation)
                 pending_vectors = {}
             replay_operation(brain_id, f'{unit["operation_id"]}:{index}', operation)
         if pending_vectors:
+            _record_pending_vector_touches(
+                brain_id, getattr(replay_operation, "root_id", None), unit,
+                pending_vectors, getattr(replay_operation, "vector_client", None),
+            )
             _flush_vector_batches(brain_id, unit, pending_vectors, replay_operation)
 
 
@@ -1071,6 +1155,7 @@ def publish_next_unit(brain_id, root_id, replay_operation):
         return False
     operations = load_output(brain_id, root_id, unit["output_ref"])
     graph_client = getattr(replay_operation, "graph_client", None)
+    replay_operation.root_id = root_id
     resolved = resolve_operations_at_publish(brain_id, operations, graph_client)
     resolved = assign_publication_ids(unit["operation_id"], resolved)
     if resolved != operations:
@@ -1238,7 +1323,9 @@ def publish_staged_run(brain_id, root_id, acquire_gate, data_client, vector_clie
         else:
             raise ValueError(f"Unsupported staged operation {operation_id}")
 
-    replay.graph_client = graph_client
+    replay.__dict__.update(
+        graph_client=graph_client, vector_client=vector_client, root_id=root_id,
+    )
 
     with acquire_gate(brain_id, root_id):
         identity_checkpoint()
@@ -1344,7 +1431,7 @@ def rollback_published_run(brain_id, root_id, data_client, vector_client, graph_
                 if operation_id in done:
                     continue
                 if operation["method"] != "remove_vectors":
-                    rollback_vector_operation(vector_client, brain_id, operation)
+                    rollback_vector_operation(vector_client, brain_id, operation, touches)
                 persist([operation_id])
             elif adapter == "graph" and graph_client is not None:
                 rollback_graph_operation(
