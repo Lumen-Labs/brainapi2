@@ -281,6 +281,7 @@ def test_every_task_that_writes_a_brain_is_paused(brain):
         "src.workers.tasks.backups.back_up_offsite",
         "src.workers.tasks.backups.export_brain",
         "src.workers.tasks.backups.import_brain",
+        "src.workers.tasks.backups.restore_offsite",
         "src.workers.tasks.explore.build_atlas",
         "src.workers.tasks.help_center.run_due_help_center_crawls",
         "src.workers.tasks.ingestion.mark_ingestion_chain_failed",
