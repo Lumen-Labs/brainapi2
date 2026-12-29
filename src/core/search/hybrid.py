@@ -139,10 +139,25 @@ def collect_bm25_passages(
     brain_id: str,
     k: int,
     extras_out: Optional[dict[str, dict[str, str]]] = None,
+    *,
+    query_match: Optional[str] = None,
+    min_should_match: Optional[int] = None,
 ) -> tuple[list[str], dict[str, float], dict[str, str]]:
     if not query or k <= 0:
         return [], {}, {}
-    ranked = data_adapter.search_bm25(query, brain_id, limit=k)
+    try:
+        if query_match is None and min_should_match is None:
+            ranked = data_adapter.search_bm25(query, brain_id, limit=k)
+        else:
+            ranked = data_adapter.search_bm25(
+                query,
+                brain_id,
+                limit=k,
+                query_match=query_match,
+                min_should_match=min_should_match,
+            )
+    except TypeError:
+        ranked = data_adapter.search_bm25(query, brain_id, limit=k)
     ids: list[str] = []
     scores: dict[str, float] = {}
     texts: dict[str, str] = {}

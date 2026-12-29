@@ -69,6 +69,7 @@ from src.core.saving.ingest_cancellation import (
     tracked_worker,
 )
 from src.core.saving.auto_kg import enrich_kg_from_input
+from src.core.saving.chunk_context import stamp_ingest_chunk_metadata
 from src.core.saving.ingestion_manager import IngestionManager
 from src.services.api.constants.requests import (
     IngestionStructuredRequestBody,
@@ -1108,6 +1109,33 @@ def _save_source(payload, source_text, task_id=None):
     metadata = dict(payload.meta_keys or {})
     if task_id:
         metadata["ingest_task_ids"] = stamp_task_ids(metadata.get("ingest_task_ids"), task_id)
+    def _lookup_previous_chunk(source_key, chunk_index):
+        getter = getattr(data_adapter, "get_text_chunks", None)
+        if getter is None:
+            return None
+        try:
+            chunks, _total = getter(
+                payload.brain_id,
+                limit=80,
+                skip=0,
+                metadata_eq={"source_key": source_key},
+            )
+        except Exception:  # pylint: disable=broad-exception-caught
+            return None
+        for chunk in chunks or []:
+            meta = getattr(chunk, "metadata", None) or {}
+            try:
+                if int(meta.get("chunk_index")) == int(chunk_index):
+                    return chunk
+            except (TypeError, ValueError):
+                continue
+        return None
+
+    metadata = stamp_ingest_chunk_metadata(
+        source_text,
+        metadata,
+        lookup_previous=_lookup_previous_chunk,
+    )
     text_chunk = data_adapter.save_text_chunk(
         TextChunk(
             text=source_text,

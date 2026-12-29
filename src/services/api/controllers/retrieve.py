@@ -33,10 +33,22 @@ from src.core.search.fact_filter import (
     personalized_pagerank,
     reciprocal_rank_fusion,
 )
+from src.core.search.context_passages import (
+    CONTEXT_POOL_K,
+    collect_lexical_boost_hits,
+    collect_neighbor_hits,
+    content_tokens,
+    finalize_context_pool,
+    load_chunk_metadata,
+    log_context_stage,
+    minimum_should_match,
+    prepare_context_bm25_query,
+)
 from src.core.search.hybrid import (
     collect_bm25_passages,
     collect_dense_passages,
     collect_ilike_passages,
+    dense_similarity,
     fuse_passage_lists,
 )
 from src.core.search.relationships import search_relationships
@@ -2431,6 +2443,214 @@ def _build_fact_channel(
     return text_lines, triples, graph_session_ids
 
 
+def _collect_context_bm25(
+    data: Any,
+    text: str,
+    brain_id: str,
+    k: int,
+) -> tuple[list[str], dict[str, float], dict[str, str]]:
+    """Run context BM25 with stopword filtering and OR / minimum-should-match."""
+    bm25_query = prepare_context_bm25_query(text)
+    msm = minimum_should_match(len(content_tokens(text)))
+    return collect_bm25_passages(
+        data,
+        bm25_query,
+        brain_id,
+        k,
+        query_match="or",
+        min_should_match=msm,
+    )
+
+
+def _fill_ranked_chunk_maps(
+    brain_id: str,
+    ranked_ids: list[str],
+    id_to_text: dict[str, str],
+) -> dict[str, Any]:
+    """Load missing ranked chunk bodies and return metadata keyed by id."""
+    missing = [cid for cid in ranked_ids if cid not in id_to_text]
+    metadata_by_id: dict[str, Any] = {}
+    if not missing:
+        return metadata_by_id
+    with profile_stage("data.fetch_chunks", chunks=len(missing)):
+        try:
+            chunks, _ = data_adapter.get_text_chunks_by_ids(
+                missing, False, brain_id
+            )
+            for chunk in chunks:
+                chunk_id = str(chunk.id)
+                id_to_text[chunk_id] = chunk.text or ""
+                metadata_by_id[chunk_id] = getattr(chunk, "metadata", None)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            _note_degraded("data.fetch_chunks", brain_id, exc)
+    return metadata_by_id
+
+
+def _pool_ranked_context_ids(
+    data: Any,
+    text: str,
+    brain_id: str,
+    fused: list[tuple[str, float]],
+    id_to_text: dict[str, str],
+    *,
+    limit: int,
+) -> list[str]:
+    """Fetch missing bodies, apply boosts and neighbors, then cut the pool."""
+    ranked_ids = [item for item, _ in fused[: max(limit, _PASSAGE_K)]]
+    log_context_stage("fused_pre_cut", ids=ranked_ids)
+    metadata_by_id = _fill_ranked_chunk_maps(brain_id, ranked_ids, id_to_text)
+    load_chunk_metadata(
+        data, brain_id, ranked_ids, metadata_by_id, id_to_text
+    )
+    boost_ids, boosted_texts, boost_meta = collect_lexical_boost_hits(
+        data, text, brain_id, id_to_text
+    )
+    id_to_text.update(boosted_texts)
+    metadata_by_id.update(boost_meta)
+    neighbor_ids = collect_neighbor_hits(
+        data,
+        brain_id,
+        ranked_ids,
+        texts_by_id=id_to_text,
+        metadata_by_id=metadata_by_id,
+        scores=dict(fused),
+    )
+    return finalize_context_pool(
+        list(boost_ids) + list(ranked_ids),
+        id_to_text,
+        metadata_by_id,
+        [neighbor_ids],
+        limit=limit,
+        pool_k=max(limit, CONTEXT_POOL_K),
+    )
+
+
+def _passages_from_ranked_ids(
+    ranked_ids: list[str],
+    id_to_text: dict[str, str],
+    id_to_distance: dict[str, float],
+    dense_distances_out: dict[str, float] | None,
+) -> list[tuple[str, float, str]]:
+    """Materialize ranked chunk ids into the existing passage tuple shape."""
+    passages: list[tuple[str, float, str]] = []
+    for chunk_id in ranked_ids:
+        body = (id_to_text.get(chunk_id) or "").strip()
+        if not body:
+            continue
+        score = id_to_distance.get(chunk_id, 1.0 / (1.0 + len(passages)))
+        passages.append((chunk_id, float(score), body))
+        if dense_distances_out is not None and chunk_id in id_to_distance:
+            distance = id_to_distance[chunk_id]
+            if math.isfinite(distance):
+                dense_distances_out[chunk_id] = distance
+    return passages
+
+
+def _ingest_provenance_chunk(
+    ctx: dict[str, Any],
+    chunk: Any,
+    *,
+    pool_texts: dict[str, str],
+    pool_meta: dict[str, Any],
+    chunk_sessions: dict[str, list[str]],
+    passage_cache: dict[str, set[str] | None],
+) -> None:
+    """Record one provenance chunk into the pre-cut source-passage pool."""
+    raw = (chunk.text or "").strip()
+    chunk_id = str(getattr(chunk, "id", "") or "")
+    if ctx["compact"] and chunk_id:
+        ctx["passage_metadata"][chunk_id] = getattr(chunk, "metadata", None)
+    if chunk_id:
+        pool_meta[chunk_id] = getattr(chunk, "metadata", None)
+    if chunk_id and raw:
+        sessions = _session_ids_from_text(raw)
+        if sessions:
+            chunk_sessions[chunk_id] = sessions
+    body = ctx["current_chunk_body"](
+        data_adapter,
+        ctx["request"].brain_id,
+        chunk,
+        include_history=ctx["include_history"],
+        cache=passage_cache,
+        as_of=ctx["as_of"],
+    )
+    if chunk_id and body:
+        pool_texts.setdefault(chunk_id, body)
+
+
+async def _load_provenance_pool(
+    ctx: dict[str, Any],
+    provenance_ids: list[str],
+    pool_texts: dict[str, str],
+    pool_meta: dict[str, Any],
+) -> dict[str, list[str]]:
+    """Fetch provenance chunks into the pool and collect session ids."""
+    chunk_sessions: dict[str, list[str]] = {}
+    if not provenance_ids:
+        return chunk_sessions
+    with profile_stage(
+        "provenance.chunks",
+        blocking=False,
+        chunk_ids=len(provenance_ids[:80]),
+    ):
+        try:
+            chunks, _ = await asyncio.to_thread(
+                data_adapter.get_text_chunks_by_ids,
+                provenance_ids[:80],
+                False,
+                ctx["request"].brain_id,
+            )
+            passage_cache: dict[str, set[str] | None] = {}
+            for chunk in chunks:
+                _ingest_provenance_chunk(
+                    ctx,
+                    chunk,
+                    pool_texts=pool_texts,
+                    pool_meta=pool_meta,
+                    chunk_sessions=chunk_sessions,
+                    passage_cache=passage_cache,
+                )
+        except Exception:  # pylint: disable=broad-exception-caught
+            pass
+    return chunk_sessions
+
+
+async def _select_pooled_source_passages(ctx: dict[str, Any]) -> dict[str, list[str]]:
+    """Pool passage hits with provenance chunks, then cut to max_passages."""
+    passage_hits = ctx["passage_hits"]
+    provenance_ids = _provenance_lookup_ids(ctx["ranked"], passage_hits)
+    log_context_stage("provenance", ids=provenance_ids)
+    pool_ids = [chunk_id for chunk_id, _score, _body in passage_hits]
+    pool_texts = {
+        chunk_id: body for chunk_id, _score, body in passage_hits if body
+    }
+    pool_meta: dict[str, Any] = {}
+    load_chunk_metadata(
+        data_adapter, ctx["request"].brain_id, pool_ids, pool_meta, pool_texts
+    )
+    extra_provenance = [
+        chunk_id for chunk_id in provenance_ids if chunk_id not in pool_texts
+    ]
+    chunk_sessions = await _load_provenance_pool(
+        ctx, provenance_ids, pool_texts, pool_meta
+    )
+    selected_ids = finalize_context_pool(
+        pool_ids,
+        pool_texts,
+        pool_meta,
+        [extra_provenance],
+        limit=ctx["max_passages"],
+        pool_k=max(ctx["max_passages"], CONTEXT_POOL_K),
+    )
+    for chunk_id in selected_ids:
+        body = pool_texts.get(chunk_id) or ""
+        if body and body not in ctx["source_passages"]:
+            ctx["source_passages"].append(body)
+            if ctx["compact"]:
+                ctx["passage_ids"][body] = chunk_id
+    return chunk_sessions
+
+
 def _retrieve_passages(
     text: str,
     brain_id: str,
@@ -2475,12 +2695,10 @@ def _retrieve_passages(
             if use_bm25:
                 with profile_stage("data.bm25_search"):
                     def _run_bm25():
-                        ids, _, texts = collect_bm25_passages(
-                            data,
-                            text,
-                            brain_id,
-                            max(limit, _PASSAGE_K),
+                        ids, scores, texts = _collect_context_bm25(
+                            data, text, brain_id, max(limit, _PASSAGE_K)
                         )
+                        bm25_scores.update(scores)
                         return ids, texts
 
                     return _backend_or_default(
@@ -2501,6 +2719,7 @@ def _retrieve_passages(
 
         keyword_ids: list[str] = []
         id_to_text: dict[str, str] = {}
+        bm25_scores: dict[str, float] = {}
         if use_dense and (use_bm25 or use_ilike):
             try:
                 dense_result, keyword_result = _parallel_io([_dense, _keyword])
@@ -2525,35 +2744,30 @@ def _retrieve_passages(
         else:
             keyword_ids, id_to_text = _keyword()
 
+        dense_sims = {
+            chunk_id: dense_similarity(distance)
+            for chunk_id, distance in id_to_distance.items()
+            if math.isfinite(distance)
+        }
         fused = fuse_passage_lists(
             vector_ids if use_dense else [],
             keyword_ids,
+            fusion=config.search_fusion,
+            alpha=config.search_fusion_alpha,
+            dense_similarities=dense_sims,
+            bm25_scores=bm25_scores,
         )
-        ranked_ids = [item for item, _ in fused[:limit]]
-        missing = [cid for cid in ranked_ids if cid not in id_to_text]
-        if missing:
-            with profile_stage("data.fetch_chunks", chunks=len(missing)):
-                try:
-                    chunks, _ = data_adapter.get_text_chunks_by_ids(
-                        missing, False, brain_id
-                    )
-                    for chunk in chunks:
-                        id_to_text[str(chunk.id)] = chunk.text or ""
-                except Exception as exc:
-                    _note_degraded("data.fetch_chunks", brain_id, exc)
-
-        passages: list[tuple[str, float, str]] = []
-        for chunk_id in ranked_ids:
-            body = (id_to_text.get(chunk_id) or "").strip()
-            if not body:
-                continue
-            score = id_to_distance.get(chunk_id, 1.0 / (1.0 + len(passages)))
-            passages.append((chunk_id, float(score), body))
-            if dense_distances_out is not None and chunk_id in id_to_distance:
-                distance = id_to_distance[chunk_id]
-                if math.isfinite(distance):
-                    dense_distances_out[chunk_id] = distance
-        return passages
+        log_context_stage(
+            "dense_hits",
+            ids=vector_ids[:CONTEXT_POOL_K] if use_dense else [],
+        )
+        log_context_stage("bm25_hits", ids=keyword_ids[:CONTEXT_POOL_K])
+        ranked_ids = _pool_ranked_context_ids(
+            data, text, brain_id, fused, id_to_text, limit=limit
+        )
+        return _passages_from_ranked_ids(
+            ranked_ids, id_to_text, id_to_distance, dense_distances_out
+        )
 
 
 async def get_context(
@@ -2889,6 +3103,7 @@ async def _build_context(
                 return
             fused = reciprocal_rank_fusion(fused_lists)
             ranked_ids = [item for item, _ in fused[: max(max_passages, _PASSAGE_K)]]
+            log_context_stage("fused_pre_cut", ids=ranked_ids)
             passage_hits = [
                 (cid, id_to_score.get(cid, 1.0), id_to_text.get(cid, ""))
                 for cid in ranked_ids
@@ -3137,51 +3352,22 @@ async def _build_context(
         as_of=as_of,
     )
 
-    for chunk_id, _, body in passage_hits:
-        if body and body not in source_passages:
-            source_passages.append(body)
-            if compact:
-                passage_ids[body] = chunk_id
     provenance_ids = _provenance_lookup_ids(ranked, passage_hits)
-
-    chunk_sessions: dict[str, list[str]] = {}
-    if provenance_ids:
-        with profile_stage(
-            "provenance.chunks",
-            blocking=False,
-            chunk_ids=len(provenance_ids[:80]),
-        ):
-            try:
-                chunks, _ = await asyncio.to_thread(
-                    data_adapter.get_text_chunks_by_ids,
-                    provenance_ids[:80],
-                    False,
-                    request.brain_id,
-                )
-                passage_cache: dict[str, set[str] | None] = {}
-                for chunk in chunks:
-                    raw = (chunk.text or "").strip()
-                    chunk_id = str(getattr(chunk, "id", "") or "")
-                    if compact and chunk_id:
-                        passage_metadata[chunk_id] = getattr(chunk, "metadata", None)
-                    if chunk_id and raw:
-                        sessions = _session_ids_from_text(raw)
-                        if sessions:
-                            chunk_sessions[chunk_id] = sessions
-                    body = current_chunk_body(
-                        data_adapter,
-                        request.brain_id,
-                        chunk,
-                        include_history=include_history,
-                        cache=passage_cache,
-                        as_of=as_of,
-                    )
-                    if body and body not in source_passages:
-                        source_passages.append(body)
-                        if compact and chunk_id:
-                            passage_ids[body] = chunk_id
-            except Exception:
-                pass
+    chunk_sessions = await _select_pooled_source_passages(
+        {
+            "request": request,
+            "ranked": ranked,
+            "passage_hits": passage_hits,
+            "compact": compact,
+            "include_history": include_history,
+            "as_of": as_of,
+            "max_passages": max_passages,
+            "source_passages": source_passages,
+            "passage_ids": passage_ids,
+            "passage_metadata": passage_metadata,
+            "current_chunk_body": current_chunk_body,
+        }
+    )
 
     for candidate in ranked:
         if not candidate.get("session_ids"):

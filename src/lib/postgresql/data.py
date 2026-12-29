@@ -208,12 +208,51 @@ CREATE INDEX IF NOT EXISTS idx_data_text_chunks_search_tsv_alt
 """
 
 
+def _bm25_sql_and_params(
+    text: str,
+    brain_id: str,
+    limit: int,
+    query_match: str | None,
+    min_should_match: int | None,
+) -> tuple[str, tuple]:
+    """Build BM25 SQL and bound parameters for the active FTS config."""
+    k1 = float(config.search_bm25_k1)
+    b = float(config.search_bm25_b)
+    msm = max(int(min_should_match or 1), 1)
+    alt_regconfig = config.search_fts_regconfig_for_brain(brain_id)
+    if alt_regconfig:
+        match = query_match or "or"
+        sql = _bm25_sql(
+            alt_regconfig,
+            "search_tsv_alt",
+            "search_len_alt",
+            query_match=match,
+            min_should_match=msm,
+        )
+    else:
+        match = query_match or "and"
+        sql = _bm25_sql(
+            "english",
+            "search_tsv",
+            "search_len",
+            query_match=match,
+            min_should_match=msm,
+        )
+    params = (
+        (text, text, k1, k1, b, b, limit)
+        if match == "and"
+        else (text, k1, k1, b, b, limit)
+    )
+    return sql, params
+
+
 def _bm25_sql(
     regconfig: str,
     tsv_col: str,
     len_col: str,
     *,
     query_match: str | None = None,
+    min_should_match: int = 1,
 ) -> str:
     if tsv_col not in {"search_tsv", "search_tsv_alt"}:
         raise ValueError(f"Unsupported tsv column {tsv_col!r}")
@@ -225,10 +264,13 @@ def _bm25_sql(
         query_match = "or" if tsv_col == "search_tsv_alt" else "and"
     if query_match not in {"and", "or"}:
         raise ValueError(f"Unsupported BM25 query_match {query_match!r}")
+    msm = max(int(min_should_match or 1), 1)
     if query_match == "and":
         match_sql = f"c.{tsv_col} @@ plainto_tsquery('{regconfig}', %s)"
+        having_sql = ""
     else:
         match_sql = "TRUE"
+        having_sql = f"HAVING COUNT(DISTINCT d.lexeme) >= {msm}"
     return f"""
                     WITH query_lexemes AS (
                         SELECT unnest(tsvector_to_array(to_tsvector('{regconfig}', %s)))
@@ -293,6 +335,7 @@ def _bm25_sql(
                     CROSS JOIN coll c
                     LEFT JOIN idf i ON i.lexeme = d.lexeme
                     GROUP BY d.id, d.document, d.text
+                    {having_sql}
                     ORDER BY bm25 DESC, d.id ASC
                     LIMIT %s
                     """
@@ -761,20 +804,17 @@ class PostgreSQLDataClient(DataClient):
         brain_id: str,
         collection: str = "text_chunks",
         limit: int = 10,
+        *,
+        query_match: str | None = None,
+        min_should_match: int | None = None,
     ) -> List[Tuple[TextChunk, float]]:
         if not text or not text.strip() or limit <= 0:
             return []
         if collection not in ("*", "text_chunks"):
             return []
-        k1 = float(config.search_bm25_k1)
-        b = float(config.search_bm25_b)
-        alt_regconfig = config.search_fts_regconfig_for_brain(brain_id)
-        if alt_regconfig:
-            sql = _bm25_sql(alt_regconfig, "search_tsv_alt", "search_len_alt")
-            params = (text, k1, k1, b, b, limit)
-        else:
-            sql = _bm25_sql("english", "search_tsv", "search_len")
-            params = (text, text, k1, k1, b, b, limit)
+        sql, params = _bm25_sql_and_params(
+            text, brain_id, limit, query_match, min_should_match
+        )
         with self._brain_connection(brain_id) as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 cur.execute(
