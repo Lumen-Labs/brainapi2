@@ -65,12 +65,15 @@ def api_workers() -> int:
     return _env_int("API_WORKERS", 1, minimum=1)
 
 
-def classify_workload(path: str) -> str:
+def classify_workload(path: str, method: str = "GET") -> str:
+    read_only = (method or "").upper() in {"GET", "HEAD"}
     if path.startswith("/ingest") or path.startswith("/memory/save") or path.startswith(
         "/memory/correct"
     ):
         return WORKLOAD_INGEST
-    if path.startswith("/model"):
+    if path == "/model" or path.startswith("/model/"):
+        if read_only:
+            return WORKLOAD_RETRIEVAL
         return WORKLOAD_INGEST
     if (
         path.startswith("/retrieve")
@@ -78,6 +81,8 @@ def classify_workload(path: str) -> str:
         or path.startswith("/demo/search")
         or path.startswith("/explore")
     ):
+        return WORKLOAD_RETRIEVAL
+    if (path == "/tasks" or path.startswith("/tasks/")) and read_only:
         return WORKLOAD_RETRIEVAL
     return WORKLOAD_DEFAULT
 
@@ -145,7 +150,7 @@ class ConcurrencyLimitMiddleware(BaseHTTPMiddleware):
         if path in _EXEMPT_PATHS or request.method == "OPTIONS":
             return await call_next(request)
 
-        workload = classify_workload(path)
+        workload = classify_workload(path, request.method)
         token = set_db_workload(workload)
         held = None
         try:

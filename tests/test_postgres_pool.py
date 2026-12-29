@@ -448,3 +448,47 @@ def test_ingest_cannot_exhaust_reserved_retrieval_connections(monkeypatch):
         limiter = pool._wait_limiter
         limiter.release()
         provisioning._release_ingest_slot(pool, conn)
+
+
+def test_get_tasks_polling_borrows_reserved_retrieval_slots(monkeypatch):
+    from src.lib.postgresql._workload import db_workload
+    from src.services.api.concurrency import classify_workload
+
+    monkeypatch.setenv("POSTGRES_POOL_TIMEOUT", "0.2")
+    pool = FakePool(maxconn=3, dbname="brain_task_poll")
+    pool._retrieval_reserved = 2
+    pool._ingest_limiter = threading.BoundedSemaphore(1)
+    pool._wait_limiter = threading.BoundedSemaphore(3)
+
+    held = []
+    with db_workload("ingest"):
+        first = provisioning.getconn_wait(pool, timeout=0.2)
+        held.append(first)
+        with pytest.raises(PoolTimeout):
+            provisioning.getconn_wait(pool, timeout=0.2)
+
+    poll_workload = classify_workload("/tasks/abc", "GET")
+    with db_workload(poll_workload):
+        polled = provisioning.getconn_wait(pool, timeout=0.2)
+        held.append(polled)
+
+    cancel_workload = classify_workload("/tasks/abc/cancel", "POST")
+    with db_workload(cancel_workload):
+        with pytest.raises(PoolTimeout):
+            provisioning.getconn_wait(pool, timeout=0.2)
+
+    facts_workload = classify_workload("/model/facts", "GET")
+    with db_workload(facts_workload):
+        facts = provisioning.getconn_wait(pool, timeout=0.2)
+        held.append(facts)
+
+    mutate_workload = classify_workload("/model/entity", "POST")
+    with db_workload(mutate_workload):
+        with pytest.raises(PoolTimeout):
+            provisioning.getconn_wait(pool, timeout=0.2)
+
+    for conn in held:
+        pool.putconn(conn)
+        limiter = pool._wait_limiter
+        limiter.release()
+        provisioning._release_ingest_slot(pool, conn)
