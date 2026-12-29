@@ -104,9 +104,19 @@ def test_require_raises_structured_error():
     assert info.value.detail()["plugin"] == "search-rerank"
 
 
-def test_missing_brain_context_is_not_attributable_and_allowed():
+def test_missing_brain_context_denies_brain_scoped_plugins_when_opt_in_is_on():
     gate, _, _ = make_gate({})
+    assert gate.is_enabled(None, "p") is False
+    assert gate.is_enabled("", "p") is False
+    gate.register_plugin("infra", "deployment")
+    assert gate.is_enabled(None, "infra") is True
+
+
+def test_opt_in_off_keeps_installed_plugins_available():
+    gate, _, calls = make_gate({}, required=False)
     assert gate.is_enabled(None, "p") is True
+    assert gate.is_enabled("any-brain", "p") is True
+    assert calls == []
 
 
 @pytest.fixture

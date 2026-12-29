@@ -123,10 +123,12 @@ class PluginGate:
     def is_enabled(self, brain_id: Optional[str], plugin: Optional[str]) -> bool:
         if not self.required():
             return True
-        if not plugin or not brain_id:
-            return True
+        if not plugin:
+            return False
         if self.scope_of(plugin) == SCOPE_DEPLOYMENT:
             return True
+        if not brain_id:
+            return False
         return plugin in self.enabled_for(brain_id)
 
     def require(self, brain_id: Optional[str], plugin: Optional[str]) -> None:

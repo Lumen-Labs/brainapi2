@@ -38,6 +38,16 @@ def require_capability(scope: Optional[str]) -> Callable[..., CapabilityClaims]:
             claims = get_capability_service().verify(token.strip())
         except CapabilityError as exc:
             raise HTTPException(status_code=401, detail=_detail(exc.code, str(exc)))
+        except Exception:
+            raise HTTPException(
+                status_code=401,
+                detail=_detail("CAPABILITY_INVALID", "Invalid capability token."),
+            )
+        if not claims.brain or not claims.plugin:
+            raise HTTPException(
+                status_code=401,
+                detail=_detail("CAPABILITY_INVALID", "Capability token is missing brain or plugin."),
+            )
         allowed = sandbox_registry.permissions_of(claims.plugin)
         if scope is not None and (scope not in claims.scopes or scope not in allowed):
             raise HTTPException(

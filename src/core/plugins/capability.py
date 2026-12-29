@@ -135,7 +135,12 @@ class CapabilityService:
         if len(parts) != 3 or parts[0] != TOKEN_VERSION:
             raise CapabilityError("Malformed capability token.")
         payload = f"{parts[0]}.{parts[1]}"
-        if not hmac.compare_digest(self._sign(payload).encode("ascii"), parts[2].encode("ascii", "ignore")):
+        expected = self._sign(payload)
+        try:
+            signature_ok = hmac.compare_digest(expected, parts[2])
+        except (TypeError, ValueError):
+            signature_ok = False
+        if not signature_ok:
             raise CapabilityError("Invalid capability token signature.")
         try:
             data = json.loads(_b64decode(parts[1]))
