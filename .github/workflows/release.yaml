@@ -3,6 +3,12 @@ name: Publish tagged container
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing v* tag to publish, for example v2.23.11
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -16,24 +22,42 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.tag.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.resolve.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - id: resolve
+        name: Resolve the release tag to a commit on main
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          case "$tag" in
+            v*) ;;
+            *) echo "Release tag must start with v: $tag" >&2; exit 1 ;;
+          esac
+          git fetch --tags origin
+          git fetch origin main
+          sha=$(git rev-list -n 1 "refs/tags/$tag")
+          test -n "$sha"
+          git merge-base --is-ancestor "$sha" origin/main
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - id: tag
-        run: python scripts/release_version.py "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+        run: python scripts/release_version.py "${{ steps.resolve.outputs.tag }}" >> "$GITHUB_OUTPUT"
       - name: Require tag version to match project metadata
         run: |
-          project_version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
-          expected_version="${{ steps.tag.outputs.project_version }}"
-          test "$project_version" = "$expected_version"
-      - name: Require the tagged commit to be on main
-        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          project_version=$(git show "${{ steps.resolve.outputs.sha }}:pyproject.toml" | python -c 'import sys, tomllib; print(tomllib.loads(sys.stdin.read())["project"]["version"])')
+          python scripts/release_version.py --project-version "$project_version" "${{ steps.resolve.outputs.tag }}"
 
   verify-required-checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 120
+    needs: [validate-tag]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-tag.outputs.sha }}
       - name: Require successful quality and heavy validation for this commit
         uses: actions/github-script@v7
         with:
@@ -47,23 +71,49 @@ jobs:
               "image-light-smoke",
               "heavy-smoke-and-restore",
             ];
-            const runs = await github.paginate(github.rest.checks.listForRef, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              ref: context.sha,
-              per_page: 100,
-            });
-            const failed = required.filter((name) =>
-              !runs.some((run) => run.name === name && run.conclusion === "success")
-            );
-            if (failed.length) {
-              core.setFailed(`Missing successful checks for ${context.sha}: ${failed.join(", ")}`);
+            const sha = "${{ needs.validate-tag.outputs.sha }}";
+            const deadline = Date.now() + 90 * 60 * 1000;
+            while (true) {
+              const runs = await github.paginate(github.rest.checks.listForRef, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                ref: sha,
+                per_page: 100,
+              });
+              const pending = [];
+              const failed = [];
+              for (const name of required) {
+                const matches = runs.filter((run) => run.name === name);
+                if (matches.some((run) => run.conclusion === "success")) {
+                  continue;
+                }
+                if (matches.some((run) => run.status !== "completed")) {
+                  pending.push(name);
+                } else {
+                  failed.push(name);
+                }
+              }
+              if (!pending.length && !failed.length) {
+                break;
+              }
+              if (!pending.length) {
+                core.setFailed(`Missing successful checks for ${sha}: ${failed.join(", ")}`);
+                return;
+              }
+              if (Date.now() > deadline) {
+                core.setFailed(
+                  `Timed out waiting for checks on ${sha}: ${pending.concat(failed).join(", ")}`
+                );
+                return;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 30000));
             }
       - name: Download exact-commit validation artifacts
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require("fs");
+            const sha = "${{ needs.validate-tag.outputs.sha }}";
             const required = [
               ["quality.yaml", "light-production-validation", "light.zip"],
               ["heavy-validation.yaml", "heavy-production-validation", "heavy.zip"],
@@ -73,7 +123,7 @@ jobs:
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 workflow_id: workflow,
-                head_sha: context.sha,
+                head_sha: sha,
                 status: "completed",
                 per_page: 100,
               });
@@ -81,7 +131,7 @@ jobs:
                 (item) => item.conclusion === "success"
               );
               if (!run) {
-                core.setFailed(`No successful ${workflow} run found for ${context.sha}`);
+                core.setFailed(`No successful ${workflow} run found for ${sha}`);
                 return;
               }
               const artifacts = await github.paginate(
@@ -114,10 +164,10 @@ jobs:
           unzip -q light.zip -d gate-input/light
           unzip -q heavy.zip -d gate-input/heavy
           python scripts/assemble_release_artifacts.py --light gate-input/light --heavy gate-input/heavy --output gate-artifacts
-          python scripts/check_release_readiness.py gate-artifacts --tag "$GITHUB_REF_NAME"
+          python scripts/check_release_readiness.py gate-artifacts --tag "${{ needs.validate-tag.outputs.tag }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: release-evidence-${{ github.ref_name }}
+          name: release-evidence-${{ needs.validate-tag.outputs.tag }}
           path: gate-artifacts/
 
   publish:
@@ -125,9 +175,11 @@ jobs:
     needs: [validate-tag, verify-required-checks]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-tag.outputs.sha }}
       - uses: actions/download-artifact@v4
         with:
-          name: release-evidence-${{ github.ref_name }}
+          name: release-evidence-${{ needs.validate-tag.outputs.tag }}
           path: gate-artifacts
       - name: Load and verify the gated image
         run: |
@@ -143,7 +195,7 @@ jobs:
       - id: publish
         name: Publish the unchanged validated image
         run: |
-          target="ghcr.io/lumen-labs/brainapi:$GITHUB_REF_NAME"
+          target="ghcr.io/lumen-labs/brainapi:${{ needs.validate-tag.outputs.tag }}"
           docker tag brainapi:ci "$target"
           docker push "$target"
           digest=$(docker image inspect "$target" --format '{{index .RepoDigests 0}}' | cut -d@ -f2)

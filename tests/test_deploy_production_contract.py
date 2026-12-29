@@ -435,10 +435,11 @@ def test_release_workflow_enforces_artifact_gate_before_publish():
         encoding="utf-8"
     )
     assert "check_release_readiness.py gate-artifacts" in workflow
-    assert '--tag "$GITHUB_REF_NAME"' in workflow
+    assert '--tag "${{ needs.validate-tag.outputs.tag }}"' in workflow
     assert "needs: [validate-tag, verify-required-checks]" in workflow
-    assert 'python scripts/release_version.py "$GITHUB_REF_NAME"' in workflow
-    assert "steps.tag.outputs.project_version" in workflow
+    assert 'python scripts/release_version.py "${{ steps.resolve.outputs.tag }}"' in workflow
+    assert "scripts/release_version.py --project-version" in workflow
+    assert "workflow_dispatch:" in workflow
     assert "secrets.GHCR_TOKEN" in workflow
 
 
