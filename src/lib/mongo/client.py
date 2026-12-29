@@ -65,7 +65,11 @@ class MongoClient(DataClient):
 
     def _ensure_text_chunk_indexes(self, brain_id: str) -> None:
         """Create document-chunk lookup indexes for one brain."""
-        if brain_id in self._text_chunk_ready:
+        ready = getattr(self, "_text_chunk_ready", None)
+        if ready is None:
+            ready = set()
+            self._text_chunk_ready = ready
+        if brain_id in ready:
             return
         collection = self.get_collection("text_chunks", database=brain_id)
         collection.create_index("metadata.source_key", name="text_chunk_source_key")
@@ -76,7 +80,7 @@ class MongoClient(DataClient):
             [("metadata.document_key", 1), ("metadata.chunk_index", 1)],
             name="text_chunk_document_chunk",
         )
-        self._text_chunk_ready.add(brain_id)
+        ready.add(brain_id)
 
     def save_text_chunk(self, text_chunk: TextChunk, brain_id: str) -> TextChunk:
         self._ensure_text_chunk_indexes(brain_id)
