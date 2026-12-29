@@ -726,6 +726,14 @@ def record_graph_touch(brain_id, root_id, operation_id, touches):
     )
 
 
+def update_graph_touch(brain_id, root_id, operation_id, touches):
+    """Replace recorded markers after the published store value is known."""
+    ingest_cancellation._graph_touches(brain_id).update_one(
+        {"_id": f"{root_id}:{operation_id}"},
+        {"$set": {"touches": touches}},
+    )
+
+
 def move_graph_touches(brain_id, root_id):
     run = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
     ledger = (run or {}).get("graph_touches")

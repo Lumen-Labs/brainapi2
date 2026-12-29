@@ -377,6 +377,7 @@ class MilvusClient(VectorStoreClient):
             collection_name=store,
             ids=int_ids,
             output_fields=["embeddings", "$meta"],
+            consistency_level="Strong",
         )
         return [
             Vector(
