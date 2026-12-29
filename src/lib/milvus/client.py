@@ -364,7 +364,13 @@ class MilvusClient(VectorStoreClient):
                 )
         return stable_top_k_vectors(results, k)
 
-    def get_by_ids(self, ids: list[str], store: str, brain_id: str) -> list[Vector]:
+    def get_by_ids(
+        self,
+        ids: list[str],
+        store: str,
+        brain_id: str,
+        consistency_level: str | None = None,
+    ) -> list[Vector]:
         """
         Get vectors by their IDs from the specified database (brain_id).
         """
@@ -373,12 +379,14 @@ class MilvusClient(VectorStoreClient):
         client = self._get_client(brain_id)
         self._ensure_store(store, brain_id)
         int_ids = [_to_int_id(item) for item in ids]
-        collection = client.query(
-            collection_name=store,
-            ids=int_ids,
-            output_fields=["embeddings", "$meta"],
-            consistency_level="Strong",
-        )
+        query_kwargs = {
+            "collection_name": store,
+            "ids": int_ids,
+            "output_fields": ["embeddings", "$meta"],
+        }
+        if consistency_level is not None:
+            query_kwargs["consistency_level"] = consistency_level
+        collection = client.query(**query_kwargs)
         return [
             Vector(
                 id=result.get("uuid", str(result["id"])),

@@ -269,7 +269,7 @@ def _existing_vectors(client, brain_id, store, ids):
     if not callable(getter) or not ids:
         return {}
     found = {}
-    for vector in getter(ids, store, brain_id) or []:
+    for vector in getter(ids, store, brain_id, consistency_level="Strong") or []:
         vector_id = getattr(vector, "id", None)
         if vector_id is None and isinstance(vector, dict):
             vector_id = vector.get("id")

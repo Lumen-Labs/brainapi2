@@ -57,7 +57,13 @@ class VectorStoreClient(ABC):
         raise NotImplementedError("search_vectors method not implemented")
 
     @abstractmethod
-    def get_by_ids(self, ids: list[str], store: str, brain_id: str) -> list[Vector]:
+    def get_by_ids(
+        self,
+        ids: list[str],
+        store: str,
+        brain_id: str,
+        consistency_level: str | None = None,
+    ) -> list[Vector]:
         """
         Get vectors by their IDs.
         """

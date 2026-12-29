@@ -521,7 +521,14 @@ class PostgreSQLVectorStoreClient(VectorStoreClient):
             )
         return stable_top_k_vectors(results, k)
 
-    def get_by_ids(self, ids: list[str], store: str, brain_id: str) -> list[Vector]:
+    def get_by_ids(
+        self,
+        ids: list[str],
+        store: str,
+        brain_id: str,
+        consistency_level: str | None = None,
+    ) -> list[Vector]:
+        del consistency_level
         if not ids:
             return []
         self._ensure_store(store, brain_id)
