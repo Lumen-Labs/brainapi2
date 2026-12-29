@@ -11,6 +11,11 @@ CONTEXT_SECTION_CAP = 3
 CONTEXT_NEIGHBOR_HIT_K = 3
 CONTEXT_NEIGHBOR_CAP = 2
 CONTEXT_NEIGHBOR_SCORE_SLACK = 0.15
+CONTEXT_LEXICAL_LOOKUP_LIMIT = 8
+CONTEXT_LEXICAL_TOTAL_CAP = 16
+CONTEXT_LEXICAL_PROBE_CAP = 4
+CONTEXT_SIBLING_PAGE = 80
+CONTEXT_SIBLING_CAP = 500
 
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _STOPWORDS = frozenset(
@@ -284,6 +289,23 @@ def source_key_of(metadata: Any) -> Optional[str]:
     return None
 
 
+def document_key_of(metadata: Any) -> Optional[str]:
+    """Read document_key, falling back to source_key for older passages."""
+    if not isinstance(metadata, dict):
+        return None
+    value = str(metadata.get("document_key") or "").strip()
+    if value:
+        return value
+    return source_key_of(metadata)
+
+
+def passage_is_replaced(metadata: Any) -> bool:
+    """Return True when a passage has been superseded or closed."""
+    if not isinstance(metadata, dict):
+        return False
+    return bool(metadata.get("superseded_at") or metadata.get("valid_to"))
+
+
 def source_file_of(metadata: Any, fallback: str = "") -> str:
     """Read a source file identifier from metadata, else fallback."""
     if isinstance(metadata, dict):
@@ -458,15 +480,15 @@ def neighbor_targets(
     *,
     hit_k: int = CONTEXT_NEIGHBOR_HIT_K,
 ) -> list[tuple[str, str, int]]:
-    """Return top hits that have both source_key and chunk_index metadata."""
+    """Return top hits that have both document identity and chunk_index."""
     targets: list[tuple[str, str, int]] = []
     for chunk_id in ranked_ids[: max(int(hit_k), 0)]:
         meta = metadata_by_id.get(chunk_id)
-        source_key = source_key_of(meta)
+        document_key = document_key_of(meta)
         index = chunk_index_of(meta)
-        if source_key is None or index is None:
+        if document_key is None or index is None:
             continue
-        targets.append((chunk_id, source_key, index))
+        targets.append((chunk_id, document_key, index))
     return targets
 
 
@@ -484,6 +506,8 @@ def _neighbor_continues_hit(
     if not sibling_id or sibling_id == hit_id:
         return None
     meta = getattr(sibling, "metadata", None)
+    if passage_is_replaced(meta):
+        return None
     index = chunk_index_of(meta)
     if index is None or abs(index - hit_index) != 1:
         return None
@@ -538,18 +562,70 @@ def log_context_stage(stage: str, **payload: Any) -> None:
     logger.debug("context retrieve %s %s", stage, payload)
 
 
-def _chunks_from_lookup(data_adapter: Any, brain_id: str, query_text: str) -> list[Any]:
+def _chunks_from_bm25(
+    data_adapter: Any, brain_id: str, query_text: str, limit: int
+) -> list[Any]:
+    search = getattr(data_adapter, "search_bm25", None)
+    if search is None or not query_text:
+        return []
+    try:
+        hits = search(query_text, brain_id, limit)
+    except TypeError:
+        try:
+            hits = search(text=query_text, brain_id=brain_id, limit=limit)
+        except Exception:  # pylint: disable=broad-exception-caught
+            return []
+    except Exception:  # pylint: disable=broad-exception-caught
+        return []
+    if not isinstance(hits, (list, tuple)):
+        return []
+    chunks: list[Any] = []
+    for item in hits:
+        chunk = item[0] if isinstance(item, tuple) and item else item
+        if getattr(chunk, "id", None):
+            chunks.append(chunk)
+    return chunks
+
+
+def _chunks_from_lookup(
+    data_adapter: Any, brain_id: str, query_text: str, limit: int
+) -> list[Any]:
     """Look up chunks by text and ignore backends that do not return a list."""
+    if not query_text or limit <= 0:
+        return []
+    finder = getattr(data_adapter, "find_text_chunks", None)
+    if finder is not None:
+        try:
+            chunks = finder(
+                brain_id=brain_id,
+                limit=limit,
+                query_text=query_text,
+            )
+        except Exception:  # pylint: disable=broad-exception-caught
+            chunks = None
+        if isinstance(chunks, list):
+            return chunks
+    return _chunks_from_get(
+        data_adapter, brain_id, query_text, limit
+    )
+
+
+def _chunks_from_get(
+    data_adapter: Any, brain_id: str, query_text: str, limit: int
+) -> list[Any]:
     getter = getattr(data_adapter, "get_text_chunks", None)
-    if getter is None or not query_text:
+    if getter is None:
         return []
     try:
         result = getter(
-            brain_id, limit=40, skip=0, query_text=query_text
+            brain_id,
+            limit=limit,
+            skip=0,
+            query_text=query_text,
         )
     except TypeError:
         try:
-            result = getter(brain_id, 40, 0, query_text)
+            result = getter(brain_id, limit, 0, query_text)
         except Exception:  # pylint: disable=broad-exception-caught
             return []
     except Exception:  # pylint: disable=broad-exception-caught
@@ -557,9 +633,18 @@ def _chunks_from_lookup(data_adapter: Any, brain_id: str, query_text: str) -> li
     if not isinstance(result, tuple) or not result:
         return []
     chunks = result[0]
-    if not isinstance(chunks, list):
-        return []
-    return chunks
+    if isinstance(chunks, list):
+        return chunks
+    return []
+
+
+def _lookup_satisfies_boost(query: str, chunks: list[Any]) -> bool:
+    texts = {
+        str(getattr(chunk, "id", "") or ""): getattr(chunk, "text", "") or ""
+        for chunk in chunks
+        if getattr(chunk, "id", None)
+    }
+    return bool(citation_boost_ids(query, texts) or definition_boost_ids(query, texts))
 
 
 def collect_lexical_boost_hits(
@@ -576,13 +661,16 @@ def collect_lexical_boost_hits(
     term = extract_definition_term(query)
     if term:
         probes.append(term)
-    for probe in probes:
-        for chunk in _chunks_from_lookup(data_adapter, brain_id, probe):
-            chunk_id = str(getattr(chunk, "id", "") or "")
-            if not chunk_id:
-                continue
-            texts[chunk_id] = getattr(chunk, "text", "") or texts.get(chunk_id, "")
-            metadata_by_id[chunk_id] = getattr(chunk, "metadata", None)
+    probes = probes[:CONTEXT_LEXICAL_PROBE_CAP]
+    already = citation_boost_ids(query, texts) + definition_boost_ids(query, texts)
+    if not already:
+        _load_lexical_probes(
+            data_adapter,
+            query,
+            brain_id,
+            probes,
+            (texts, metadata_by_id),
+        )
     boosted = citation_boost_ids(query, texts) + definition_boost_ids(query, texts)
     ordered: list[str] = []
     seen: set[str] = set()
@@ -592,6 +680,39 @@ def collect_lexical_boost_hits(
         seen.add(chunk_id)
         ordered.append(chunk_id)
     return ordered, texts, metadata_by_id
+
+
+def _load_lexical_probes(
+    data_adapter: Any,
+    query: str,
+    brain_id: str,
+    probes: list[str],
+    maps: tuple[dict[str, str], dict[str, Any]],
+) -> None:
+    """Load a bounded set of citation and definition candidates."""
+    texts, metadata_by_id = maps
+    loaded = 0
+    for probe in probes:
+        remaining = CONTEXT_LEXICAL_TOTAL_CAP - loaded
+        if remaining <= 0:
+            return
+        limit = min(CONTEXT_LEXICAL_LOOKUP_LIMIT, remaining)
+        found = _chunks_from_bm25(data_adapter, brain_id, probe, limit)
+        if not _lookup_satisfies_boost(query, found):
+            found = found + _chunks_from_lookup(
+                data_adapter, brain_id, probe, limit
+            )
+        for chunk in found:
+            chunk_id = str(getattr(chunk, "id", "") or "")
+            if not chunk_id or chunk_id in texts:
+                continue
+            texts[chunk_id] = getattr(chunk, "text", "") or ""
+            metadata_by_id[chunk_id] = getattr(chunk, "metadata", None)
+            loaded += 1
+            if loaded >= CONTEXT_LEXICAL_TOTAL_CAP:
+                return
+        if citation_boost_ids(query, texts) or definition_boost_ids(query, texts):
+            return
 
 
 def load_chunk_metadata(
@@ -624,28 +745,78 @@ def load_chunk_metadata(
             texts_by_id[chunk_id] = getattr(chunk, "text", "") or ""
 
 
-def _source_siblings(
-    data_adapter: Any, brain_id: str, source_key: str
+def _live_siblings(siblings: list[Any]) -> list[Any]:
+    live: list[Any] = []
+    newest_by_slot: dict[tuple[str, int], Any] = {}
+    unindexed: list[Any] = []
+    for sibling in siblings:
+        meta = getattr(sibling, "metadata", None)
+        if passage_is_replaced(meta):
+            continue
+        document_key = document_key_of(meta) or ""
+        index = chunk_index_of(meta)
+        if index is None:
+            unindexed.append(sibling)
+            continue
+        slot = (document_key, index)
+        previous = newest_by_slot.get(slot)
+        if previous is None:
+            newest_by_slot[slot] = sibling
+            continue
+        prev_time = getattr(previous, "inserted_at", None)
+        next_time = getattr(sibling, "inserted_at", None)
+        if next_time is not None and (prev_time is None or next_time >= prev_time):
+            newest_by_slot[slot] = sibling
+    live.extend(newest_by_slot.values())
+    live.extend(unindexed)
+    return live
+
+
+def _lookup_siblings(
+    data_adapter: Any, brain_id: str, metadata_eq: dict[str, str]
 ) -> list[Any]:
-    """Load sibling chunks for a source_key, or an empty list on lookup failure."""
     getter = getattr(data_adapter, "get_text_chunks", None)
     if getter is None:
         return []
-    try:
-        result = getter(
-            brain_id=brain_id,
-            limit=80,
-            skip=0,
-            metadata_eq={"source_key": source_key},
+    found: list[Any] = []
+    skip = 0
+    while skip < CONTEXT_SIBLING_CAP:
+        try:
+            result = getter(
+                brain_id=brain_id,
+                limit=CONTEXT_SIBLING_PAGE,
+                skip=skip,
+                metadata_eq=metadata_eq,
+            )
+        except Exception:  # pylint: disable=broad-exception-caught
+            return found
+        if not isinstance(result, tuple) or not result:
+            return found
+        page = result[0]
+        if not isinstance(page, list) or not page:
+            break
+        found.extend(page)
+        skip += len(page)
+        total = result[1] if len(result) > 1 else None
+        if total is not None and skip >= int(total):
+            break
+        if len(page) < CONTEXT_SIBLING_PAGE:
+            break
+    return found
+
+
+def _source_siblings(
+    data_adapter: Any, brain_id: str, document_key: str
+) -> list[Any]:
+    """Load live sibling chunks for a document_key, with source_key fallback."""
+    siblings = _lookup_siblings(
+        data_adapter, brain_id, {"document_key": document_key}
+    )
+    if not siblings:
+        siblings = _lookup_siblings(
+            data_adapter, brain_id, {"source_key": document_key}
         )
-    except Exception:  # pylint: disable=broad-exception-caught
-        return []
-    if not isinstance(result, tuple) or not result:
-        return []
-    siblings = result[0]
-    if not isinstance(siblings, list):
-        return []
-    return siblings
+    return _live_siblings(siblings)
 
 
 def _remember_siblings(
@@ -676,12 +847,12 @@ def collect_neighbor_hits(
         return []
     added: list[str] = []
     seen = set(ranked_ids)
-    for hit_id, source_key, hit_index in neighbor_targets(
+    for hit_id, document_key, hit_index in neighbor_targets(
         ranked_ids, metadata_by_id
     ):
         if len(added) >= CONTEXT_NEIGHBOR_CAP:
             break
-        siblings = _source_siblings(data_adapter, brain_id, source_key)
+        siblings = _source_siblings(data_adapter, brain_id, document_key)
         _remember_siblings(siblings, texts_by_id, metadata_by_id)
         for neighbor_id in select_neighbor_ids(
             hit_id,
@@ -699,6 +870,69 @@ def collect_neighbor_hits(
             if len(added) >= CONTEXT_NEIGHBOR_CAP:
                 break
     return added
+
+
+def insert_neighbors_after_anchors(
+    ranked_ids: list[str],
+    neighbor_ids: list[str],
+    metadata_by_id: dict[str, Any],
+) -> list[str]:
+    """Place each neighbor immediately after the ranked hit it continues."""
+    neighbors = [str(item) for item in neighbor_ids if item]
+    if not neighbors:
+        return [str(item) for item in ranked_ids if item]
+    attached: dict[str, list[str]] = {}
+    leftover: list[str] = []
+    ranked_set = {str(item) for item in ranked_ids if item}
+    for neighbor_id in neighbors:
+        if neighbor_id in ranked_set:
+            continue
+        anchor = _neighbor_anchor(neighbor_id, ranked_ids, metadata_by_id)
+        if anchor is None:
+            leftover.append(neighbor_id)
+            continue
+        attached.setdefault(anchor, []).append(neighbor_id)
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for chunk_id in ranked_ids:
+        key = str(chunk_id or "")
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        ordered.append(key)
+        for neighbor_id in attached.get(key, []):
+            if neighbor_id in seen:
+                continue
+            seen.add(neighbor_id)
+            ordered.append(neighbor_id)
+    for neighbor_id in leftover:
+        if neighbor_id in seen:
+            continue
+        seen.add(neighbor_id)
+        ordered.append(neighbor_id)
+    return ordered
+
+
+def _neighbor_anchor(
+    neighbor_id: str,
+    ranked_ids: list[str],
+    metadata_by_id: dict[str, Any],
+) -> Optional[str]:
+    neighbor_meta = metadata_by_id.get(neighbor_id)
+    neighbor_key = document_key_of(neighbor_meta)
+    neighbor_index = chunk_index_of(neighbor_meta)
+    if neighbor_key is None or neighbor_index is None:
+        return None
+    for chunk_id in ranked_ids:
+        hit_meta = metadata_by_id.get(chunk_id)
+        hit_index = chunk_index_of(hit_meta)
+        if (
+            document_key_of(hit_meta) == neighbor_key
+            and hit_index is not None
+            and abs(hit_index - neighbor_index) == 1
+        ):
+            return str(chunk_id)
+    return None
 
 
 def finalize_context_pool(

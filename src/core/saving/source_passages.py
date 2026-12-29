@@ -13,6 +13,10 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from src.constants.data import TextChunk
+from src.core.saving.document_chunks import (
+    older_than_live_copy,
+    revision_scope_chunks,
+)
 from src.core.saving.history_intent import cosine
 from src.core.saving.validity import (
     RECORDED_AT,
@@ -246,6 +250,7 @@ def prepare_source_revision(
         print(f"[!] source revision lookup failed for {source_key}: {exc}")
         meta_keys["source_content_hash"] = digest
         return "insert"
+    current = revision_scope_chunks(current, meta_keys)
     same_ids = {
         str(chunk.id)
         for chunk in current
@@ -427,18 +432,22 @@ def _inserted_time(chunk: TextChunk) -> float:
     return 0.0
 
 
-def _latest_current_ids(adapter: Any, brain_id: str, source_key: str) -> set[str] | None:
+def _current_copies(
+    adapter: Any, brain_id: str, source_key: str
+) -> list[TextChunk] | None:
+    """Load live copies for a source key, or None when lookup fails."""
     try:
-        current = _current_chunks(adapter, brain_id, source_key)
+        return _current_chunks(adapter, brain_id, source_key)
     except Exception:
         return None
-    if not current:
-        return set()
-    newest = max(_inserted_time(chunk) for chunk in current)
-    return {str(chunk.id) for chunk in current if _inserted_time(chunk) == newest}
 
 
-def _older_copy(adapter: Any, brain_id: str, chunk: TextChunk, cache: dict[str, set[str] | None]) -> bool:
+def _older_copy(
+    adapter: Any,
+    brain_id: str,
+    chunk: TextChunk,
+    cache: dict[str, list[TextChunk] | None],
+) -> bool:
     meta = getattr(chunk, "metadata", None) or {}
     if meta.get("superseded_at"):
         return True
@@ -446,11 +455,11 @@ def _older_copy(adapter: Any, brain_id: str, chunk: TextChunk, cache: dict[str, 
     if not source_key:
         return False
     if source_key not in cache:
-        cache[source_key] = _latest_current_ids(adapter, brain_id, source_key)
-    latest = cache[source_key]
-    if latest is None:
+        cache[source_key] = _current_copies(adapter, brain_id, source_key)
+    current = cache[source_key]
+    if current is None:
         return False
-    return str(chunk.id) not in latest
+    return older_than_live_copy(chunk, current, _inserted_time)
 
 
 def _chunks_from_lookup(result: Any) -> list[Any]:
@@ -497,7 +506,7 @@ def current_fact_candidates(
         loaded = _load_chunks_by_ids(adapter, ids, brain_id)
     except Exception:
         return [] if as_of is not None else candidates
-    cache: dict[str, set[str] | None] = {}
+    cache: dict[str, list[TextChunk] | None] = {}
     kept: list[dict] = []
     for candidate in candidates:
         chunk_ids = [str(item) for item in (candidate.get("chunk_ids") or []) if item]
@@ -535,7 +544,7 @@ def screen_passage_hits(
         by_id = _load_chunks_by_ids(adapter, ids, brain_id)
     except Exception:
         return [] if as_of is not None else hits
-    cache: dict[str, set[str] | None] = {}
+    cache: dict[str, list[TextChunk] | None] = {}
     screened: list[tuple[str, float, str]] = []
     for chunk_id, score, body in hits:
         chunk = by_id.get(str(chunk_id))
@@ -911,7 +920,7 @@ def current_record_texts(
     A record is left out when its text matches an older copy and no current
     copy. Records with other text stay. History keeps every record.
     """
-    cache: dict[str, set[str] | None] = {}
+    cache: dict[str, list[TextChunk] | None] = {}
     older: set[str] = set()
     current: set[str] = set()
     if as_of is not None:
@@ -959,7 +968,7 @@ def current_chunk_body(
     chunk: TextChunk,
     *,
     include_history: bool,
-    cache: dict[str, set[str] | None],
+    cache: dict[str, list[TextChunk] | None],
     as_of: datetime.datetime | None = None,
 ) -> str | None:
     if as_of is not None:

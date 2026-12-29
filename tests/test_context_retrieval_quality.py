@@ -1,7 +1,7 @@
 # pylint: disable=missing-module-docstring,missing-class-docstring
 # pylint: disable=missing-function-docstring,import-outside-toplevel
 # pylint: disable=protected-access,wrong-import-position,unused-argument
-# pylint: disable=too-many-positional-arguments
+# pylint: disable=too-many-positional-arguments,duplicate-code
 import os
 import sys
 import unittest
@@ -540,7 +540,9 @@ class NeighborExpansionTests(unittest.TestCase):
 
         def _lookup(*_args, **kwargs):
             metadata_eq = kwargs.get("metadata_eq") or {}
-            if metadata_eq.get("source_key") == "uniform-guidance":
+            if metadata_eq.get("document_key") == "uniform-guidance" or (
+                metadata_eq.get("source_key") == "uniform-guidance"
+            ):
                 return [hit, neighbor], 2
             return [], 0
 

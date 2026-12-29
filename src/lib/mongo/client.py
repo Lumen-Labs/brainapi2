@@ -35,6 +35,7 @@ class MongoClient(DataClient):
     def __init__(self):
         self._ingest_group_ready: set[str] = set()
         self._conflicts_ready: set[str] = set()
+        self._text_chunk_ready: set[str] = set()
         timeout_ms = int(os.getenv("MONGO_SERVER_SELECTION_TIMEOUT_MS", "5000"))
         if (
             hasattr(config.mongo, "connection_string")
@@ -62,7 +63,23 @@ class MongoClient(DataClient):
     def get_collection(self, collection: str, database: str = "default") -> Collection:
         return self.get_database(database)[collection]
 
+    def _ensure_text_chunk_indexes(self, brain_id: str) -> None:
+        """Create document-chunk lookup indexes for one brain."""
+        if brain_id in self._text_chunk_ready:
+            return
+        collection = self.get_collection("text_chunks", database=brain_id)
+        collection.create_index("metadata.source_key", name="text_chunk_source_key")
+        collection.create_index(
+            "metadata.document_key", name="text_chunk_document_key"
+        )
+        collection.create_index(
+            [("metadata.document_key", 1), ("metadata.chunk_index", 1)],
+            name="text_chunk_document_chunk",
+        )
+        self._text_chunk_ready.add(brain_id)
+
     def save_text_chunk(self, text_chunk: TextChunk, brain_id: str) -> TextChunk:
+        self._ensure_text_chunk_indexes(brain_id)
         collection = self.get_collection("text_chunks", database=brain_id)
         collection.insert_one(text_chunk.model_dump(mode="json"))
         return text_chunk
@@ -446,6 +463,7 @@ class MongoClient(DataClient):
         metadata_eq: dict[str, str] | None = None,
         order: str = "desc",
     ) -> Tuple[List[TextChunk], int]:
+        self._ensure_text_chunk_indexes(brain_id)
         collection = self.get_collection("text_chunks", database=brain_id)
         query = {}
 
@@ -470,6 +488,30 @@ class MongoClient(DataClient):
             [TextChunk(**{k: v for k, v in r.items() if k != "_id"}) for r in results],
             total,
         )
+
+    def find_text_chunks(
+        self,
+        brain_id: str,
+        limit: int = 10,
+        query_text: str = None,
+        metadata_eq: dict[str, str] | None = None,
+    ) -> List[TextChunk]:
+        """Return matching chunks without counting the full result set."""
+        self._ensure_text_chunk_indexes(brain_id)
+        collection = self.get_collection("text_chunks", database=brain_id)
+        query = {}
+        if query_text:
+            query["$or"] = [
+                {"text": {"$regex": query_text, "$options": "i"}},
+                {"metadata": {"$regex": query_text, "$options": "i"}},
+            ]
+        if metadata_eq:
+            for key, value in metadata_eq.items():
+                query[f"metadata.{key}"] = value
+        results = list(collection.find(query).sort("inserted_at", -1).limit(limit))
+        return [
+            TextChunk(**{k: v for k, v in r.items() if k != "_id"}) for r in results
+        ]
 
     def get_structured_data_types(self, brain_id: str) -> list[str]:
         collection = self.get_collection("structured_data", database=brain_id)
