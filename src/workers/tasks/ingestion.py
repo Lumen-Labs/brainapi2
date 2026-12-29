@@ -27,6 +27,11 @@ from pathlib import Path
 from typing import Any, List, Optional, Tuple, TypedDict
 from uuid import uuid4
 
+from src.core.saving.chunk_provenance import (
+    observation_chunk_ids,
+    remap_enrichment_relationships,
+    stamp_ids_or_fallback,
+)
 from src.core.saving.identity import (
     stable_node_id,
     stable_relationship_id,
@@ -374,7 +379,9 @@ def _stamp_architect_fact(relationship, source_chunk_id, source_timestamp, sourc
 
     relationship.properties = stamp_provenance(
         relationship.properties,
-        source_chunk_id=source_chunk_id,
+        source_chunk_id=stamp_ids_or_fallback(
+            relationship.properties, source_chunk_id
+        ),
         source_timestamp=source_timestamp,
         source_key=source_key,
     )
@@ -537,7 +544,9 @@ def _resolve_relationship_entities(
                     existing_props = getattr(node, "properties", None) or {}
                     entity.properties = stamp_provenance(
                         entity.properties,
-                        source_chunk_id=source_chunk_id,
+                        source_chunk_id=stamp_ids_or_fallback(
+                            entity.properties, source_chunk_id
+                        ),
                         source_timestamp=source_timestamp,
                         source_key=source_key,
                         existing_properties=existing_props,
@@ -634,7 +643,9 @@ def _resolve_relationship_entities(
         for entity in (relationship.tail, relationship.tip):
             entity.properties = stamp_provenance(
                 entity.properties,
-                source_chunk_id=source_chunk_id,
+                source_chunk_id=stamp_ids_or_fallback(
+                    entity.properties, source_chunk_id
+                ),
                 source_timestamp=source_timestamp,
                 source_key=source_key,
             )
@@ -1196,6 +1207,7 @@ def _persist_source_passages(payload, source_text, metadata, created_ids):
         saved_chunks.append(text_chunk)
         saved_in_memory[int(chunk_index)] = text_chunk
         created_ids.append(str(text_chunk.id))
+        _append_created_chunk(text_chunk)
         vector_id = _embed_saved_passage(payload.brain_id, text_chunk, chunk_meta)
         if vector_id:
             vector_ids[text_chunk.id] = vector_id
@@ -1205,6 +1217,50 @@ def _persist_source_passages(payload, source_text, metadata, created_ids):
 _CREATED_CHUNK_IDS: ContextVar[list[str] | None] = ContextVar(
     "created_chunk_ids", default=None
 )
+_CREATED_CHUNKS: ContextVar[list[Any] | None] = ContextVar(
+    "created_chunks", default=None
+)
+
+
+def _append_created_chunk(text_chunk):
+    created_chunks = _CREATED_CHUNKS.get()
+    if created_chunks is not None:
+        created_chunks.append(text_chunk)
+
+
+def _save_source_with_created_chunks(
+    payload, source_text, task_id, created_chunk_ids, created_chunks
+):
+    token = _CREATED_CHUNK_IDS.set(created_chunk_ids)
+    chunk_token = _CREATED_CHUNKS.set(created_chunks)
+    try:
+        return _save_source(payload, source_text, task_id)
+    finally:
+        _CREATED_CHUNK_IDS.reset(token)
+        _CREATED_CHUNKS.reset(chunk_token)
+
+
+def _mapped_observation_rows(
+    observations, source_text, created_chunks, created_chunk_ids, text_chunk, metadata
+):
+    fallback_ids = list(created_chunk_ids) or [str(text_chunk.id)]
+    rows = []
+    for observation in observations or []:
+        mapped_ids = observation_chunk_ids(
+            observation,
+            source_text,
+            created_chunks,
+            fallback_ids,
+        )
+        for chunk_id in mapped_ids or [str(text_chunk.id)]:
+            rows.append(
+                Observation(
+                    text=observation,
+                    metadata=metadata,
+                    resource_id=chunk_id,
+                )
+            )
+    return rows
 
 
 def _save_source(payload, source_text, task_id=None):
@@ -1319,6 +1375,7 @@ def _ingest_data(self, args, *, staged=False, resolve_mode=None):
     cost_ledger = None
     new_chunk_id = None
     created_chunk_ids: list[str] = []
+    created_chunks: list[Any] = []
     revision_guards = ExitStack()
     try:
         payload = IngestionTaskArgs(**args)
@@ -1492,13 +1549,13 @@ def _ingest_data(self, args, *, staged=False, resolve_mode=None):
             )
 
         checkpoint()
-        token = _CREATED_CHUNK_IDS.set(created_chunk_ids)
-        try:
-            text_chunk = _save_source(
-                payload, source_text, self.request.id
-            )
-        finally:
-            _CREATED_CHUNK_IDS.reset(token)
+        text_chunk = _save_source_with_created_chunks(
+            payload,
+            source_text,
+            self.request.id,
+            created_chunk_ids,
+            created_chunks,
+        )
         new_chunk_id = str(text_chunk.id)
 
         if config.pipeline_mode == "lightweight":
@@ -1508,7 +1565,7 @@ def _ingest_data(self, args, *, staged=False, resolve_mode=None):
 
         cost_ledger = IngestCostLedger()
         with track_stage(cost_ledger, "embed"):
-            cost_ledger.embed.add_usage(calls=1)
+            cost_ledger.embed.add_usage(calls=max(len(created_chunk_ids), 1))
 
         if payload.skip_enrichment:
             _commit_successful_ingest(payload, superseded_ids, new_chunk_id)
@@ -1536,14 +1593,14 @@ def _ingest_data(self, args, *, staged=False, resolve_mode=None):
 
             checkpoint()
             saved_observations = data_adapter.save_observations(
-                [
-                    Observation(
-                        text=observation,
-                        metadata=payload.meta_keys,
-                        resource_id=text_chunk.id,
-                    )
-                    for observation in observations
-                ],
+                _mapped_observation_rows(
+                    observations,
+                    source_text,
+                    created_chunks,
+                    created_chunk_ids,
+                    text_chunk,
+                    payload.meta_keys,
+                ),
                 brain_id=payload.brain_id,
             )
             from src.core.saving.ingest_effects import remember
@@ -1553,7 +1610,10 @@ def _ingest_data(self, args, *, staged=False, resolve_mode=None):
                 self.request.id,
                 {
                     "observations": [
-                        {"id": item.id, "resource_id": text_chunk.id}
+                        {
+                            "id": item.id,
+                            "resource_id": getattr(item, "resource_id", text_chunk.id),
+                        }
                         for item in saved_observations or []
                         if getattr(item, "id", None)
                     ]
@@ -1568,6 +1628,12 @@ def _ingest_data(self, args, *, staged=False, resolve_mode=None):
             source_timestamp=payload.source_timestamp,
             source_key=source_key_from_meta(payload.meta_keys),
             preferred_extraction_entities=payload.preferred_extraction_entities,
+        )
+        remap_enrichment_relationships(
+            enrich_result.enrichment_relationships,
+            source_text,
+            created_chunks,
+            created_chunk_ids,
         )
         cost_ledger.merge(
             IngestCostLedger.from_dict(getattr(enrich_result, "cost", None))
@@ -2048,7 +2114,13 @@ def extract_architect_relationships(
             data["surface"] = data.pop("name")
             data["mention_id"] = stable_uuid("mention", parent_task_id, str(len(mentions)))
             data["strong_ids"] = strong_ids(data)
-            data["properties"] = stamp_provenance(data.get("properties"), **provenance)
+            mention_provenance = dict(provenance)
+            mention_provenance["source_chunk_id"] = stamp_ids_or_fallback(
+                data.get("properties"), source_chunk_id
+            )
+            data["properties"] = stamp_provenance(
+                data.get("properties"), **mention_provenance
+            )
             # Never trust a model-supplied vector pointer.
             data["properties"].pop("v_id", None)
             mentions[key] = data
@@ -2154,7 +2226,8 @@ def persist_batch_extract(payload, by_mention, nodes):
             if key in node
         })
         props = stamp_provenance(
-            props, source_chunk_id=payload["source_chunk_id"],
+            props,
+            source_chunk_id=stamp_ids_or_fallback(props, payload["source_chunk_id"]),
             source_timestamp=payload.get("source_timestamp"), source_key=payload.get("source_key"),
             existing_properties=m.get("properties"),
         )
