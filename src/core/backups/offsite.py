@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 from itertools import islice
@@ -59,6 +60,15 @@ def _unreachable() -> BackupError:
         "BACKUP_UPLOAD_FAILED",
         "The backup could not be uploaded.",
         "Check the server's internet connection, then retry. Uploaded parts are kept.",
+        status_code=502,
+    )
+
+
+def _download_unreachable() -> BackupError:
+    return BackupError(
+        "BACKUP_DOWNLOAD_FAILED",
+        "The backup could not be downloaded.",
+        "Check the server's internet connection, then start the restore again.",
         status_code=502,
     )
 
@@ -233,6 +243,157 @@ def back_up(job: RunningJob, destination: Destination, brain_ids: list[str] | No
         "skipped": sorted(skipped),
         "sent_bytes": sent,
     }
+
+
+class Source:
+    def __init__(self, client: httpx.Client, links_url: str, token: str) -> None:
+        self.client = client
+        self.links_url = require_https(links_url)
+        self.headers = {"Authorization": f"Bearer {token}"}
+
+    def links(self, paths: list[str]) -> list[dict]:
+        for attempt in range(ATTEMPTS):
+            try:
+                response = self.client.post(
+                    self.links_url,
+                    json={"paths": paths, "download": True},
+                    headers=self.headers,
+                )
+            except httpx.TransportError:
+                _wait(attempt)
+                continue
+            if response.status_code == 200:
+                links = response.json()["links"]
+                if {link["path"] for link in links} != set(paths):
+                    raise BackupError(
+                        "BACKUP_INCOMPLETE",
+                        "The backup is missing files in storage.",
+                        "Choose another backup, or contact support.",
+                    )
+                return links
+            if response.status_code != 429 and response.status_code < 500:
+                raise BackupError(
+                    "BACKUP_REFUSED",
+                    "This restore is no longer accepted.",
+                    "Start a new restore.",
+                    details={"status": response.status_code},
+                )
+            _wait(attempt)
+        raise _download_unreachable()
+
+    def download(self, root: Path, paths: list[str]) -> None:
+        for batch in _batches(paths):
+            for link in self.links(batch):
+                self._store(root, link)
+
+    def _store(self, root: Path, link: dict) -> None:
+        target = root / link["path"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        digest = Path(link["path"]).stem
+        for attempt in range(ATTEMPTS):
+            try:
+                response = self.client.get(require_https(link["url"]))
+            except httpx.TransportError:
+                _wait(attempt)
+                continue
+            if response.status_code == 200:
+                body = response.content
+                if hashlib.sha256(body).hexdigest() != digest:
+                    raise BackupError(
+                        "BACKUP_INCOMPLETE",
+                        "A backup file arrived damaged.",
+                        "Start the restore again.",
+                    )
+                target.write_bytes(body)
+                return
+            if response.status_code != 429 and response.status_code < 500:
+                raise BackupError(
+                    "BACKUP_INCOMPLETE",
+                    "A backup file could not be downloaded.",
+                    "Start the restore again.",
+                    details={"status": response.status_code},
+                )
+            _wait(attempt)
+        raise _download_unreachable()
+
+
+def _brain_settings(manifest: dict) -> dict:
+    from src.constants.conflicts import parse_conflict_detect_mode
+
+    settings = manifest["brain"].get("settings") or {}
+    try:
+        return {
+            "conflict_detect": parse_conflict_detect_mode(settings.get("conflict_detect") or "off")
+        }
+    except ValueError as error:
+        raise BackupError(
+            "ARCHIVE_UNSUPPORTED",
+            "The archive uses brain settings this server does not know.",
+            "Update this server, then retry.",
+            status_code=422,
+            details={"reason": str(error)},
+        ) from error
+
+
+def _member_snapshot(manifest: dict, brain_key: str) -> str:
+    if manifest["kind"] != "set":
+        return ""
+    member = next((item for item in manifest["members"] if item["name"] == brain_key), None)
+    if member is None:
+        raise BackupError(
+            "BACKUP_HAS_NO_BRAINS",
+            "This backup does not contain that brain.",
+            "Choose a backup that includes the brain.",
+        )
+    return member["snapshot"]
+
+
+def restore_from_storage(
+    job: RunningJob, source: Source, snapshot_id: str, brain_id: str, brain_key: str
+) -> dict:
+    from src.core.backups.embeddings import match_embeddings
+    from src.core.backups.importer import leave_out_unsupported, restore
+    from src.core.backups.locks import hold_brain_lock
+    from src.core.instances import cache_adapter
+
+    repository = open_repository()
+    job.update(stage="downloading")
+    source.download(repository.root, [f"snapshots/{snapshot_id}.json"])
+    manifest = repository.manifest(snapshot_id)
+    snapshot_id = _member_snapshot(manifest, brain_key) or snapshot_id
+    if manifest["kind"] == "set":
+        source.download(repository.root, [f"snapshots/{snapshot_id}.json"])
+        manifest = repository.manifest(snapshot_id)
+    source.download(repository.root, sorted(repository.references(snapshot_id)))
+    repository.verify(snapshot_id)
+    leave_out_unsupported(manifest, skip_spreadsheets=False)
+    with hold_brain_lock(cache_adapter.cache.client, brain_id) as check:
+        loaded_id, embeddings = match_embeddings(repository, snapshot_id, reembed=False, job=job)
+        restore(repository, loaded_id, _brain_settings(manifest), brain_id, job, check)
+    return {
+        "brain_id": brain_id,
+        "snapshot": snapshot_id,
+        "source_brain": manifest["brain"]["name"],
+        "records": {
+            item["name"]: item["count"] for item in repository.manifest(loaded_id)["streams"]
+        },
+        "embeddings": embeddings,
+    }
+
+
+def run_restore(job_id: str) -> None:
+    with run_job(job_id) as job:
+        if job is None:
+            return
+        backup_storage()
+        options: dict[str, Any] = job.job["options"]
+        token = options.pop("token")
+        with open_client() as client:
+            source = Source(client, options["links_url"], token)
+            result = restore_from_storage(
+                job, source, options["snapshot"], job.job["brain_id"], options["brain_key"]
+            )
+        job.update(brain_id=job.job["brain_id"], result=result, progress=result["records"])
 
 
 def run_backup(job_id: str) -> None:

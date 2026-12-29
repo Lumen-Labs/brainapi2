@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import fcntl
+import re
 import shutil
 import uuid
 from pathlib import Path
@@ -45,9 +46,19 @@ def checked_brain_id(brain_id: str) -> str:
 
 
 def dispatch(kind: str, job_id: str) -> None:
-    from src.workers.tasks.backups import back_up_offsite, export_brain, import_brain
+    from src.workers.tasks.backups import (
+        back_up_offsite,
+        export_brain,
+        import_brain,
+        restore_offsite,
+    )
 
-    task = {"export": export_brain, "import": import_brain, "backup": back_up_offsite}[kind]
+    task = {
+        "export": export_brain,
+        "import": import_brain,
+        "backup": back_up_offsite,
+        "restore": restore_offsite,
+    }[kind]
     try:
         task.apply_async(args=[job_id], queue="consolidate_graph")
     except Exception as error:
@@ -120,6 +131,37 @@ def start_backup(links_url: str, token: str, brains: list[str] | None) -> dict:
             )
     job = jobs.create_job("backup", None, links_url=links_url, token=token, brains=brains)
     dispatch("backup", job["id"])
+    return public_job(job)
+
+
+def start_restore(
+    links_url: str, token: str, snapshot: str, brain_id: str, brain_key: str
+) -> dict:
+    from src.core.backups.importer import require_free_name
+    from src.core.backups.offsite import require_https
+
+    require_backup_support()
+    require_https(links_url)
+    brain_id = checked_brain_id(brain_id)
+    brain_key = checked_brain_id(brain_key)
+    if not re.fullmatch(r"[0-9a-f]{64}", snapshot or ""):
+        raise BackupError(
+            "BACKUP_JOB_NOT_FOUND",
+            "This backup does not exist.",
+            "Choose another backup.",
+            status_code=404,
+        )
+    jobs.require_disk_headroom()
+    require_free_name(brain_id)
+    job = jobs.create_job(
+        "restore",
+        brain_id,
+        links_url=links_url,
+        token=token,
+        snapshot=snapshot,
+        brain_key=brain_key,
+    )
+    dispatch("restore", job["id"])
     return public_job(job)
 
 

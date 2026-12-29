@@ -230,6 +230,20 @@ Objects are named by their SHA-256, so your storage can check them.
 - Access keys are never included. Anyone who can read the storage can read the
   brains.
 
+`POST /system/backups/restore` rebuilds one brain from a finished backup. Send
+the same kind of `links_url` and token, plus `result.snapshot`, the new brain
+name, and the brain's name inside that backup:
+
+```bash
+curl -X POST -H "BrainPAT: $BRAINPAT_TOKEN" -H "Content-Type: application/json" \
+  -d '{"links_url": "https://YOUR_SERVICE/links", "token": "A_TOKEN_FOR_THIS_RESTORE", "snapshot": "SNAPSHOT", "brain_id": "NEWBRAIN", "brain_key": "BRAIN"}' \
+  https://HOST/system/backups/restore
+curl -H "BrainPAT: $BRAINPAT_TOKEN" https://HOST/system/backups/restore/TASK_ID
+```
+
+For a restore, answer `{"paths": [...], "download": true}` with download links
+for every requested path. The new brain name must be free.
+
 ### Repair relationships that share an embedding
 
 Up to v2.23.10, relationships with the same text could share one stored
