@@ -47,10 +47,12 @@ from src.constants.embeddings import Vector
 from src.constants.kg import Node, Predicate
 from src.core.saving.auto_kg import EnrichmentOrchestrationResult
 from src.core.saving.chunk_provenance import (
+    document_span_from_piece,
     fact_chunk_ids,
     locate_evidence_chunk_ids,
     remap_enrichment_relationships,
 )
+from src.core.saving.grounding import align_span
 from src.utils.nlp.ner import ExtractElementsResponse
 
 
@@ -348,12 +350,91 @@ class ChunkProvenanceMappingTests(unittest.TestCase):
         source = "opening rules middle filler LATERRULETOKEN later evidence lives here"
         start = source.index(FACT_TOKEN)
         ids = fact_chunk_ids(
-            _relationship("unused quote", span_start=start, span_end=start + len(FACT_TOKEN)),
+            _relationship(FACT_TOKEN, span_start=start, span_end=start + len(FACT_TOKEN)),
             source,
             chunks,
             ["c0", "c1", "c2"],
         )
         self.assertEqual(ids, ["c2"])
+
+    def test_second_architect_piece_offsets_map_by_quote(self):
+        early = "opening rules stay in the first architect piece. " * 80
+        later = f"{FACT_TOKEN} later evidence lives in the second architect piece."
+        source = early + later
+        chunks = [
+            TextChunk(id="c0", text=early[:2000], metadata={"chunk_index": 0}),
+            TextChunk(id="c1", text=early[2000:4000], metadata={"chunk_index": 1}),
+            TextChunk(id="c2", text=later, metadata={"chunk_index": 2}),
+        ]
+        prefix = "[Prior scratchpad]\nsummary of earlier pieces\n\n[Current unit]\n"
+        piece_start = source.index(later)
+        unit = prefix + later
+        local_start = unit.index(FACT_TOKEN)
+        ids = fact_chunk_ids(
+            _relationship(
+                later,
+                span_start=local_start,
+                span_end=local_start + len(FACT_TOKEN),
+            ),
+            source,
+            chunks,
+            ["c0", "c1", "c2"],
+        )
+        self.assertEqual(ids, ["c2"])
+        translated = document_span_from_piece(
+            local_start,
+            local_start + len(FACT_TOKEN),
+            unit_text=unit,
+            piece_text=later,
+            document_text=source,
+            piece_start=piece_start,
+        )
+        self.assertEqual(source[translated[0] : translated[1]], FACT_TOKEN)
+        translated_ids = fact_chunk_ids(
+            _relationship(later, span_start=translated[0], span_end=translated[1]),
+            source,
+            chunks,
+            ["c0", "c1", "c2"],
+        )
+        self.assertEqual(translated_ids, ["c2"])
+
+    def test_paraphrased_quote_maps_via_align_span(self):
+        quote = "pilot needs a current medical certificate before flying"
+        body = "The pilot must hold a current medical certificate before flight."
+        chunks = [
+            TextChunk(id="c0", text="opening rules about equipment", metadata={"chunk_index": 0}),
+            TextChunk(id="c2", text=body, metadata={"chunk_index": 2}),
+        ]
+        source = "opening rules about equipment " + body
+        self.assertNotIn(quote, source)
+        score, _aligned = align_span(quote, body)
+        self.assertGreaterEqual(score, 0.45)
+        ids = fact_chunk_ids(
+            _relationship(quote),
+            source,
+            chunks,
+            ["c0", "c2"],
+        )
+        self.assertEqual(ids, ["c2"])
+
+    def test_unlocated_fact_fallback_stays_bounded(self):
+        chunks = [
+            TextChunk(
+                id=f"c{index}",
+                text=f"chunk {index} filler text",
+                metadata={"chunk_index": index},
+            )
+            for index in range(10)
+        ]
+        ids = fact_chunk_ids(
+            _relationship(FALLBACK_QUOTE),
+            " ".join(chunk.text for chunk in chunks),
+            chunks,
+            [chunk.id for chunk in chunks],
+        )
+        self.assertLessEqual(len(ids), 4)
+        self.assertTrue(ids)
+        self.assertNotEqual(ids, [chunk.id for chunk in chunks])
 
 
 def _retrieve_cited_passages(store, cited, quote):
@@ -506,7 +587,26 @@ class ChunkFactProvenanceIngestTests(unittest.TestCase):
         self.assertGreaterEqual(len(live_ids), 2)
         relationships = captured["relationships"] or []
         cited = relationships[0]["properties"]["source_chunk_ids"]
-        self.assertEqual(cited, live_ids)
+        self.assertTrue(cited)
+        self.assertLessEqual(len(cited), 4)
+        self.assertTrue(set(cited).issubset(set(live_ids)))
+
+    def test_unlocated_observation_is_stored_once_on_multi_chunk_document(self):
+        store = MemoryStore()
+        text = _long_document(FACT_TOKEN)
+        _ingest(
+            store,
+            text,
+            "handbook-observation-once",
+            observations=[FALLBACK_QUOTE],
+        )
+        live = _live(store)
+        self.assertGreaterEqual(len(live), 2)
+        self.assertEqual(len(store.observations), 1)
+        self.assertIn(
+            str(store.observations[0].resource_id),
+            {str(chunk.id) for chunk in live},
+        )
 
     def test_single_chunk_document_still_cites_that_chunk(self):
         store = MemoryStore()
