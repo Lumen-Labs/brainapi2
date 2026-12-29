@@ -33,7 +33,7 @@ def _resolve_brain_auth(brain_id: str, brainpat: str):
 
 
 class BrainPATMiddleware(BaseHTTPMiddleware):
-    excluded_prefixes: set[str] = {"/console", "/docs", "/redoc", "/demo"}
+    excluded_prefixes: set[str] = {"/console", "/docs", "/redoc", "/demo", "/plugin-broker"}
     auth_exempt_paths: set[str] = {
         "/health",
         "/ready",

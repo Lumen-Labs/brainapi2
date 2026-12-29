@@ -40,6 +40,10 @@ from src.services.api.routes.model import model_router
 from src.services.api.routes.public import public_router
 from src.services.api.routes.retrieve import retrieve_router
 from src.services.api.routes.spreadsheets import router as spreadsheets_router
+from src.services.api.routes.brain_plugins import brain_plugins_router
+from src.services.api.routes.plugin_broker import plugin_broker_router
+from src.services.api.routes.plugin_status import plugin_status_router
+from src.services.api.routes.sandbox_plugins import sandbox_plugins_router
 from src.services.api.routes.system import system_router
 from src.services.api.routes.tasks import tasks_router
 from src.lib.tracing.middleware import TraceMiddleware
@@ -122,9 +126,12 @@ async def lifespan(app: FastAPI):
         extra_dirs=extra_dirs,
     )
     results = loader.load_all()
+    app.state.plugins_dir = search_dirs[0]
+    app.state.plugin_report = loader.write_status("api")
 
     _log_plugin_banner(loader, results)
     _enforce_plugin_results(results)
+    await _activate_sandboxed_plugins()
 
     for event_name, handlers in ctx._event_handlers.items():
         if event_name == "startup":
@@ -141,6 +148,20 @@ async def lifespan(app: FastAPI):
         if event_name == "shutdown":
             for handler in handlers:
                 await handler() if _is_coroutine(handler) else handler()
+
+
+async def _activate_sandboxed_plugins() -> None:
+    import asyncio
+
+    from src.core.plugins.sandbox import discover_sandbox_plugins, get_dispatcher
+
+    try:
+        names = await asyncio.to_thread(discover_sandbox_plugins, get_dispatcher())
+    except Exception:
+        logger.exception("Sandboxed plugin discovery failed")
+        return
+    if names:
+        logger.info("Sandboxed plugins active: %s", ", ".join(sorted(names)))
 
 
 def _is_coroutine(fn):
@@ -231,6 +252,10 @@ app.include_router(memory_router)
 app.include_router(meta_router)
 app.include_router(model_router)
 app.include_router(system_router)
+app.include_router(plugin_status_router)
+app.include_router(brain_plugins_router)
+app.include_router(plugin_broker_router)
+app.include_router(sandbox_plugins_router)
 app.include_router(tasks_router)
 app.include_router(public_router)
 install_openapi_contract(app)

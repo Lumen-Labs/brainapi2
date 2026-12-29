@@ -47,6 +47,7 @@ from src.core.plugins.celery_discovery import (
     default_plugin_dirs,
     discover_plugin_celery,
 )
+from src.core.plugins.celery_gate import install_celery_gate
 from src.lib.tracing import start_runtime_monitoring
 from src.lib.tracing.workers import install_celery_tracing
 from src.workers.broker import BROKER_TRANSPORT_OPTIONS, BROKER_URL, RESULT_BACKEND
@@ -84,6 +85,8 @@ from src.core.saving.ingest_worker import ingest_staged_reference
 def _ingest_staged_reference(self, brain_id, root_id, unit_id):
     return ingest_staged_reference(brain_id, root_id, unit_id)
 
+
+install_celery_gate(ingestion_app)
 
 _PLUGIN_QUEUES, _PLUGIN_ROUTES, _PLUGIN_BEAT = discover_plugin_celery(
     default_plugin_dirs(_project_root)

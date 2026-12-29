@@ -40,22 +40,14 @@ if [ "${STAGED_INGESTION_ENABLED:-0}" = "1" ]; then
 fi
 
 if [ -n "$BRAINAPI_PLUGINS" ]; then
-    IFS=',' read -ra PLUGINS <<< "$BRAINAPI_PLUGINS"
-    for plugin_spec in "${PLUGINS[@]}"; do
-        plugin_spec="$(echo "$plugin_spec" | xargs)"
-        name="${plugin_spec%%:*}"
-        version="${plugin_spec##*:}"
-        [ "$name" = "$version" ] && version="latest"
-        echo "[brainapi] Installing plugin: $name v$version"
-        if ! setpriv --reuid=appuser --regid=appuser --init-groups -- \
-            /app/.venv/bin/python -m src.core.plugins.cli plugins install "$name" --version "$version"; then
-            if [ "$plugin_failure_policy" = "fail" ]; then
-                echo "[brainapi] Failed to install required plugin '$name'" >&2
-                exit 1
-            fi
-            echo "[brainapi] WARNING: Failed to install plugin '$name'" >&2
+    if ! setpriv --reuid=appuser --regid=appuser --init-groups -- \
+        /app/.venv/bin/python -m src.core.plugins.cli plugins sync; then
+        if [ "$plugin_failure_policy" = "fail" ]; then
+            echo "[brainapi] Failed to install required plugins from BRAINAPI_PLUGINS" >&2
+            exit 1
         fi
-    done
+        echo "[brainapi] WARNING: Failed to install some plugins from BRAINAPI_PLUGINS" >&2
+    fi
 fi
 
 exec setpriv --reuid=appuser --regid=appuser --init-groups -- \

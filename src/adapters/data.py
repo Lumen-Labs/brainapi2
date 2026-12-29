@@ -222,6 +222,14 @@ class DataAdapter:
             raise NotImplementedError("set_conflict_keys_backfill method not implemented")
         return setter(name_key, status=status)
 
+    def set_brain_enabled_plugins(
+        self, name_key: str, plugins: list[str]
+    ) -> Brain | None:
+        setter = getattr(self.data, "set_brain_enabled_plugins", None)
+        if not callable(setter):
+            raise NotImplementedError("set_brain_enabled_plugins method not implemented")
+        return setter(name_key=name_key, plugins=plugins)
+
     def ping(self, timeout: float | None = None) -> None:
         ping = getattr(self.data, "ping", None)
         if not callable(ping):

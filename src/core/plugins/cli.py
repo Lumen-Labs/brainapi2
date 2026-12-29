@@ -30,18 +30,57 @@ def _get_manager():
     )
 
 
+def _validate_sha256(value: Optional[str]) -> Optional[str]:
+    from src.core.plugins.specs import SHA256_RE
+
+    if value is not None and not SHA256_RE.match(value):
+        raise typer.BadParameter("must be 64 lowercase hexadecimal characters")
+    return value
+
+
 @plugins_app.command()
 def install(
     name: str = typer.Argument(..., help="Plugin name to install"),
     version: str = typer.Option("latest", "--version", "-v", help="Plugin version"),
+    sha256: Optional[str] = typer.Option(
+        None,
+        "--sha256",
+        help="Expected SHA-256 of the plugin archive (64 lowercase hex characters)",
+        callback=_validate_sha256,
+    ),
 ):
+    from src.core.plugins.sync import classify_install_error
+
     manager = _get_manager()
     try:
-        manifest = manager.install(name, version=version)
+        manifest = manager.install(name, version=version, sha256=sha256)
         typer.echo(f"Installed {manifest.name} v{manifest.version}")
     except Exception as exc:
+        _status, code = classify_install_error(exc)
         typer.echo(f"Failed to install '{name}': {exc}", err=True)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=code)
+
+
+@plugins_app.command()
+def sync(
+    plugins: Optional[str] = typer.Option(
+        None,
+        "--plugins",
+        help="Comma-separated name[:version][@sha256] list (defaults to BRAINAPI_PLUGINS)",
+    ),
+):
+    from src.core.plugins.report import INSTALL_REPORT_NAME, write_status_file
+    from src.core.plugins.sync import sync_plugins
+
+    raw = plugins if plugins is not None else os.getenv("BRAINAPI_PLUGINS", "")
+    manager = _get_manager()
+    report = sync_plugins(manager, raw, echo=typer.echo)
+    PLUGINS_DIR.mkdir(parents=True, exist_ok=True)
+    write_status_file(PLUGINS_DIR, INSTALL_REPORT_NAME, report)
+    if report["exitCode"] != 0:
+        failed = [entry["name"] or "invalid spec" for entry in report["plugins"] if entry["exitCode"] != 0]
+        typer.echo(f"Failed to install plugins: {', '.join(failed)}", err=True)
+    raise typer.Exit(code=report["exitCode"])
 
 
 @plugins_app.command()
@@ -105,13 +144,16 @@ def info(
 def update(
     name: str = typer.Argument(..., help="Plugin name to update"),
 ):
+    from src.core.plugins.sync import classify_install_error
+
     manager = _get_manager()
     try:
         manifest = manager.update(name)
         typer.echo(f"Updated {manifest.name} to v{manifest.version}")
     except Exception as exc:
+        _status, code = classify_install_error(exc)
         typer.echo(f"Failed to update '{name}': {exc}", err=True)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=code)
 
 
 @plugins_app.command()

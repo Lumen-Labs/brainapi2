@@ -255,6 +255,14 @@ class Brain(BaseModel):
             "done: every node and relationship has a stored key."
         ),
     )
+    enabled_plugins: List[str] = Field(
+        default_factory=list,
+        description="Plugin names this brain opted in to use. Enforced when PLUGIN_BRAIN_OPT_IN is on.",
+    )
+    ingest_node_policy: str = Field(
+        default="atomic",
+        description="Pinned ingest node policy. Immutable after brain creation.",
+    )
 
     @field_validator("conflict_detect", mode="before")
     @classmethod

@@ -169,6 +169,11 @@ class DataClient(ABC):
         """
         raise NotImplementedError("set_conflict_keys_backfill method not implemented")
 
+    def set_brain_enabled_plugins(
+        self, name_key: str, plugins: List[str]
+    ) -> Brain | None:
+        raise NotImplementedError("set_brain_enabled_plugins method not implemented")
+
     def ping(self) -> None:
         """Cheap liveness check against the backing store."""
         raise NotImplementedError("ping method not implemented")
