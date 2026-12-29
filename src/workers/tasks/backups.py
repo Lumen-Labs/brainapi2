@@ -35,3 +35,10 @@ def back_up_offsite(job_id):
     from src.core.backups.offsite import run_backup
 
     _run(job_id, run_backup)
+
+
+@ingestion_app.task(name="src.workers.tasks.backups.restore_offsite", acks_late=False)
+def restore_offsite(job_id):
+    from src.core.backups.offsite import run_restore
+
+    _run(job_id, run_restore)

@@ -125,6 +125,7 @@ TASK_ROUTES = {
     "src.workers.tasks.backups.export_brain": {"queue": "consolidate_graph"},
     "src.workers.tasks.backups.import_brain": {"queue": "consolidate_graph"},
     "src.workers.tasks.backups.back_up_offsite": {"queue": "consolidate_graph"},
+    "src.workers.tasks.backups.restore_offsite": {"queue": "consolidate_graph"},
     "src.workers.tasks.conflicts.scan_conflicts": {"queue": CONFLICT_SCAN_QUEUE},
     "src.workers.tasks.conflicts.backfill_conflict_keys": {
         "queue": CONFLICT_SCAN_QUEUE

@@ -31,8 +31,13 @@ class FakeStorage:
             self.asked += 1
             if request.headers["authorization"] != f"Bearer {TOKEN}":
                 return httpx.Response(401)
-            paths = json.loads(request.content)["paths"]
+            payload = json.loads(request.content)
+            paths = payload["paths"]
             assert len(paths) <= offsite.LINKS_PER_REQUEST
+            if payload.get("download"):
+                return httpx.Response(
+                    200, json={"links": [self.link(p) for p in paths if p in self.objects]}
+                )
             return httpx.Response(200, json={"links": [self.link(p) for p in paths if p not in self.objects]})
         path = request.url.path.lstrip("/")
         failure = self.fail(path)
@@ -40,6 +45,9 @@ class FakeStorage:
             raise failure
         if failure:
             return httpx.Response(failure)
+        if request.method == "GET":
+            body = self.objects.get(path)
+            return httpx.Response(404) if body is None else httpx.Response(200, content=body)
         body = request.read()
         assert int(request.headers["content-length"]) == len(body)
         assert "transfer-encoding" not in request.headers
@@ -87,6 +95,10 @@ def storage(monkeypatch):
 
 def destination(storage):
     return offsite.Destination(offsite.open_client(), LINKS, TOKEN)
+
+
+def source(storage):
+    return offsite.Source(offsite.open_client(), LINKS, TOKEN)
 
 
 def put(folder, *bodies):
@@ -257,6 +269,86 @@ def test_backing_up_one_brain_keeps_the_others_last_copy(folder, storage, monkey
     assert set(offsite.latest_snapshots(offsite.open_repository())) == {first}
 
 
+def test_download_fetches_only_the_requested_objects(folder, storage):
+    root, paths = put(folder, b"one", b"two")
+    destination(storage).upload(root, paths)
+    empty = folder / "download"
+    source(storage).download(empty, paths)
+    assert [(empty / path).read_bytes() for path in paths] == [b"one", b"two"]
+
+
+def test_a_damaged_download_is_never_accepted(folder, storage):
+    root, paths = put(folder, b"one")
+    destination(storage).upload(root, paths)
+    storage.objects[paths[0]] = b"two"
+    with pytest.raises(BackupError) as caught:
+        source(storage).download(folder / "download", paths)
+    assert caught.value.code == "BACKUP_INCOMPLETE"
+
+
+def test_a_missing_download_path_stops_the_restore(folder, storage):
+    root, paths = put(folder, b"one")
+    with pytest.raises(BackupError) as caught:
+        source(storage).download(folder / "download", paths)
+    assert caught.value.code == "BACKUP_INCOMPLETE"
+
+
+def test_a_refused_restore_token_stops_at_once(folder, storage):
+    root, paths = put(folder, b"one")
+    destination(storage).upload(root, paths)
+    asked = storage.asked
+    with pytest.raises(BackupError) as caught:
+        offsite.Source(offsite.open_client(), LINKS, "another-token-entirely").download(
+            folder / "download", paths
+        )
+    assert (caught.value.code, storage.asked) == ("BACKUP_REFUSED", asked + 1)
+
+
+def test_the_api_starts_a_restore_and_never_shows_the_token(client, monkeypatch):
+    monkeypatch.setattr("src.core.backups.importer.require_free_name", lambda brain_id: None)
+    headers = {"BrainPAT": "system-token"}
+    snapshot = "a" * 64
+    body = {
+        "links_url": LINKS,
+        "token": TOKEN,
+        "snapshot": snapshot,
+        "brain_id": "restoredbrain",
+        "brain_key": "sourcebrain",
+    }
+    assert client.post("/system/backups/restore", json=body).status_code == 401
+    started = client.post("/system/backups/restore", json=body, headers=headers)
+    assert started.status_code == 202 and TOKEN not in started.text
+    assert started.json()["kind"] == "restore"
+    followed = client.get(f"/system/backups/restore/{started.json()['id']}", headers=headers)
+    assert followed.json()["kind"] == "restore" and TOKEN not in followed.text
+    assert client.get(f"/system/backups/{started.json()['id']}", headers=headers).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"links_url": "http://x.test"},
+        {"token": "short"},
+        {"snapshot": "abc"},
+        {"snapshot": "g" * 64},
+        {"brain_id": "../x"},
+        {"brain_key": "../x"},
+    ],
+)
+def test_the_restore_api_rejects_bad_requests(client, monkeypatch, change):
+    monkeypatch.setattr("src.core.backups.importer.require_free_name", lambda brain_id: None)
+    body = {
+        "links_url": LINKS,
+        "token": TOKEN,
+        "snapshot": "a" * 64,
+        "brain_id": "restoredbrain",
+        "brain_key": "sourcebrain",
+        **change,
+    }
+    response = client.post("/system/backups/restore", json=body, headers={"BrainPAT": "system-token"})
+    assert response.status_code in (400, 404, 422)
+
+
 def test_a_backup_waits_for_free_disk_space(client, monkeypatch):
     def full():
         raise BackupError("BACKUP_DISK_FULL", "The disk is nearly full.", "Free some space.", status_code=507)
@@ -308,3 +400,52 @@ def test_a_brain_deleted_during_the_backup_is_skipped(folder, storage, monkeypat
     job = back_up(brain, "deletedbrain")
     assert job["status"] == "completed", job["error"]
     assert job["result"]["skipped"] == ["deletedbrain"]
+
+
+@requires_postgres
+def test_an_offsite_backup_can_be_restored_into_a_new_brain(folder, storage):
+    from backup_test_helpers import dump_tables
+    from src.core.backups.importer import _lifecycle
+
+    source_brain, target = new_brain_name(), new_brain_name()
+    seed_brain(source_brain)
+    expected = dump_tables(source_brain)
+    backup = back_up(source_brain)
+    assert backup["status"] == "completed", backup["error"]
+    job = jobs.create_job(
+        "restore",
+        target,
+        links_url=LINKS,
+        token=TOKEN,
+        snapshot=backup["result"]["snapshot"],
+        brain_key=source_brain,
+    )
+    offsite.run_restore(job["id"])
+    done = jobs.read_job(job["id"])
+    assert done["status"] == "completed", done["error"]
+    assert done["result"]["brain_id"] == target
+    assert TOKEN not in (jobs.job_folder(job["id"]) / "job.json").read_text()
+    assert dump_tables(target) == expected
+    _lifecycle().delete(source_brain)
+    _lifecycle().delete(target)
+
+
+@requires_postgres
+def test_restore_refuses_a_brain_missing_from_the_backup(folder, storage):
+    source_brain, target = new_brain_name(), new_brain_name()
+    seed_brain(source_brain)
+    backup = back_up(source_brain)
+    job = jobs.create_job(
+        "restore",
+        target,
+        links_url=LINKS,
+        token=TOKEN,
+        snapshot=backup["result"]["snapshot"],
+        brain_key="missingbrain",
+    )
+    offsite.run_restore(job["id"])
+    done = jobs.read_job(job["id"])
+    assert (done["status"], done["error"]["code"]) == ("failed", "BACKUP_HAS_NO_BRAINS")
+    from src.core.backups.importer import _lifecycle
+
+    _lifecycle().delete(source_brain)

@@ -28,7 +28,7 @@ class ArchiveUpload(BaseModel):
 
 class BackupTask(BaseModel):
     id: str = Field(description="Task ID. Use it to follow the task.")
-    kind: Literal["export", "import", "backup"]
+    kind: Literal["export", "import", "backup", "restore"]
     brain_id: Optional[str] = None
     status: Literal["queued", "running", "completed", "failed", "interrupted"]
     stage: str
@@ -191,6 +191,39 @@ async def get_import(import_id: str, request: Request):
     """Follow an import. The brain appears once the task completes."""
     try:
         return await asyncio.to_thread(controller.get_job, import_id, "import")
+    except BackupError as error:
+        return backup_error(request, error)
+
+
+class RestoreRequest(BaseModel):
+    links_url: str = Field(max_length=2048)
+    token: str = Field(min_length=16, max_length=512)
+    snapshot: str = Field(min_length=64, max_length=64)
+    brain_id: str
+    brain_key: str
+
+
+@backups_router.post("/backups/restore", response_model=BackupTask, status_code=202)
+async def create_offsite_restore(body: RestoreRequest, request: Request):
+    """Restore one brain from an off-site backup. Returns a task to follow."""
+    try:
+        return await asyncio.to_thread(
+            controller.start_restore,
+            body.links_url,
+            body.token,
+            body.snapshot,
+            body.brain_id,
+            body.brain_key,
+        )
+    except BackupError as error:
+        return backup_error(request, error)
+
+
+@backups_router.get("/backups/restore/{restore_id}", response_model=BackupTask)
+async def get_offsite_restore(restore_id: str, request: Request):
+    """Follow an off-site restore. The brain appears once the task completes."""
+    try:
+        return await asyncio.to_thread(controller.get_job, restore_id, "restore")
     except BackupError as error:
         return backup_error(request, error)
 
