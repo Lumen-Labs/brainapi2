@@ -27,6 +27,16 @@ Pass `--tag` so the publish workflow can apply that distinction.
 `scripts/production_smoke.py exercise` produces profile-scoped smoke, latency,
 and pre-restore state evidence; `verify-restore` produces the matching restore
 report. `scripts/assemble_release_artifacts.py` combines successful light and
-heavy workflow artifacts. The tag-only publish workflow performs this assembly
-and runs the gate itself, in addition to requiring all quality and dedicated
+heavy workflow artifacts. The publish workflow performs this assembly and runs
+the gate itself, in addition to requiring all quality and dedicated
 heavy-runner checks on the tagged commit.
+
+A stable tag `vX.Y.Z` may ship from `pyproject.toml` version `X.Y.Z` or from
+the matching development version `X.Y.Z.dev0` that `main` keeps between
+releases. RC and dev tags still require an exact project-version match.
+
+The publish workflow starts on a `v*` tag push. If that run fails, or if the
+required smoke checks were still running, dispatch **Publish tagged container**
+from `main` and pass the existing tag. GitHub reuses the workflow file from
+the tagged commit when a tag-push run is retried, so a later workflow fix on
+`main` is picked up only by that dispatch. Do not move or delete the tag.

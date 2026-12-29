@@ -274,7 +274,10 @@ After backup, clean-volume restore, and restart, run the same tool with
 `verify-restore`. CI retains the profile smoke, latency, restore, backup
 manifest, image audit, and SBOM evidence. The tag workflow downloads the exact
 commit's successful light and heavy artifacts and runs the release-readiness
-gate before any image can be published. Quality CI exports one `linux/amd64`
+gate before any image can be published. A stable `vX.Y.Z` tag may match
+`pyproject.toml` `X.Y.Z` or `X.Y.Z.dev0`. If the tag-push publish fails, dispatch
+**Publish tagged container** from `main` with that existing tag after the
+required checks succeed. Quality CI exports one `linux/amd64`
 candidate archive; the heavy runner loads that same archive, and the tag
 workflow publishes it unchanged after verifying its recorded image ID.
 

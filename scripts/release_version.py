@@ -63,11 +63,42 @@ def requires_product_claim_gates(tag: str | None) -> bool:
     return parse_release_tag(tag).channel in PRODUCT_CLAIM_CHANNELS
 
 
+def accepted_project_versions(tag: str) -> frozenset[str]:
+    """Return pyproject versions that may ship under this container tag.
+
+    Stable tags are cut from main, which keeps the matching ``X.Y.Z.dev0``
+    development version until the next release line starts.
+    """
+    release = parse_release_tag(tag)
+    accepted = {release.project_version}
+    if release.channel == "stable":
+        accepted.add(f"{release.project_version}.dev0")
+    return frozenset(accepted)
+
+
+def require_matching_project_version(tag: str, project_version: str) -> None:
+    """Raise ValueError unless pyproject.toml may ship under this tag."""
+    accepted = accepted_project_versions(tag)
+    if project_version not in accepted:
+        expected = " or ".join(sorted(accepted))
+        raise ValueError(
+            f"pyproject.toml version {project_version!r} does not match {tag}; "
+            f"expected {expected}"
+        )
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print(f"Usage: {argv[0]} <release-tag>", file=sys.stderr)
+    if len(argv) not in (2, 4) or (len(argv) == 4 and argv[1] != "--project-version"):
+        print(
+            f"Usage: {argv[0]} <release-tag>\n"
+            f"       {argv[0]} --project-version <version> <release-tag>",
+            file=sys.stderr,
+        )
         return 2
     try:
+        if len(argv) == 4:
+            require_matching_project_version(argv[3], argv[2])
+            return 0
         release = parse_release_tag(argv[1])
     except ValueError as error:
         print(error, file=sys.stderr)
