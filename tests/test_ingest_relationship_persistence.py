@@ -62,7 +62,8 @@ class RelVectors:
             self.removed.append((vid, store))
         return None
 
-    def get_by_ids(self, ids, store="relationships", brain_id="default"):
+    def get_by_ids(self, ids, store="relationships", brain_id="default", consistency_level=None):
+        del consistency_level
         found = []
         bucket = self.by_store.get(store, set())
         for vid in ids:

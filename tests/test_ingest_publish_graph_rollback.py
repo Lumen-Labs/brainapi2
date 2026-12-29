@@ -718,7 +718,8 @@ class FakeVectors:
             self.records[key] = vector
             self.ids.add(key)
 
-    def get_by_ids(self, ids, _store, _brain_id):
+    def get_by_ids(self, ids, _store, _brain_id, consistency_level=None):
+        del consistency_level
         found = []
         for item in ids:
             record = self.records.get(item if isinstance(item, int) else _pointer(item))

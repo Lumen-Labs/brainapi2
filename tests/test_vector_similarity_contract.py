@@ -231,7 +231,13 @@ class VectorSimilarityContractTests(unittest.TestCase):
             milvus.query.call_args.kwargs["ids"],
             [string_to_int64("rel:stable-1")],
         )
+        self.assertNotIn("consistency_level", milvus.query.call_args.kwargs)
         self.assertEqual(found[0].id, "rel:stable-1")
+
+        client.get_by_ids(
+            ["rel:stable-1"], "relationships", "brain-a", consistency_level="Strong",
+        )
+        self.assertEqual(milvus.query.call_args.kwargs["consistency_level"], "Strong")
 
     def test_milvus_to_int_id_hashes_numeric_strings(self):
         from src.lib.milvus.client import _to_int_id, string_to_int64

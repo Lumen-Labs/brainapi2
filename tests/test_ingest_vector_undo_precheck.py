@@ -56,14 +56,55 @@ class FakeMilvusVectors(FakeVectors):
             ))
         FakeVectors.add_vectors(self, stored, store, brain_id)
 
-    def get_by_ids(self, ids, store, brain_id):
+    def get_by_ids(self, ids, store, brain_id, consistency_level=None):
         """Return stored vectors with the Milvus uuid metadata field."""
         found = []
-        for vector in FakeVectors.get_by_ids(self, ids, store, brain_id):
+        for vector in FakeVectors.get_by_ids(
+            self, ids, store, brain_id, consistency_level=consistency_level,
+        ):
             metadata = dict(vector.metadata or {})
             metadata["uuid"] = vector.id
             found.append(vector.model_copy(update={"metadata": metadata}))
         return found
+
+
+class RecordingVectors(FakeVectors):
+    """Fake vector store that records the consistency level of each lookup."""
+
+    def __init__(self, ids=(), records=()):
+        super().__init__(ids=ids, records=records)
+        self.lookups = []
+
+    def get_by_ids(self, ids, store, brain_id, consistency_level=None):
+        """Record the requested consistency level and return stored vectors."""
+        self.lookups.append(consistency_level)
+        return super().get_by_ids(
+            ids, store, brain_id, consistency_level=consistency_level,
+        )
+
+
+def test_fingerprint_and_undo_request_strong_reads(monkeypatch, tmp_path):
+    """Fingerprint recording and undo pre-check request Strong vector reads."""
+    original = Vector(id="rel:old", embeddings=[0.9, 0.8], metadata={"note": "kept"})
+    vectors = RecordingVectors(records=[original])
+    graph = _publish_with_vectors(
+        monkeypatch, tmp_path,
+        [_vector_op(
+            "add_vectors", "rel:old",
+            embeddings=[0.1, 0.2], metadata={"note": "first"},
+        )],
+        vectors,
+    )
+    assert vectors.lookups
+    assert all(level == "Strong" for level in vectors.lookups)
+
+    vectors.lookups.clear()
+    ingest_publication.rollback_published_run("brain", "staged", Mock(), vectors, graph)
+    staging.finish_publish_rollback("brain", "staged")
+    assert vectors.lookups
+    assert all(level == "Strong" for level in vectors.lookups)
+    restored = vectors.get_by_ids(["rel:old"], "relationships", "brain")[0]
+    assert restored.embeddings == pytest.approx([0.9, 0.8])
 
 
 def test_undo_refuses_when_a_later_import_rewrote_the_same_vector(

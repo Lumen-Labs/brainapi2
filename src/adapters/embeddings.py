@@ -275,19 +275,30 @@ class VectorStoreAdapter:
         return stable_top_k_vectors(list(vectors), k)
 
     def get_by_ids(
-        self, ids: list[str], store: str, brain_id: str = "default"
+        self,
+        ids: list[str],
+        store: str,
+        brain_id: str = "default",
+        consistency_level: str | None = None,
     ) -> list[Vector]:
         """
         Get vectors by their IDs.
         """
         from src.core.saving.ingest_write_buffer import staged_vector_records
 
+        lookup = {}
+        if consistency_level is not None:
+            lookup["consistency_level"] = consistency_level
         staged = staged_vector_records(brain_id, store, ids)
         if staged:
             missing = [vector_id for vector_id in ids if str(vector_id) not in staged]
-            live = self.vector_store.get_by_ids(missing, store, brain_id) if missing else []
+            live = (
+                self.vector_store.get_by_ids(missing, store, brain_id, **lookup)
+                if missing
+                else []
+            )
             return [*live, *(Vector.model_validate(value) for value in staged.values() if value)]
-        return self.vector_store.get_by_ids(ids, store, brain_id)
+        return self.vector_store.get_by_ids(ids, store, brain_id, **lookup)
 
     def search_similar_by_ids(
         self,
