@@ -24,9 +24,10 @@ def test_staged_cancellation_with_postgresql_and_pgvector(mode, monkeypatch, tmp
         ingest_staging,
         ingest_worker,
     )
+    from src.core.saving.identity import stable_vector_id
     from src.core.saving.pipeline_store import PostgreSQLCollection
     from src.lib.postgresql.data import PostgreSQLDataClient
-    from src.lib.postgresql.vectors import PostgreSQLVectorStoreClient, string_to_int64
+    from src.lib.postgresql.vectors import PostgreSQLVectorStoreClient
 
     brain = f"staging{uuid4().hex}"
     data = DataAdapter()
@@ -52,7 +53,7 @@ def test_staged_cancellation_with_postgresql_and_pgvector(mode, monkeypatch, tmp
         return data.get_text_chunks_by_ids(["existing", "staged"], False, brain)[0]
 
     def stored_vectors():
-        return vectors.get_by_ids([string_to_int64("staged-vector")], "data", brain)
+        return vectors.get_by_ids([stable_vector_id("data", "staged")], "data", brain)
 
     data.save_text_chunk(TextChunk(id="existing", text="keep me"), brain)
     ingest_staging.create_batch_run(brain, "root", [{"payload": {}}, {"payload": {}}])
