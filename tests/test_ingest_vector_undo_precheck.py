@@ -4,6 +4,8 @@ import os
 from unittest.mock import Mock
 
 import pytest
+from pymilvus import MilvusClient as Milvus
+from pymilvus.exceptions import MilvusException
 
 from test_ingest_publish_graph_rollback import (
     FakeVectors,
@@ -15,6 +17,7 @@ from test_ingest_publish_graph_rollback import (
 from src.constants.embeddings import Vector
 from src.core.saving import ingest_cancellation as cancellation
 from src.core.saving import ingest_publication, ingest_staging as staging
+from src.lib.milvus.client import MilvusClient
 from src.lib.postgresql.vectors import PostgreSQLVectorStoreClient
 
 pytestmark = pytest.mark.usefixtures("memory_graph_touches", "run")
@@ -243,6 +246,72 @@ def test_postgres_undo_refuses_after_a_later_import_rewrites_the_same_vector(
     )
     ingest_publication.rollback_published_run("brain", "pg-again", Mock(), vectors, graph)
     stored = cancellation._runs("brain").find_one({"_id": "pg-again"})
+    current = vectors.get_by_ids(["rel:old"], "relationships", "brain")[0]
+    assert stored["status"] == "rollback_failed"
+    assert current.embeddings == pytest.approx([0.4, 0.5, 0.6])
+    assert current.metadata["note"] == "later"
+
+
+def _milvus_available():
+    try:
+        host = os.getenv("MILVUS_HOST", "localhost")
+        port = os.getenv("MILVUS_PORT", "19530")
+        client = Milvus(uri=f"http://{host}:{port}", timeout=3)
+        client.list_databases()
+        client.close()
+        return True
+    except (MilvusException, OSError, TimeoutError):
+        return False
+
+
+def test_milvus_undo_refuses_after_a_later_import_rewrites_the_same_vector(
+    monkeypatch, tmp_path,
+):
+    """Milvus undo restores a prior vector and refuses a later rewrite."""
+    if not _milvus_available():
+        pytest.skip("Milvus is not available")
+
+    vectors = MilvusClient()
+    original = Vector(
+        id="rel:old", embeddings=[0.9, 0.8, 0.7], metadata={"note": "kept"},
+    )
+    vectors.add_vectors([original], "relationships", "brain")
+    graph = _publish_with_vectors(
+        monkeypatch, tmp_path,
+        [_vector_op(
+            "add_vectors", "rel:old",
+            embeddings=[0.1, 0.2, 0.3], metadata={"note": "first"},
+        )],
+        vectors, root_id="mv-first",
+    )
+    overwritten = vectors.get_by_ids(["rel:old"], "relationships", "brain")[0]
+    assert overwritten.embeddings == pytest.approx([0.1, 0.2, 0.3])
+
+    ingest_publication.rollback_published_run("brain", "mv-first", Mock(), vectors, graph)
+    staging.finish_publish_rollback("brain", "mv-first")
+    restored = vectors.get_by_ids(["rel:old"], "relationships", "brain")[0]
+    assert restored.embeddings == pytest.approx([0.9, 0.8, 0.7])
+    assert restored.metadata["note"] == "kept"
+
+    vectors.add_vectors([original], "relationships", "brain")
+    graph = _publish_with_vectors(
+        monkeypatch, tmp_path,
+        [_vector_op(
+            "add_vectors", "rel:old",
+            embeddings=[0.1, 0.2, 0.3], metadata={"note": "first"},
+        )],
+        vectors, root_id="mv-again",
+    )
+    _publish_with_vectors(
+        monkeypatch, tmp_path,
+        [_vector_op(
+            "add_vectors", "rel:old",
+            embeddings=[0.4, 0.5, 0.6], metadata={"note": "later"},
+        )],
+        vectors, root_id="mv-later",
+    )
+    ingest_publication.rollback_published_run("brain", "mv-again", Mock(), vectors, graph)
+    stored = cancellation._runs("brain").find_one({"_id": "mv-again"})
     current = vectors.get_by_ids(["rel:old"], "relationships", "brain")[0]
     assert stored["status"] == "rollback_failed"
     assert current.embeddings == pytest.approx([0.4, 0.5, 0.6])
