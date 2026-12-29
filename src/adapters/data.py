@@ -153,6 +153,33 @@ class DataAdapter:
             order=order,
         )
 
+    def find_text_chunks(
+        self,
+        brain_id: str = "default",
+        limit: int = 10,
+        query_text: str = None,
+        metadata_eq: dict[str, str] | None = None,
+    ) -> List[TextChunk]:
+        """
+        Return matching text chunks without counting the full result set.
+        """
+        finder = getattr(self.data, "find_text_chunks", None)
+        if finder is not None:
+            return finder(
+                brain_id=brain_id,
+                limit=limit,
+                query_text=query_text,
+                metadata_eq=metadata_eq,
+            )
+        chunks, _total = self.get_text_chunks(
+            brain_id=brain_id,
+            limit=limit,
+            skip=0,
+            query_text=query_text,
+            metadata_eq=metadata_eq,
+        )
+        return chunks
+
     def delete_text_chunks(self, ids: List[str], brain_id: str = "default") -> None:
         self.data.delete_text_chunks(ids, brain_id)
 
