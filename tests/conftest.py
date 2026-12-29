@@ -90,8 +90,14 @@ class _MemoryGraphTouches:
         ]
 
     def update_one(self, query, update, upsert=False):
+        row_id = query["_id"]
         if upsert:
-            self.documents.setdefault(query["_id"], {**query, **update["$setOnInsert"]})
+            self.documents.setdefault(
+                row_id, {**query, **update.get("$setOnInsert", {})},
+            )
+        row = self.documents.get(row_id)
+        if row is not None:
+            row.update(update.get("$set", {}))
 
     def delete_many(self, query):
         for row in self.find(query):

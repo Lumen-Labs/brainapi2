@@ -1,7 +1,10 @@
 """Replay a staged unit after the caller has acquired the brain publication gate."""
 
+import base64
+import hashlib
 import json
 import logging
+import struct
 
 from src.constants.data import Observation, StructuredData, TextChunk
 from src.constants.embeddings import Vector
@@ -29,6 +32,7 @@ from src.core.saving.ingest_staging import (
     rollback_done_ids,
     set_rollback_reason,
     units_to_unpublish,
+    update_graph_touch,
 )
 
 
@@ -189,15 +193,75 @@ def _vector_store_key(vector_id):
     return int(text) if text.lstrip("-").isdigit() else string_to_int64(text)
 
 
-def _vector_snapshot(vector):
+def _embedding_values(embeddings):
+    if embeddings is None:
+        return None
+    if hasattr(embeddings, "tolist"):
+        embeddings = embeddings.tolist()
+    return [float(value) for value in embeddings]
+
+
+def _pack_embeddings(embeddings):
+    values = _embedding_values(embeddings)
+    if values is None:
+        return None
+    return base64.b64encode(struct.pack(f"{len(values)}f", *values)).decode("ascii")
+
+
+def _unpack_embeddings(prior):
+    packed = (prior or {}).get("embeddings_f32")
+    if packed:
+        raw = base64.b64decode(packed)
+        return list(struct.unpack(f"{len(raw) // 4}f", raw))
+    return _embedding_values((prior or {}).get("embeddings"))
+
+
+def _vector_fields(vector):
     if hasattr(vector, "model_dump"):
         dump = vector.model_dump(mode="json")
     elif isinstance(vector, dict):
         dump = dict(vector)
     else:
-        return None
-    dump.pop("distance", None)
-    return _jsonable(dump)
+        return None, None, None
+    return dump.get("id"), dump.get("embeddings"), dict(dump.get("metadata") or {})
+
+
+def _canonical_metadata(metadata):
+    cleaned = {
+        key: value
+        for key, value in dict(metadata or {}).items()
+        if key not in {"id", "embeddings", "distance"}
+    }
+    return _jsonable(cleaned)
+
+
+def _vector_content_hash(vector):
+    _vector_id, embeddings, metadata = _vector_fields(vector)
+    values = _embedding_values(embeddings) or []
+    packed = struct.pack(f"{len(values)}f", *values)
+    payload = json.dumps(_canonical_metadata(metadata), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(packed + payload.encode("utf-8")).hexdigest()
+
+
+def _vector_snapshot(vector):
+    vector_id, embeddings, metadata = _vector_fields(vector)
+    if vector_id is None and embeddings is None and not metadata:
+        if not hasattr(vector, "model_dump") and not isinstance(vector, dict):
+            return None
+    snapshot = {"id": vector_id, "metadata": _canonical_metadata(metadata)}
+    packed = _pack_embeddings(embeddings)
+    if packed is not None:
+        snapshot["embeddings_f32"] = packed
+    return snapshot
+
+
+def _restore_vector(prior):
+    payload = {
+        "id": prior.get("id"),
+        "embeddings": _unpack_embeddings(prior),
+        "metadata": dict(prior.get("metadata") or {}),
+    }
+    return Vector.model_validate(payload)
 
 
 def _existing_vectors(client, brain_id, store, ids):
@@ -232,6 +296,7 @@ def _touches_for_vector_operation(client, brain_id, operation):
             "id": vector_id,
             "created": prior is None,
             "prior": None if prior is None else _vector_snapshot(prior),
+            "published_hash": _vector_content_hash(vector),
         })
     return touches
 
@@ -253,7 +318,7 @@ def rollback_vector_operation(client, brain_id, operation, touches=None):
         if touch.get("created"):
             created_ids.append(_vector_store_key(touch["id"]))
         elif touch.get("prior"):
-            restore.append(Vector.model_validate(touch["prior"]))
+            restore.append(_restore_vector(touch["prior"]))
     if created_ids:
         client.remove_vectors(created_ids, args["store"], brain_id)
     if restore:
@@ -282,6 +347,117 @@ def _precheck_vector_removals(steps):
             key(args["store"], vector_id) not in added for vector_id in args["ids"]
         ):
             raise GraphRollbackUnsafe("A vector removed by this import cannot be restored")
+
+
+def _vector_touches(touches):
+    return [
+        touch for touch in (touches or [])
+        if isinstance(touch, dict) and touch.get("kind") == "vector"
+    ]
+
+
+def _published_hash(touch, payload):
+    if touch.get("published_hash"):
+        return touch["published_hash"]
+    if payload:
+        return _vector_content_hash(payload)
+    return None
+
+
+def _remember_published_add(expected, store, vectors, touches):
+    marked = _vector_touches(touches)
+    if not marked:
+        return False
+    published = {_vector_store_key(vector["id"]): vector for vector in vectors}
+    for touch in marked:
+        expected[(store, _vector_store_key(touch["id"]))] = {
+            "removed": False,
+            "id": touch["id"],
+            "hash": _published_hash(
+                touch, published.get(_vector_store_key(touch["id"])),
+            ),
+        }
+    return True
+
+
+def _published_vector_state(steps):
+    expected = {}
+    saw_vectors = False
+    snapshotted = False
+    unsnapshotted = False
+    for operation, touches, _operation_id in reversed(steps):
+        if operation.get("adapter") != "vector":
+            continue
+        args = operation.get("args") or {}
+        store = args.get("store")
+        if operation.get("method") == "add_vectors":
+            vectors = [
+                vector for vector in args.get("vectors") or []
+                if vector.get("id") is not None
+            ]
+            if not vectors:
+                continue
+            saw_vectors = True
+            if _remember_published_add(expected, store, vectors, touches):
+                snapshotted = True
+            else:
+                unsnapshotted = True
+        elif operation.get("method") == "remove_vectors":
+            saw_vectors = True
+            for vector_id in args.get("ids") or []:
+                key = (store, _vector_store_key(vector_id))
+                if key in expected:
+                    expected[key] = {
+                        "removed": True, "id": vector_id, "hash": None,
+                    }
+    return (
+        expected,
+        unsnapshotted and not snapshotted,
+        unsnapshotted and snapshotted,
+        saw_vectors,
+    )
+
+
+def _current_vectors_by_store(vector_client, brain_id, expected):
+    getter = getattr(vector_client, "get_by_ids", None)
+    if not callable(getter):
+        raise GraphRollbackUnsafe("Staged vector rollback requires get_by_ids")
+    by_store = {}
+    for store, vector_id in expected:
+        by_store.setdefault(store, []).append(vector_id)
+    found = {}
+    for store, ids in by_store.items():
+        found[store] = _existing_vectors(vector_client, brain_id, store, ids)
+    return found
+
+
+def _precheck_vector_writes(steps, vector_client, brain_id, root_id):
+    expected, missing_snapshots, mixed_snapshots, saw_vectors = (
+        _published_vector_state(steps)
+    )
+    if mixed_snapshots:
+        raise GraphRollbackUnsafe(
+            "A vector written by this import no longer matches the published value"
+        )
+    if missing_snapshots:
+        logger.warning(
+            "Staged vector undo for import %s has no pre-overwrite snapshots; "
+            "rolling back without checking later writes",
+            root_id,
+        )
+        return
+    if not saw_vectors or not expected or vector_client is None:
+        return
+    current = _current_vectors_by_store(vector_client, brain_id, expected)
+    mismatch = "A vector written by this import no longer matches the published value"
+    for (store, key), state in expected.items():
+        live = current.get(store, {}).get(key)
+        if state["removed"]:
+            if live is not None:
+                raise GraphRollbackUnsafe(f"{mismatch}: {state['id']}")
+            continue
+        if live is None or _vector_content_hash(live) != state["hash"]:
+            raise GraphRollbackUnsafe(f"{mismatch}: {state['id']}")
 
 
 _ENTITY_FIELDS = (
@@ -1083,6 +1259,40 @@ def _record_pending_vector_touches(brain_id, root_id, unit, pending_vectors, vec
             )
 
 
+def _stamp_vector_operation_hash(
+    brain_id, root_id, operation_id, operation, vector_client,
+):
+    marked = _vector_touches(graph_touch(brain_id, root_id, operation_id))
+    if not marked:
+        return
+    store = (operation.get("args") or {}).get("store")
+    ids = [touch["id"] for touch in marked if touch.get("id") is not None]
+    current = _existing_vectors(vector_client, brain_id, store, ids)
+    updated = []
+    for touch in marked:
+        item = dict(touch)
+        live = None
+        if touch.get("id") is not None:
+            live = current.get(_vector_store_key(touch["id"]))
+        if live is not None:
+            item["published_hash"] = _vector_content_hash(live)
+        updated.append(item)
+    update_graph_touch(brain_id, root_id, operation_id, updated)
+
+
+def _stamp_published_vector_hashes(
+    brain_id, root_id, unit, pending_vectors, vector_client,
+):
+    if vector_client is None or not root_id:
+        return
+    for items in pending_vectors.values():
+        for index, operation in items:
+            _stamp_vector_operation_hash(
+                brain_id, root_id, f'{unit["operation_id"]}:{index}',
+                operation, vector_client,
+            )
+
+
 def _replay_unit_writes(
     brain_id,
     unit,
@@ -1122,6 +1332,10 @@ def _replay_unit_writes(
                     pending_vectors, getattr(replay_operation, "vector_client", None),
                 )
                 _flush_vector_batches(brain_id, unit, pending_vectors, replay_operation)
+                _stamp_published_vector_hashes(
+                    brain_id, getattr(replay_operation, "root_id", None), unit,
+                    pending_vectors, getattr(replay_operation, "vector_client", None),
+                )
                 pending_vectors = {}
             replay_operation(brain_id, f'{unit["operation_id"]}:{index}', operation)
         if pending_vectors:
@@ -1130,6 +1344,10 @@ def _replay_unit_writes(
                 pending_vectors, getattr(replay_operation, "vector_client", None),
             )
             _flush_vector_batches(brain_id, unit, pending_vectors, replay_operation)
+            _stamp_published_vector_hashes(
+                brain_id, getattr(replay_operation, "root_id", None), unit,
+                pending_vectors, getattr(replay_operation, "vector_client", None),
+            )
 
 
 def _flush_vector_batches(brain_id, unit, pending_vectors, replay_operation):
@@ -1409,6 +1627,7 @@ def rollback_published_run(brain_id, root_id, data_client, vector_client, graph_
                 raise GraphRollbackUnsafe("Staged graph rollback requires a graph client")
             _precheck_graph_step(graph_client, operation, touches)
         _precheck_vector_removals(steps)
+        _precheck_vector_writes(steps, vector_client, brain_id, root_id)
     except GraphRollbackUnsafe as exc:
         abort_publish_rollback(brain_id, root_id, str(exc))
         return

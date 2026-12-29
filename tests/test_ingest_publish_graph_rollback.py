@@ -7,7 +7,7 @@ import pytest
 from src.constants.kg import Node, Predicate
 from src.core.saving import ingest_cancellation as cancellation
 
-pytestmark = pytest.mark.usefixtures("memory_graph_touches")
+pytestmark = pytest.mark.usefixtures("memory_graph_touches", "run")
 
 
 class _MemoryCollection:
@@ -283,35 +283,46 @@ def _update_op(uuid, updating, new_properties, properties_to_remove=None):
     }
 
 
-def _publish_graph(run, monkeypatch, tmp_path, operations, graph):
-    from src.core.saving import ingest_access_gate as gate, ingest_publication, ingest_staging as staging
+def _publish_graph(monkeypatch, tmp_path, operations, graph, root_id="staged"):
+    from src.core.saving import (
+        ingest_access_gate as gate, ingest_publication, ingest_staging as staging,
+    )
 
     monkeypatch.setenv("INGEST_PUBLICATION_LOCK_DIR", str(tmp_path))
     monkeypatch.setattr(gate, "_gates", cancellation._runs)
-    monkeypatch.setattr(ingest_publication, "load_output", lambda brain, root, ref: operations)
-    monkeypatch.setattr(ingest_publication, "finish_publication", lambda *args, **kwargs: None)
-    staging.create_run("brain", "staged")
-    unit = staging.register_unit("brain", "staged", "unit-0", {"payload": {}})
-    claim = staging.claim_unit("brain", "staged", unit)
-    assert staging.complete_unit("brain", "staged", unit, claim, "graph-ops")
-    staging.seal_units("brain", "staged")
-    assert staging.close_staging("brain", "staged")["status"] == "publishing"
-    ingest_publication.publish_staged_run("brain", "staged", gate.publication_gate, Mock(), Mock(), graph)
+    outputs = getattr(ingest_publication.load_output, "outputs", None)
+    if not isinstance(outputs, dict):
+        outputs = {}
+        def load_output(_brain, root, _ref):
+            return outputs[root]
+        load_output.outputs = outputs
+        monkeypatch.setattr(ingest_publication, "load_output", load_output)
+        monkeypatch.setattr(ingest_publication, "finish_publication", lambda *args, **kwargs: None)
+    outputs[root_id] = operations
+    staging.create_run("brain", root_id)
+    unit = staging.register_unit("brain", root_id, "unit-0", {"payload": {}})
+    claim = staging.claim_unit("brain", root_id, unit)
+    assert staging.complete_unit("brain", root_id, unit, claim, "graph-ops")
+    staging.seal_units("brain", root_id)
+    assert staging.close_staging("brain", root_id)["status"] == "publishing"
+    ingest_publication.publish_staged_run(
+        "brain", root_id, gate.publication_gate, Mock(), Mock(), graph,
+    )
     cancellation._runs("brain").update_one(
-        {"_id": "staged"},
+        {"_id": root_id},
         {"$set": {"status": "publish_partial"}},
     )
     return graph
 
 
-def test_rollback_created_only_nodes_and_edges(run, monkeypatch, tmp_path):
+def test_rollback_created_only_nodes_and_edges(monkeypatch, tmp_path):
     from src.core.saving import ingest_publication, ingest_staging as staging
 
     alice = _person("alice-1", "Alice")
     bob = _person("bob-1", "Bob")
     knows = _rel("rel-1", properties={"note": "new"})
     graph = FakeGraph()
-    _publish_graph(run, monkeypatch, tmp_path, [_node_op(alice, bob), _rel_op(alice, knows, bob)], graph)
+    _publish_graph(monkeypatch, tmp_path, [_node_op(alice, bob), _rel_op(alice, knows, bob)], graph)
     assert set(graph.nodes) == {"alice-1", "bob-1"}
     assert set(graph.edges) == {"rel-1"}
     ledger = staging.graph_touches("brain", "staged")
@@ -326,13 +337,13 @@ def test_rollback_created_only_nodes_and_edges(run, monkeypatch, tmp_path):
     assert stored["pending_cleanup"] is True
 
 
-def test_rollback_reused_node_restores_prior_properties(run, monkeypatch, tmp_path):
+def test_rollback_reused_node_restores_prior_properties(monkeypatch, tmp_path):
     from src.core.saving import ingest_publication, ingest_staging as staging
 
     graph = FakeGraph()
     graph.add_nodes([_person("alice-1", "Alice", properties={"note": "old", "keep": "yes"})], "brain")
     updated = _person("alice-1", "Alice", properties={"note": "new", "keep": "yes", "extra": "added"})
-    _publish_graph(run, monkeypatch, tmp_path, [_node_op(updated)], graph)
+    _publish_graph(monkeypatch, tmp_path, [_node_op(updated)], graph)
     assert graph.nodes["alice-1"]["properties"]["note"] == "new"
     assert graph.nodes["alice-1"]["properties"]["extra"] == "added"
     touches = [touch for touches in staging.graph_touches("brain", "staged").values() for touch in touches]
@@ -347,7 +358,7 @@ def test_rollback_reused_node_restores_prior_properties(run, monkeypatch, tmp_pa
     assert "extra" not in graph.nodes["alice-1"]["properties"]
 
 
-def test_rollback_reused_node_keeps_foreign_edges(run, monkeypatch, tmp_path):
+def test_rollback_reused_node_keeps_foreign_edges(monkeypatch, tmp_path):
     from src.core.saving import ingest_publication, ingest_staging as staging
 
     graph = FakeGraph()
@@ -359,7 +370,7 @@ def test_rollback_reused_node_keeps_foreign_edges(run, monkeypatch, tmp_path):
     published_alice = _person("alice-1", "Alice", properties={"note": "new"})
     our_rel = _rel("rel-1", "KNOWS", properties={"owned": "this-run"})
     _publish_graph(
-        run, monkeypatch, tmp_path,
+        monkeypatch, tmp_path,
         [_node_op(published_alice), _rel_op(alice, our_rel, bob)],
         graph,
     )
@@ -376,13 +387,17 @@ def test_rollback_reused_node_keeps_foreign_edges(run, monkeypatch, tmp_path):
     assert graph.nodes["alice-1"]["properties"]["note"] == "old"
 
 
-def test_rollback_created_node_with_foreign_edges_is_kept(run, monkeypatch, tmp_path):
+def test_rollback_created_node_with_foreign_edges_is_kept(monkeypatch, tmp_path):
     from src.core.saving import ingest_publication, ingest_staging as staging
 
     graph = FakeGraph()
     alice = _person("alice-1", "Alice")
     bob = _person("bob-1", "Bob")
-    _publish_graph(run, monkeypatch, tmp_path, [_node_op(alice), _rel_op(alice, _rel("rel-1"), bob)], graph)
+    _publish_graph(
+        monkeypatch, tmp_path,
+        [_node_op(alice), _rel_op(alice, _rel("rel-1"), bob)],
+        graph,
+    )
     graph.add_nodes([bob], "brain")
     graph.add_relationship(alice, _rel("foreign-1", "KNOWS"), bob, "brain")
 
@@ -393,13 +408,13 @@ def test_rollback_created_node_with_foreign_edges_is_kept(run, monkeypatch, tmp_
     assert "foreign-1" in graph.edges
 
 
-def test_rollback_failure_midway_is_retryable(run, monkeypatch, tmp_path):
+def test_rollback_failure_midway_is_retryable(monkeypatch, tmp_path):
     from src.core.saving import ingest_publication, ingest_staging as staging
 
     graph = FakeGraph()
     alice = _person("alice-1", "Alice")
     bob = _person("bob-1", "Bob")
-    _publish_graph(run, monkeypatch, tmp_path, [_node_op(alice, bob)], graph)
+    _publish_graph(monkeypatch, tmp_path, [_node_op(alice, bob)], graph)
     graph.fail_remove_nodes_on = 2
 
     with pytest.raises(RuntimeError, match="injected remove_nodes failure"):
@@ -425,12 +440,12 @@ def test_rollback_failure_midway_is_retryable(run, monkeypatch, tmp_path):
     assert stored["pending_cleanup"] is True
 
 
-def test_rollback_precheck_aborts_without_partial_state(run, monkeypatch, tmp_path):
+def test_rollback_precheck_aborts_without_partial_state(monkeypatch, tmp_path):
     from src.core.saving import ingest_publication, ingest_staging as staging
 
     graph = FakeGraph()
     alice = _person("alice-1", "Alice")
-    _publish_graph(run, monkeypatch, tmp_path, [_node_op(alice)], graph)
+    _publish_graph(monkeypatch, tmp_path, [_node_op(alice)], graph)
     staging.discard_graph_touches("brain", "staged")
 
     ingest_publication.rollback_published_run("brain", "staged", Mock(), Mock(), graph)
@@ -447,13 +462,13 @@ def test_rollback_precheck_aborts_without_partial_state(run, monkeypatch, tmp_pa
     assert "alice-1" in graph.nodes
 
 
-def test_rollback_deletes_created_node_after_later_update(run, monkeypatch, tmp_path):
+def test_rollback_deletes_created_node_after_later_update(monkeypatch, tmp_path):
     from src.core.saving import ingest_publication, ingest_staging as staging
 
     alice = _person("alice-1", "Alice", properties={"note": "created"})
     graph = FakeGraph()
     _publish_graph(
-        run, monkeypatch, tmp_path,
+        monkeypatch, tmp_path,
         [_node_op(alice), _update_op("alice-1", "node", {"note": "updated"})],
         graph,
     )
@@ -467,13 +482,13 @@ def test_rollback_deletes_created_node_after_later_update(run, monkeypatch, tmp_
     assert len(node_done) >= 2
 
 
-def test_rollback_deletes_created_node_after_later_add_nodes_retouch(run, monkeypatch, tmp_path):
+def test_rollback_deletes_created_node_after_later_add_nodes_retouch(monkeypatch, tmp_path):
     from src.core.saving import ingest_publication, ingest_staging as staging
 
     created = _person("alice-1", "Alice", properties={"note": "created"})
     retouch = _person("alice-1", "Alice", properties={"note": "retouched"})
     graph = FakeGraph()
-    _publish_graph(run, monkeypatch, tmp_path, [_node_op(created), _node_op(retouch)], graph)
+    _publish_graph(monkeypatch, tmp_path, [_node_op(created), _node_op(retouch)], graph)
     assert graph.nodes["alice-1"]["properties"]["note"] == "retouched"
     touches = [touch for values in staging.graph_touches("brain", "staged").values() for touch in values]
     created_flags = [touch["created"] for touch in touches if touch["uuid"] == "alice-1"]
@@ -484,7 +499,7 @@ def test_rollback_deletes_created_node_after_later_add_nodes_retouch(run, monkey
     assert graph.nodes == {}
 
 
-def test_rollback_deletes_created_edge_after_later_update(run, monkeypatch, tmp_path):
+def test_rollback_deletes_created_edge_after_later_update(monkeypatch, tmp_path):
     from src.core.saving import ingest_publication, ingest_staging as staging
 
     alice = _person("alice-1", "Alice")
@@ -492,7 +507,7 @@ def test_rollback_deletes_created_edge_after_later_update(run, monkeypatch, tmp_
     knows = _rel("rel-1", properties={"note": "created"})
     graph = FakeGraph()
     _publish_graph(
-        run, monkeypatch, tmp_path,
+        monkeypatch, tmp_path,
         [
             _node_op(alice, bob),
             _rel_op(alice, knows, bob),
@@ -508,7 +523,7 @@ def test_rollback_deletes_created_edge_after_later_update(run, monkeypatch, tmp_
     assert graph.nodes == {}
 
 
-def test_rollback_deletes_created_edge_after_later_add_relationship_retouch(run, monkeypatch, tmp_path):
+def test_rollback_deletes_created_edge_after_later_add_relationship_retouch(monkeypatch, tmp_path):
     from src.core.saving import ingest_publication, ingest_staging as staging
 
     alice = _person("alice-1", "Alice")
@@ -517,7 +532,7 @@ def test_rollback_deletes_created_edge_after_later_add_relationship_retouch(run,
     retouch = _rel("rel-1", properties={"note": "retouched"})
     graph = FakeGraph()
     _publish_graph(
-        run, monkeypatch, tmp_path,
+        monkeypatch, tmp_path,
         [
             _node_op(alice, bob),
             _rel_op(alice, created, bob),
@@ -536,14 +551,14 @@ def test_rollback_deletes_created_edge_after_later_add_relationship_retouch(run,
     assert graph.nodes == {}
 
 
-def test_publish_records_created_versus_reused_before_merge(run, monkeypatch, tmp_path):
+def test_publish_records_created_versus_reused_before_merge(monkeypatch, tmp_path):
     from src.core.saving import ingest_staging as staging
 
     graph = FakeGraph()
     graph.add_nodes([_person("alice-1", "Alice", properties={"note": "old"})], "brain")
     alice = _person("alice-1", "Alice", properties={"note": "new"})
     bob = _person("bob-1", "Bob")
-    _publish_graph(run, monkeypatch, tmp_path, [_node_op(alice, bob)], graph)
+    _publish_graph(monkeypatch, tmp_path, [_node_op(alice, bob)], graph)
     touches = [touch for values in staging.graph_touches("brain", "staged").values() for touch in values]
     by_uuid = {touch["uuid"]: touch for touch in touches}
     assert by_uuid["alice-1"]["created"] is False
@@ -552,11 +567,11 @@ def test_publish_records_created_versus_reused_before_merge(run, monkeypatch, tm
     assert by_uuid["bob-1"]["prior"] is None
 
 
-def test_graph_markers_never_grow_the_run_document(run, monkeypatch, tmp_path):
+def test_graph_markers_never_grow_the_run_document(monkeypatch, tmp_path):
     from src.core.saving import ingest_staging as staging
 
     people = [_person(f"person-{index}", f"Person {index}") for index in range(40)]
-    _publish_graph(run, monkeypatch, tmp_path, [_node_op(person) for person in people], FakeGraph())
+    _publish_graph(monkeypatch, tmp_path, [_node_op(person) for person in people], FakeGraph())
     assert not cancellation._runs("brain").find_one({"_id": "staged"}).get("graph_touches")
     assert len(staging.graph_touches("brain", "staged")) == 40
 
@@ -598,7 +613,7 @@ def test_finished_rollback_removes_only_its_own_markers(run, monkeypatch, tmp_pa
     from src.core.saving import ingest_publication, ingest_recovery, ingest_staging as staging
 
     graph = FakeGraph()
-    _publish_graph(run, monkeypatch, tmp_path, [_node_op(_person("alice-1", "Alice"))], graph)
+    _publish_graph(monkeypatch, tmp_path, [_node_op(_person("alice-1", "Alice"))], graph)
     run["other"] = {"_id": "other", "status": "publishing", "revision": "", "units": {}}
     staging.record_graph_touch("brain", "other", "op:0", [{"uuid": "b", "created": True}])
     ingest_publication.rollback_published_run("brain", "staged", Mock(), Mock(), graph)
@@ -718,32 +733,38 @@ class FakeVectors:
             self.ids.discard(key)
 
 
-def _vector_op(method, *ids):
+def _vector_op(method, *ids, embeddings=None, metadata=None):
     if method == "add_vectors":
-        args = {"vectors": [{"id": item, "embeddings": [0.1], "metadata": {}} for item in ids]}
+        args = {"vectors": [{
+            "id": item,
+            "embeddings": list(embeddings or [0.1]),
+            "metadata": dict(metadata or {}),
+        } for item in ids]}
     else:
         args = {"ids": [_pointer(item) for item in ids]}
     return {"adapter": "vector", "method": method, "args": {**args, "store": "relationships"}}
 
 
-def _publish_with_vectors(run, monkeypatch, tmp_path, operations, vectors):
+def _publish_with_vectors(monkeypatch, tmp_path, operations, vectors, root_id="staged"):
     from src.core.saving import ingest_publication
 
     graph = FakeGraph()
     publish = ingest_publication.publish_staged_run
     monkeypatch.setattr(
         ingest_publication, "publish_staged_run",
-        lambda brain, root, gate, data, _vectors, client=None: publish(brain, root, gate, data, vectors, client),
+        lambda brain, root, gate, data, _vectors, client=None: publish(
+            brain, root, gate, data, vectors, client,
+        ),
     )
-    _publish_graph(run, monkeypatch, tmp_path, operations, graph)
+    _publish_graph(monkeypatch, tmp_path, operations, graph, root_id=root_id)
     return graph
 
 
-def test_rollback_continues_past_a_vector_the_import_added_and_removed(run, monkeypatch, tmp_path):
+def test_rollback_continues_past_a_vector_the_import_added_and_removed(monkeypatch, tmp_path):
     from src.core.saving import ingest_publication, ingest_staging as staging
 
     vectors = FakeVectors({_pointer("rel:old")})
-    graph = _publish_with_vectors(run, monkeypatch, tmp_path, [
+    graph = _publish_with_vectors(monkeypatch, tmp_path, [
         _node_op(_person("alice-1", "Alice")),
         _vector_op("add_vectors", "rel:1", "rel:2"),
         _vector_op("remove_vectors", "rel:2"),
@@ -762,12 +783,14 @@ def test_rollback_continues_past_a_vector_the_import_added_and_removed(run, monk
     [_vector_op("remove_vectors", "rel:old")],
     [_vector_op("remove_vectors", "rel:old"), _vector_op("add_vectors", "rel:old")],
 ])
-def test_rollback_changes_nothing_when_a_removed_vector_was_there_before(run, monkeypatch, tmp_path, operations):
+def test_rollback_changes_nothing_when_a_removed_vector_was_there_before(monkeypatch, tmp_path, operations):
     from src.core.saving import ingest_publication
 
     vectors = FakeVectors({_pointer("rel:old")})
     graph = _publish_with_vectors(
-        run, monkeypatch, tmp_path, [_node_op(_person("alice-1", "Alice")), *operations], vectors,
+        monkeypatch, tmp_path,
+        [_node_op(_person("alice-1", "Alice")), *operations],
+        vectors,
     )
     before = set(vectors.ids)
 
@@ -780,7 +803,7 @@ def test_rollback_changes_nothing_when_a_removed_vector_was_there_before(run, mo
 
 
 def test_rollback_keeps_a_vector_that_existed_before_add_vectors_overwrote_it(
-    run, monkeypatch, tmp_path,
+    monkeypatch, tmp_path,
 ):
     from src.constants.embeddings import Vector
     from src.core.saving import ingest_publication, ingest_staging as staging
@@ -788,7 +811,7 @@ def test_rollback_keeps_a_vector_that_existed_before_add_vectors_overwrote_it(
     original = Vector(id="rel:old", embeddings=[0.9, 0.8], metadata={"note": "kept"})
     vectors = FakeVectors(records=[original])
     graph = _publish_with_vectors(
-        run, monkeypatch, tmp_path, [_vector_op("add_vectors", "rel:old")], vectors,
+        monkeypatch, tmp_path, [_vector_op("add_vectors", "rel:old")], vectors,
     )
     overwritten = vectors.get_by_ids(["rel:old"], "relationships", "brain")
     assert overwritten[0].embeddings == [0.1]
@@ -798,14 +821,16 @@ def test_rollback_keeps_a_vector_that_existed_before_add_vectors_overwrote_it(
         for touch in values
     ]
     assert touches[0]["created"] is False
-    assert touches[0]["prior"]["embeddings"] == [0.9, 0.8]
+    assert "embeddings_f32" in touches[0]["prior"]
+    assert "embeddings" not in touches[0]["prior"]
     assert touches[0]["prior"]["metadata"]["note"] == "kept"
+    assert touches[0]["published_hash"]
 
     ingest_publication.rollback_published_run("brain", "staged", Mock(), vectors, graph)
     staging.finish_publish_rollback("brain", "staged")
     restored = vectors.get_by_ids(["rel:old"], "relationships", "brain")
     assert _pointer("rel:old") in vectors.ids
-    assert restored[0].embeddings == [0.9, 0.8]
+    assert restored[0].embeddings == pytest.approx([0.9, 0.8])
     assert restored[0].metadata["note"] == "kept"
     assert not graph.nodes
     assert cancellation.public_state("brain", "staged", {})["status"] == "failed"
