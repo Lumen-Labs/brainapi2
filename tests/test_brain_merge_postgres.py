@@ -33,8 +33,6 @@ def test_disposable_postgres_merge():
     env = {"HOME": str(root), "PATH": f"{pg}:/usr/bin:/bin", "LC_ALL": "C", "TMPDIR": str(root)}
     try:
         secret = secrets.token_hex(24)
-        password = root / "pw"
-        password.write_text(secret + "\n")
         subprocess.run(
             [
                 pg / "initdb",
@@ -45,16 +43,16 @@ def test_disposable_postgres_merge():
                 "--auth-local=trust",
                 "--auth-host=scram-sha-256",
                 "--pwfile",
-                password,
+                "/dev/stdin",
                 "--no-locale",
                 "--encoding=UTF8",
                 "--no-sync",
             ],
+            input=(secret + "\n").encode(),
             env=env,
             check=True,
             stdout=subprocess.DEVNULL,
         )
-        password.unlink()
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
