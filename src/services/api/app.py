@@ -132,6 +132,7 @@ async def lifespan(app: FastAPI):
     _log_plugin_banner(loader, results)
     _enforce_plugin_results(results)
     await _activate_sandboxed_plugins()
+    _start_sandbox_reconciler()
 
     for event_name, handlers in ctx._event_handlers.items():
         if event_name == "startup":
@@ -141,6 +142,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        _stop_sandbox_reconciler()
         stop_loop_heartbeat()
         stop_runtime_monitoring("brainapi-api")
 
@@ -154,7 +156,10 @@ async def _activate_sandboxed_plugins() -> None:
     import asyncio
 
     from src.core.plugins.sandbox import discover_sandbox_plugins, get_dispatcher
+    from src.core.plugins.sandbox_state import desired_path
 
+    if desired_path().is_file():
+        return
     try:
         names = await asyncio.to_thread(discover_sandbox_plugins, get_dispatcher())
     except Exception:
@@ -162,6 +167,25 @@ async def _activate_sandboxed_plugins() -> None:
         return
     if names:
         logger.info("Sandboxed plugins active: %s", ", ".join(sorted(names)))
+
+
+def _start_sandbox_reconciler() -> None:
+    from src.core.plugins.sandbox_state import get_reconciler
+
+    try:
+        get_reconciler().start()
+    except Exception:
+        logger.exception("Sandbox state reconciler failed to start")
+
+
+def _stop_sandbox_reconciler() -> None:
+    from src.core.plugins.sandbox_state import get_reconciler, set_reconciler
+
+    try:
+        get_reconciler().stop()
+    except Exception:
+        logger.exception("Sandbox state reconciler failed to stop")
+    set_reconciler(None)
 
 
 def _is_coroutine(fn):

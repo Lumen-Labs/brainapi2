@@ -13,8 +13,10 @@ from src.core.plugins.celery_gate import register_task_owners
 from src.core.plugins.deps import PluginDependencyCache
 from src.core.plugins.gate import plugin_gate
 from src.core.plugins.manifest import (
+    MANIFEST_FILENAME,
     PluginManifest,
     check_brainapi_compatibility,
+    parse_manifest,
     running_brainapi_version,
     version_check_skipped,
 )
@@ -31,6 +33,7 @@ from src.core.plugins.report import (
     utc_now,
     write_status_file,
 )
+from src.core.plugins.sandbox_state import loads_in_sandbox
 from src.core.plugins.specs import PluginSpec, desired_plugins_from_env, strict_mode_from_env
 
 logger = logging.getLogger("brainapi.plugins")
@@ -137,6 +140,16 @@ def discover_plugin_celery(
         if strict and manifest.name not in listed:
             results.append(_result(manifest, STATUS_SKIPPED, "Not listed in BRAINAPI_PLUGINS", started))
             continue
+        if loads_in_sandbox(manifest.runtime):
+            logger.info(
+                "Plugin '%s' v%s skipped (runtime sandboxed; not loaded in-process)",
+                manifest.name,
+                manifest.version,
+            )
+            results.append(
+                _result(manifest, STATUS_SKIPPED, "Sandboxed plugins are not loaded in-process", started)
+            )
+            continue
         if not (child / "workers" / "celery.py").exists() or not (child / "workers" / "tasks.py").exists():
             results.append(_result(manifest, STATUS_SKIPPED, "No worker tasks", started))
             continue
@@ -178,6 +191,13 @@ def discover_plugin_celery(
                 continue
             if not (child / "workers" / "celery.py").exists() or not (child / "workers" / "tasks.py").exists():
                 continue
+            manifest_path = child / MANIFEST_FILENAME
+            if manifest_path.is_file():
+                try:
+                    if loads_in_sandbox(parse_manifest(manifest_path).runtime):
+                        continue
+                except Exception:
+                    pass
             try:
                 plugin_queues, plugin_routes, plugin_beat = _import_worker_modules(child)
             except Exception as exc:

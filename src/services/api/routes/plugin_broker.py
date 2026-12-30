@@ -48,7 +48,12 @@ def require_capability(scope: Optional[str]) -> Callable[..., CapabilityClaims]:
                 status_code=401,
                 detail=_detail("CAPABILITY_INVALID", "Capability token is missing brain or plugin."),
             )
-        allowed = sandbox_registry.permissions_of(claims.plugin)
+        allowed = sandbox_registry.permissions_of(claims.plugin, claims.instance or None)
+        if claims.instance and sandbox_registry.resolve(claims.plugin, claims.instance) is None:
+            raise HTTPException(
+                status_code=403,
+                detail=_detail("SCOPE_NOT_GRANTED", "Capability token does not match a live plugin instance."),
+            )
         if scope is not None and (scope not in claims.scopes or scope not in allowed):
             raise HTTPException(
                 status_code=403,

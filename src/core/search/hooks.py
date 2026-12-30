@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from typing import Any, Callable, Optional
+import threading
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any, Callable, Mapping, Optional
 
 from src.core.search.graph_channels import CORE_CHANNELS
 
@@ -28,71 +31,129 @@ RetrieveFn = Callable[
 ]
 RerankFn = Callable[[str, list[dict[str, Any]], int], list[dict[str, Any]]]
 
-_retrievers: dict[str, RetrieveFn] = {}
-_rerankers: dict[str, RerankFn] = {}
-_retriever_owners: dict[str, str] = {}
-_reranker_owners: dict[str, str] = {}
-
 
 class SearchPluginError(ValueError):
     pass
 
 
+class HookConflictError(SearchPluginError):
+    code = "hook_conflict"
+
+
+@dataclass(frozen=True)
+class HookBinding:
+    fn: Callable
+    owner: Optional[str]
+
+
+@dataclass(frozen=True)
+class SearchHookSnapshot:
+    retrievers: Mapping[str, HookBinding]
+    rerankers: Mapping[str, HookBinding]
+
+
+_EMPTY = SearchHookSnapshot(MappingProxyType({}), MappingProxyType({}))
+_snapshot = _EMPTY
+_lock = threading.Lock()
+
+
+def search_hooks() -> SearchHookSnapshot:
+    return _snapshot
+
+
 def reset_search_plugins() -> None:
-    _retrievers.clear()
-    _rerankers.clear()
-    _retriever_owners.clear()
-    _reranker_owners.clear()
+    global _snapshot
+    with _lock:
+        _snapshot = _EMPTY
+
+
+def _publish(retrievers: dict[str, HookBinding], rerankers: dict[str, HookBinding]) -> None:
+    global _snapshot
+    _snapshot = SearchHookSnapshot(
+        MappingProxyType(dict(retrievers)),
+        MappingProxyType(dict(rerankers)),
+    )
+
+
+def _register(
+    kind: str,
+    table: Mapping[str, HookBinding],
+    name: str,
+    fn: Callable,
+    plugin: Optional[str],
+) -> dict[str, HookBinding]:
+    key = _clean_name(name)
+    if not key:
+        raise SearchPluginError(f"{kind} name is required.")
+    existing = table.get(key)
+    if existing is not None and existing.owner != plugin:
+        owner = existing.owner or "an in-process plugin"
+        raise HookConflictError(f"hook_conflict: {kind} '{key}' is already registered by {owner}.")
+    updated = dict(table)
+    updated[key] = HookBinding(fn=fn, owner=plugin)
+    return updated
 
 
 def register_search_retriever(
     name: str, fn: RetrieveFn, plugin: Optional[str] = None
 ) -> None:
-    key = _clean_name(name)
-    if not key:
-        raise SearchPluginError("Retriever name is required.")
-    _retrievers[key] = fn
-    if plugin:
-        _retriever_owners[key] = plugin
-    else:
-        _retriever_owners.pop(key, None)
+    with _lock:
+        current = _snapshot
+        retrievers = _register("retriever", current.retrievers, name, fn, plugin)
+        _publish(retrievers, dict(current.rerankers))
 
 
 def register_search_reranker(
     name: str, fn: RerankFn, plugin: Optional[str] = None
 ) -> None:
-    key = _clean_name(name)
-    if not key:
-        raise SearchPluginError("Reranker name is required.")
-    _rerankers[key] = fn
-    if plugin:
-        _reranker_owners[key] = plugin
-    else:
-        _reranker_owners.pop(key, None)
+    with _lock:
+        current = _snapshot
+        rerankers = _register("reranker", current.rerankers, name, fn, plugin)
+        _publish(dict(current.retrievers), rerankers)
+
+
+def unregister_search_hooks(plugin: str) -> None:
+    with _lock:
+        current = _snapshot
+        retrievers = {
+            name: binding
+            for name, binding in current.retrievers.items()
+            if binding.owner != plugin
+        }
+        rerankers = {
+            name: binding
+            for name, binding in current.rerankers.items()
+            if binding.owner != plugin
+        }
+        _publish(retrievers, rerankers)
 
 
 def retriever_owner(name: str) -> Optional[str]:
-    return _retriever_owners.get(_clean_name(name))
+    binding = _snapshot.retrievers.get(_clean_name(name))
+    return None if binding is None else binding.owner
 
 
 def reranker_owner(name: str) -> Optional[str]:
-    return _reranker_owners.get(_clean_name(name))
+    binding = _snapshot.rerankers.get(_clean_name(name))
+    return None if binding is None else binding.owner
 
 
 def get_search_retriever(name: str) -> Optional[RetrieveFn]:
-    return _retrievers.get(_clean_name(name))
+    binding = _snapshot.retrievers.get(_clean_name(name))
+    return None if binding is None else binding.fn
 
 
 def get_search_reranker(name: str) -> Optional[RerankFn]:
-    return _rerankers.get(_clean_name(name))
+    binding = _snapshot.rerankers.get(_clean_name(name))
+    return None if binding is None else binding.fn
 
 
 def listed_retrievers() -> list[str]:
-    return sorted(_retrievers)
+    return sorted(_snapshot.retrievers)
 
 
 def listed_rerankers() -> list[str]:
-    return sorted(_rerankers)
+    return sorted(_snapshot.rerankers)
 
 
 def _clean_name(name: str) -> str:
@@ -118,7 +179,10 @@ def parse_rerank(value: Optional[str]) -> Optional[str]:
     return name
 
 
-def parse_plugin_channels(channels: Optional[list[str]]) -> list[str]:
+def parse_plugin_channels(
+    channels: Optional[list[str]], snapshot: Optional[SearchHookSnapshot] = None
+) -> list[str]:
+    hooks = snapshot or _snapshot
     names: list[str] = []
     for item in channels or []:
         raw = str(item or "").strip()
@@ -133,34 +197,53 @@ def parse_plugin_channels(channels: Optional[list[str]]) -> list[str]:
                 raise SearchPluginError("channels plugin: requires a plugin name.")
             names.append(name)
             continue
-        if get_search_retriever(lowered) is not None:
+        if lowered in hooks.retrievers:
             names.append(lowered)
             continue
         raise SearchPluginError(f"Unknown search channel {raw!r}.")
     return names
 
 
-def resolve_reranker(value: Optional[str]) -> Optional[RerankFn]:
+def resolve_reranker(
+    value: Optional[str], snapshot: Optional[SearchHookSnapshot] = None
+) -> Optional[RerankFn]:
+    binding = resolve_rerank_binding(value, snapshot)
+    return None if binding is None else binding.fn
+
+
+def resolve_rerank_binding(
+    value: Optional[str], snapshot: Optional[SearchHookSnapshot] = None
+) -> Optional[HookBinding]:
     name = parse_rerank(value)
     if name is None:
         return None
-    fn = get_search_reranker(name)
-    if fn is None:
-        available = ", ".join(listed_rerankers()) or "(none loaded)"
+    hooks = snapshot or _snapshot
+    binding = hooks.rerankers.get(name)
+    if binding is None:
+        available = ", ".join(sorted(hooks.rerankers)) or "(none loaded)"
         raise SearchPluginError(
             f"Unknown search rerank plugin {name!r}. Loaded: {available}."
         )
-    return fn
+    return binding
 
 
-def resolve_retrievers(channels: Optional[list[str]]) -> list[tuple[str, RetrieveFn]]:
-    resolved: list[tuple[str, RetrieveFn]] = []
-    for name in parse_plugin_channels(channels):
-        fn = get_search_retriever(name)
-        if fn is None:
-            available = ", ".join(listed_retrievers()) or "(none loaded)"
+def resolve_retrievers(
+    channels: Optional[list[str]], snapshot: Optional[SearchHookSnapshot] = None
+) -> list[tuple[str, RetrieveFn]]:
+    return [(name, binding.fn) for name, binding in resolve_retriever_bindings(channels, snapshot)]
+
+
+def resolve_retriever_bindings(
+    channels: Optional[list[str]], snapshot: Optional[SearchHookSnapshot] = None
+) -> list[tuple[str, HookBinding]]:
+    hooks = snapshot or _snapshot
+    resolved: list[tuple[str, HookBinding]] = []
+    for name in parse_plugin_channels(channels, hooks):
+        binding = hooks.retrievers.get(name)
+        if binding is None:
+            available = ", ".join(sorted(hooks.retrievers)) or "(none loaded)"
             raise SearchPluginError(
                 f"Unknown search retriever plugin {name!r}. Loaded: {available}."
             )
-        resolved.append((name, fn))
+        resolved.append((name, binding))
     return resolved

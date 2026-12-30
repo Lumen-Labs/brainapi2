@@ -36,8 +36,8 @@ def test_ranked_excerpts_scoped_to_authorized_brain(endpoint):
     definition = "Hibernation means slowing down during winter."
     fetch.return_value = [("chapter", "Preface " * 1200 + definition)]
     with (
-        patch.object(search, "resolve_retrievers") as plugins,
-        patch.object(search, "resolve_reranker") as reranker,
+        patch.object(search, "resolve_retriever_bindings") as plugins,
+        patch.object(search, "resolve_rerank_binding") as reranker,
         patch.object(search, "embeddings_adapter") as embeddings,
         patch.object(search, "_collect_graph_hits") as graph,
     ):

@@ -13,6 +13,31 @@ plugin_status_router = APIRouter(prefix="/system", tags=["system"])
 _DEFAULT_PLUGINS_DIR = Path(__file__).resolve().parents[4] / "plugins"
 
 
+class SandboxProcessReport(BaseModel):
+    pid: Optional[int] = None
+    generation: Optional[int] = None
+    content_hash: Optional[str] = None
+    error: Optional[str] = None
+    plugins: dict[str, str] = Field(default_factory=dict)
+    plugin_errors: dict[str, str] = Field(default_factory=dict)
+    in_flight: Optional[int] = None
+
+
+class SandboxPluginStatusResponse(BaseModel):
+    process: Optional[SandboxProcessReport] = Field(
+        default=None,
+        description="Desired-state report for this API process, or null before the reconciler starts.",
+    )
+    processes: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Latest desired-state report written by each live API process.",
+    )
+    registered: list[str] = Field(
+        default_factory=list,
+        description="Sandboxed plugin names currently registered in this process.",
+    )
+
+
 class PluginStatusResponse(BaseModel):
     services: dict[str, Optional[dict[str, Any]]] = Field(
         description="Latest plugin load report per service (api, mcp, worker); null when the service has not reported."
@@ -25,6 +50,16 @@ class PluginStatusResponse(BaseModel):
         default=None,
         description="Latest BRAINAPI_PLUGINS install report written at container start, if any.",
     )
+
+
+@plugin_status_router.get(path="/plugins/sandbox", response_model=SandboxPluginStatusResponse)
+async def get_sandbox_plugin_status():
+    """
+    Report the sandboxed plugin state applied by this process and its peers.
+    """
+    from src.core.plugins.sandbox_state import sandbox_status
+
+    return sandbox_status()
 
 
 @plugin_status_router.get(path="/plugins", response_model=PluginStatusResponse)

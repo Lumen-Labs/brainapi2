@@ -205,7 +205,7 @@ class PublicApiTests(unittest.TestCase):
         expected = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"][
             "version"
         ]
-        self.assertEqual(expected, "2.23.11.dev0")
+        self.assertEqual(expected, "2.23.13")
         self.assertEqual(response.json()["version"], expected)
         self.assertEqual(response.json()["build"], "unknown")
         self.assertEqual(
