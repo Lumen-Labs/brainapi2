@@ -63,6 +63,67 @@ class MergeBrainsResponse(BaseModel):
     embedding_action: Literal["copied", "reembedded"]
 
 
+class MergeSourceResponse(BaseModel):
+    version: Literal[1]
+    revision: str
+    ingest_node_policy: str | None
+    embedding_model: str
+
+
+class MergeCandidate(BaseModel):
+    id: str
+    source: Literal["a", "b"]
+    value: str
+    date: str | None
+    passage: str | None
+    relationship_id: str | None = None
+    relationship_ids: list[str] | None = None
+
+
+class MergeDifference(BaseModel):
+    id: str
+    kind: Literal["connection", "field"]
+    subject: str
+    field: str
+    candidates: list[MergeCandidate]
+    default_choice: str
+    needs_review: bool
+    existing: bool
+
+
+class MergeFlag(MergeDifference):
+    review_revision: str
+
+
+class MergePreviewResponse(BaseModel):
+    version: Literal[1]
+    revision: str
+    captured_at: str
+    expires_at: str
+    nodes_in: int
+    relationships_in: int
+    passages_in: int
+    nodes_out: int
+    relationships_out: int
+    differences: list[MergeDifference]
+
+
+class MergeExecuteResponse(MergeBrainsResponse):
+    version: Literal[1]
+    flags: list[MergeFlag]
+
+
+class MergeStatusResponse(BaseModel):
+    status: Literal["running", "completed", "failed"]
+    result: MergeExecuteResponse | None = None
+    code: str | None = None
+
+
+class MergeReviewResponse(BaseModel):
+    review_revision: str
+    choice: str
+
+
 class BrainLifecycleResponse(BaseModel):
     success: bool
     brain_id: str

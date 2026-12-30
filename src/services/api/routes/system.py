@@ -8,29 +8,54 @@ Modified By: Christian Nonis <alch.infoemail@gmail.com>
 -----
 """
 
+import asyncio
+
 from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse
-from src.services.api.constants.requests import CreateBrainRequest, MergeBrainsRequest
-from src.services.api.controllers.system import (
-    clear_brain as clear_brain_controller,
-    create_new_brain as create_new_brain_controller,
-    delete_brain as delete_brain_controller,
-    get_brain_lifecycle_service,
-    get_brain_merge_service,
-    get_brains_list as get_brains_list_controller,
-    merge_brains as merge_brains_controller,
-    rotate_brain_pat as rotate_brain_pat_controller,
-    start_conflict_key_backfill as start_conflict_key_backfill_controller,
-)
+
 from src.constants.data import Brain
+from src.services.api.constants.requests import (
+    CreateBrainRequest,
+    MergeBrainsRequest,
+    MergeExecuteRequest,
+    MergeOperationId,
+    MergePreviewRequest,
+    MergeReviewRequest,
+    MergeSourceRequest,
+)
 from src.services.api.constants.responses import (
     BrainLifecycleResponse,
     ConflictKeyBackfillAcceptedResponse,
     MergeBrainsResponse,
+    MergeExecuteResponse,
+    MergePreviewResponse,
+    MergeReviewResponse,
+    MergeSourceResponse,
+    MergeStatusResponse,
     RotateBrainPatResponse,
+)
+from src.services.api.controllers.system import clear_brain as clear_brain_controller
+from src.services.api.controllers.system import (
+    create_new_brain as create_new_brain_controller,
+)
+from src.services.api.controllers.system import delete_brain as delete_brain_controller
+from src.services.api.controllers.system import (
+    get_brain_lifecycle_service,
+    get_brain_merge_service,
+)
+from src.services.api.controllers.system import (
+    get_brains_list as get_brains_list_controller,
+)
+from src.services.api.controllers.system import merge_brains as merge_brains_controller
+from src.services.api.controllers.system import (
+    rotate_brain_pat as rotate_brain_pat_controller,
+)
+from src.services.api.controllers.system import (
+    start_conflict_key_backfill as start_conflict_key_backfill_controller,
 )
 from src.services.api.errors import error_response
 from src.services.api.routes.backups import backups_router
+from src.services.api.routes.merge_transfers import merge_transfers_router
 from src.services.brain_lifecycle import (
     BrainCleanupError,
     BrainLifecycleBusyError,
@@ -232,8 +257,37 @@ async def rotate_brain_pat(brain_id: str, request: Request):
     response_model=MergeBrainsResponse,
 )
 async def merge_brains(body: MergeBrainsRequest, request: Request):
+    return await _merge_response(request, merge_brains_controller(body, get_brain_merge_service()))
+
+
+@system_router.post("/brains/merge/source", response_model=MergeSourceResponse)
+async def merge_source(body: MergeSourceRequest, request: Request):
+    return await _merge_response(request, asyncio.to_thread(get_brain_merge_service().source, **body.model_dump()))
+
+
+@system_router.post("/brains/merge/preview", response_model=MergePreviewResponse)
+async def preview_merge(body: MergePreviewRequest, request: Request):
+    return await _merge_response(request, asyncio.to_thread(get_brain_merge_service().preview, **body.model_dump()))
+
+
+@system_router.post("/brains/merge/execute", response_model=MergeExecuteResponse)
+async def execute_merge(body: MergeExecuteRequest, request: Request):
+    return await _merge_response(request, asyncio.to_thread(get_brain_merge_service().execute, **body.model_dump()))
+
+
+@system_router.get("/brains/merge/status/{operation_id}", response_model=MergeStatusResponse)
+async def merge_status(operation_id: MergeOperationId, request: Request):
+    return await _merge_response(request, asyncio.to_thread(get_brain_merge_service().status, operation_id))
+
+
+@system_router.post("/brains/merge/review", response_model=MergeReviewResponse)
+async def review_merge(body: MergeReviewRequest, request: Request):
+    return await _merge_response(request, asyncio.to_thread(get_brain_merge_service().review, **body.model_dump()))
+
+
+async def _merge_response(request: Request, operation):
     try:
-        payload = await merge_brains_controller(body, get_brain_merge_service())
+        payload = await operation
     except InvalidBrainIdError as error:
         return error_response(
             request,
@@ -274,3 +328,4 @@ async def merge_brains(body: MergeBrainsRequest, request: Request):
 
 
 system_router.include_router(backups_router)
+system_router.include_router(merge_transfers_router)

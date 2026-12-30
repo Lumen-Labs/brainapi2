@@ -241,6 +241,8 @@ def remap_relationships(
     relationships: list[MergeRelationshipInput],
     uuid_map: dict[tuple[str, str], str],
     endpoint_types: dict[str, str],
+    *,
+    apply_legacy_dates: bool = True,
 ) -> tuple[list[MergedRelationship], list[dict[str, Any]]]:
     grouped: dict[str, list[MergedRelationship]] = {}
     for relationship in relationships:
@@ -288,6 +290,8 @@ def remap_relationships(
         current.sources.extend(merged.sources)
 
     merged_relationships = [bucket[0] for bucket in grouped.values()]
+    if not apply_legacy_dates:
+        return merged_relationships, []
     conflicts: list[dict[str, Any]] = []
     by_subject: dict[tuple[str, str], list[MergedRelationship]] = {}
     for relationship in merged_relationships:

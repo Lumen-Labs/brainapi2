@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from src.constants.data import TextChunk
 from src.constants.embeddings import EMBEDDING_STORES_SIZES, Vector
 from src.services.brain_merge.identity import MergeNodeInput, build_node_crosswalk
@@ -212,3 +214,33 @@ def test_copied_passage_vector_follows_the_passage_crosswalk():
         if item.store == "data"
     }
     assert resources == {"chunk", "chunk-b"}
+    assert {
+        item.vector.metadata["uuid"] for item in transfer.vectors if item.store == "data"
+    } == resources
+
+
+@pytest.mark.parametrize("reembed", [False, True])
+def test_same_triplet_vector_id_in_both_brains_keeps_each_source(reembed):
+    source = _vector(
+        "same-id", _basis(0), node_ids=["alice", "town"], predicate="VISITED", resource_id="text"
+    )
+    transfer = transfer_vectors(
+        nodes_a=[],
+        nodes_b=[],
+        uuid_map={("b", "town"): "other-town"},
+        collapsed_nodes=[],
+        relationships=[],
+        passages=[],
+        passage_map={("b", "text"): "other-text"},
+        source_vectors={side: {"triplets": [source]} for side in ("a", "b")},
+        stored_dimensions={"a": {"triplets": DIM + int(reembed)}},
+        embed_texts=lambda texts: [_basis(1) for _ in texts],
+        live_dimensions=LIVE,
+    )
+    assert transfer.action == ("reembedded" if reembed else "copied")
+    first, second = [item.vector.metadata for item in transfer.vectors]
+    assert first["uuid"] != second["uuid"]
+    assert first["node_ids"] == ["alice", "town"]
+    assert first["resource_id"] == "text"
+    assert second["node_ids"] == ["alice", "other-town"]
+    assert second["resource_id"] == "other-text"

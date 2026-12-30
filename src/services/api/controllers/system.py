@@ -83,6 +83,7 @@ def get_brain_merge_service():
         graph_adapter,
         vector_store_adapter,
     )
+    from src.core.read_replica.revision import bump_published_revision
     from src.services.brain_merge.service import BrainMergeService
 
     return BrainMergeService(
@@ -92,6 +93,7 @@ def get_brain_merge_service():
         cache=cache_adapter,
         lifecycle=get_brain_lifecycle_service(),
         embed_texts=embeddings_adapter.embed_texts,
+        publish_revision=bump_published_revision,
     )
 
 

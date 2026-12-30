@@ -104,6 +104,8 @@ def start_export(brain_id: str) -> dict:
             status_code=404,
         )
     for job in jobs.list_jobs():
+        if job.get("options", {}).get("merge_transfer"):
+            continue
         if (job["kind"], job["brain_id"]) == ("export", brain_id) and job["status"] in jobs.ACTIVE:
             return public_job(job)
     job = jobs.create_job("export", brain_id)
@@ -317,7 +319,7 @@ async def receive_upload(chunks: AsyncIterator[bytes]) -> Path:
         raise
 
 
-def start_import(brain_id: str, upload: Path, **options: bool) -> dict:
+def start_import(brain_id: str, upload: Path, **options: bool | str) -> dict:
     from src.core.backups.importer import UPLOAD_NAME
 
     try:

@@ -80,7 +80,9 @@ def _load(job_id: str) -> dict | None:
 def create_job(kind: str, brain_id: str | None, **options: Any) -> dict:
     remove_expired_jobs()
     job = {
-        "id": uuid.uuid4().hex,
+        # A merge worker reserves its server-generated ID before dispatch so
+        # a lost response can be reconciled without a second import.
+        "id": options.get("merge_transfer") or uuid.uuid4().hex,
         "kind": kind,
         "brain_id": brain_id,
         "status": "queued",
@@ -160,6 +162,15 @@ def remove_expired_jobs() -> None:
             part.unlink(missing_ok=True)
     for job in list_jobs():
         if job["status"] not in ACTIVE and _age(job) > retention_seconds():
+            if job["options"].get("merge_transfer") and not job.get("merge_released"):
+                from src.services.brain_merge.transfers import release
+
+                try:
+                    release(job["id"], job["kind"])
+                except Exception:
+                    # Preserve the ownership receipt for the next cleanup pass.
+                    logger.exception("merge_transfer_cleanup_pending job_id=%s", job["id"])
+                    continue
             shutil.rmtree(job_folder(job["id"]), ignore_errors=True)
 
 

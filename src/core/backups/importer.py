@@ -273,6 +273,13 @@ def restore(
         discard_import(pending)
         raise
     try:
+        if job.job["options"].get("merge_transfer"):
+            from src.core.instances import data_adapter
+
+            # A temporary name alone never authorizes deleting a brain. Keep
+            # the registry identity while the import owns the lifecycle lock.
+            created = data_adapter.get_brain(name_key=brain_id)
+            job.update(merge_brain_id=str(created.id))
         _load(repository, snapshot_id, brain_id, job, check)
         job.update(stage="comparing with the archive")
         _compare(repository, snapshot_id, brain_id)

@@ -228,10 +228,10 @@ class DataAdapter:
         return self.data.get_brain_by_pat(pat=pat)
 
     def get_brains_list(self) -> List[Brain]:
-        """
-        Get the list of brains from the data client.
-        """
-        return self.data.get_brains_list()
+        """Exclude temporary copies from discovery, backups and recovery scans."""
+        from src.services.brain_merge.transfers import is_temporary_copy
+
+        return [brain for brain in self.data.get_brains_list() if not is_temporary_copy(brain)]
 
     def update_brain_settings(
         self, name_key: str, *, conflict_detect: str

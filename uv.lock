@@ -299,7 +299,7 @@ provides-extras = ["benchmark", "dev"]
 
 [[package]]
 name = "brainapi2"
-version = "2.23.13"
+version = "2.23.14"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
