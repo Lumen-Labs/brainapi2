@@ -30,6 +30,7 @@ from src.core.plugins.report import (
     utc_now,
     write_status_file,
 )
+from src.core.plugins.sandbox_state import loads_in_sandbox
 from src.core.plugins.specs import PluginSpec, desired_plugins_from_env, strict_mode_from_env
 
 if TYPE_CHECKING:
@@ -121,6 +122,14 @@ class PluginLoader:
         if plugin_dir is None:
             logger.error("Plugin '%s' has no plugin_dir set", manifest.name)
             return STATUS_FAILED, "Plugin has no plugin_dir set"
+
+        if loads_in_sandbox(manifest.runtime):
+            logger.info(
+                "Plugin '%s' v%s skipped (runtime sandboxed; not loaded in-process)",
+                manifest.name,
+                manifest.version,
+            )
+            return STATUS_SKIPPED, "Sandboxed plugins are not loaded in-process"
 
         incompatible = self.compatibility_error(manifest)
         if incompatible:
@@ -265,6 +274,9 @@ class PluginLoader:
                         brainapi_version=manifest.brainapi_version,
                     )
                 )
+                continue
+            if loads_in_sandbox(manifest.runtime):
+                self.load(manifest)
                 continue
             try:
                 results[manifest.name] = self.load(manifest)

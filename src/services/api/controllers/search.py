@@ -23,14 +23,11 @@ from src.core.search.health import mark_partial, partial_search
 from src.core.plugins.gate import PluginNotEnabledError, plugin_gate
 from src.core.search.hooks import (
     SearchPluginError,
-    parse_plugin_channels,
-    parse_rerank,
     rerank_max_k_for_mode,
-    reranker_owner,
-    resolve_reranker,
-    resolve_retrievers,
+    resolve_rerank_binding,
+    resolve_retriever_bindings,
     retrieve_k_for_mode,
-    retriever_owner,
+    search_hooks,
 )
 from src.core.search.hybrid import (
     collect_bm25_passages,
@@ -80,14 +77,7 @@ def _plugin_http(exc: SearchPluginError) -> HTTPException:
     return HTTPException(status_code=400, detail=str(exc))
 
 
-def _enforce_search_plugins(
-    brain_id: str, rerank: str | None, retriever_names: list[str]
-) -> None:
-    owners: list[str | None] = []
-    rerank_name = parse_rerank(rerank)
-    if rerank_name:
-        owners.append(reranker_owner(rerank_name))
-    owners.extend(retriever_owner(name) for name in retriever_names)
+def _enforce_search_plugins(brain_id: str, owners: list[str | None]) -> None:
     for owner in dict.fromkeys(o for o in owners if o):
         try:
             plugin_gate.require(brain_id, owner)
@@ -290,12 +280,17 @@ async def _search(request: SearchRequestBody) -> SearchResponse:
     except InvalidAsOf as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
-        reranker = resolve_reranker(request.rerank)
-        plugin_retrievers = resolve_retrievers(request.channels)
+        hooks = search_hooks()
+        rerank_binding = resolve_rerank_binding(request.rerank, hooks)
+        retriever_bindings = resolve_retriever_bindings(request.channels, hooks)
+        reranker = None if rerank_binding is None else rerank_binding.fn
+        plugin_retrievers = [(name, binding.fn) for name, binding in retriever_bindings]
         _enforce_search_plugins(
             request.brain_id,
-            request.rerank,
-            parse_plugin_channels(request.channels),
+            [
+                None if rerank_binding is None else rerank_binding.owner,
+                *[binding.owner for _, binding in retriever_bindings],
+            ],
         )
     except SearchPluginError as exc:
         raise _plugin_http(exc) from exc

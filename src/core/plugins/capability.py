@@ -48,6 +48,7 @@ class CapabilityClaims:
     issued_at: int
     expires_at: int
     token_id: str
+    instance: str = ""
 
 
 def _b64encode(raw: bytes) -> str:
@@ -114,6 +115,7 @@ class CapabilityService:
         plugin: str,
         scopes: Iterable[str],
         request_id: Optional[str] = None,
+        instance: Optional[str] = None,
     ) -> str:
         granted = sorted({scope for scope in scopes if scope in SUPPORTED_SCOPES})
         now = int(self._clock())
@@ -126,6 +128,8 @@ class CapabilityService:
             "exp": now + self.ttl_seconds,
             "jti": secrets.token_hex(12),
         }
+        if instance:
+            claims["instance"] = instance
         body = _b64encode(json.dumps(claims, separators=(",", ":"), sort_keys=True).encode("utf-8"))
         payload = f"{TOKEN_VERSION}.{body}"
         return f"{payload}.{self._sign(payload)}"
@@ -152,6 +156,7 @@ class CapabilityService:
                 issued_at=int(data["iat"]),
                 expires_at=int(data["exp"]),
                 token_id=str(data["jti"]),
+                instance=str(data.get("instance") or ""),
             )
         except (KeyError, TypeError, ValueError):
             raise CapabilityError("Malformed capability claims.")

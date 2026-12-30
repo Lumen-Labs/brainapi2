@@ -232,3 +232,91 @@ def test_status_file_is_not_written_when_plugins_dir_is_absent(tmp_path):
     loader.load_all()
     loader.write_status("api")
     assert not (tmp_path / "missing").exists()
+
+
+def _write_runtime_plugin(root: Path, name: str, runtime: str, *, main: str = "def register(context):\n    context.loaded.append(True)\n") -> Path:
+    plugin_dir = write_plugin(root, name, main=main)
+    manifest = (plugin_dir / "plugin.yaml").read_text(encoding="utf-8")
+    (plugin_dir / "plugin.yaml").write_text(manifest + f"runtime: {runtime}\n", encoding="utf-8")
+    return plugin_dir
+
+
+def test_sandboxed_plugins_are_not_loaded_in_process(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLUGIN_FAILURE_POLICY", "fail")
+    _write_runtime_plugin(tmp_path, "boxed", "sandboxed")
+    _write_runtime_plugin(tmp_path, "either", "both")
+    write_plugin(tmp_path, "local")
+    context = DummyContext()
+    loader = PluginLoader(tmp_path, context, brainapi_version="2.19.1", desired=[], strict=False)
+
+    results = loader.load_all()
+    loader.write_status("api")
+
+    assert results == {"either": True, "local": True}
+    assert "boxed" not in loader.loaded_plugins
+    assert set(loader.loaded_plugins) == {"either", "local"}
+    report = read_status_file(tmp_path, "api")
+    by_name = {p["name"]: p for p in report["plugins"]}
+    assert by_name["boxed"]["status"] == "skipped"
+    assert by_name["boxed"]["loaded"] is False
+    assert "in-process" in by_name["boxed"]["error"]
+    assert by_name["either"]["status"] == "loaded"
+    assert by_name["local"]["status"] == "loaded"
+
+
+def test_both_runtime_plugins_stay_out_of_process_after_sandbox_bootstrap(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLUGIN_FAILURE_POLICY", "fail")
+    state = tmp_path / "plugin-state"
+    state.mkdir()
+    monkeypatch.setenv("PLUGIN_SANDBOX_STATE_DIR", str(state))
+    _write_runtime_plugin(tmp_path, "either", "both")
+    write_plugin(tmp_path, "local")
+    loader = PluginLoader(tmp_path, DummyContext(), brainapi_version="2.19.1", desired=[], strict=False)
+
+    results = loader.load_all()
+    loader.write_status("api")
+
+    assert results == {"local": True}
+    assert set(loader.loaded_plugins) == {"local"}
+    report = read_status_file(tmp_path, "api")
+    by_name = {p["name"]: p for p in report["plugins"]}
+    assert by_name["either"]["status"] == "skipped"
+    assert "in-process" in by_name["either"]["error"]
+
+
+def test_worker_discovery_skips_sandboxed_plugins(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLUGIN_FAILURE_POLICY", "fail")
+    boxed = _write_worker_plugin(tmp_path, "boxed")
+    manifest = (boxed / "plugin.yaml").read_text(encoding="utf-8")
+    (boxed / "plugin.yaml").write_text(manifest + "runtime: sandboxed\n", encoding="utf-8")
+    both = _write_worker_plugin(tmp_path, "either")
+    manifest = (both / "plugin.yaml").read_text(encoding="utf-8")
+    (both / "plugin.yaml").write_text(manifest + "runtime: both\n", encoding="utf-8")
+
+    queues, routes, _beat = discover_plugin_celery(tmp_path, brainapi_version="2.19.1", desired=[], strict=False)
+
+    assert queues == ("either_queue",)
+    assert routes == {"either.task": {"queue": "either_queue"}}
+    report = read_status_file(tmp_path, "worker")
+    by_name = {p["name"]: p for p in report["plugins"]}
+    assert by_name["boxed"]["status"] == "skipped"
+    assert "in-process" in by_name["boxed"]["error"]
+    assert by_name["either"]["status"] == "loaded"
+
+
+def test_worker_discovery_skips_both_runtime_after_sandbox_bootstrap(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLUGIN_FAILURE_POLICY", "fail")
+    state = tmp_path / "plugin-state"
+    state.mkdir()
+    monkeypatch.setenv("PLUGIN_SANDBOX_STATE_DIR", str(state))
+    both = _write_worker_plugin(tmp_path, "either")
+    manifest = (both / "plugin.yaml").read_text(encoding="utf-8")
+    (both / "plugin.yaml").write_text(manifest + "runtime: both\n", encoding="utf-8")
+
+    queues, routes, _beat = discover_plugin_celery(tmp_path, brainapi_version="2.19.1", desired=[], strict=False)
+
+    assert queues == ()
+    assert routes == {}
+    report = read_status_file(tmp_path, "worker")
+    by_name = {p["name"]: p for p in report["plugins"]}
+    assert by_name["either"]["status"] == "skipped"
