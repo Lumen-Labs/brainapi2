@@ -22,11 +22,16 @@ from concurrent.futures import (
     TimeoutError as FutureTimeoutError,
 )
 from contextlib import ExitStack
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 from pathlib import Path
-from typing import List, Optional, Tuple, TypedDict
+from typing import Any, List, Optional, Tuple, TypedDict
 from uuid import uuid4
 
+from src.core.saving.chunk_provenance import (
+    observation_chunk_ids,
+    remap_enrichment_relationships,
+    stamp_ids_or_fallback,
+)
 from src.core.saving.identity import (
     stable_node_id,
     stable_relationship_id,
@@ -70,6 +75,15 @@ from src.core.saving.ingest_cancellation import (
 )
 from src.core.saving.auto_kg import enrich_kg_from_input
 from src.core.saving.chunk_context import stamp_ingest_chunk_metadata
+from src.core.saving.document_chunks import (
+    split_ingest_passages,
+    stamp_document_identity,
+)
+from src.core.search.context_passages import (
+    chunk_index_of,
+    document_key_of,
+    passage_is_replaced,
+)
 from src.core.saving.ingestion_manager import IngestionManager
 from src.services.api.constants.requests import (
     IngestionStructuredRequestBody,
@@ -365,7 +379,9 @@ def _stamp_architect_fact(relationship, source_chunk_id, source_timestamp, sourc
 
     relationship.properties = stamp_provenance(
         relationship.properties,
-        source_chunk_id=source_chunk_id,
+        source_chunk_id=stamp_ids_or_fallback(
+            relationship.properties, source_chunk_id
+        ),
         source_timestamp=source_timestamp,
         source_key=source_key,
     )
@@ -528,7 +544,9 @@ def _resolve_relationship_entities(
                     existing_props = getattr(node, "properties", None) or {}
                     entity.properties = stamp_provenance(
                         entity.properties,
-                        source_chunk_id=source_chunk_id,
+                        source_chunk_id=stamp_ids_or_fallback(
+                            entity.properties, source_chunk_id
+                        ),
                         source_timestamp=source_timestamp,
                         source_key=source_key,
                         existing_properties=existing_props,
@@ -625,7 +643,9 @@ def _resolve_relationship_entities(
         for entity in (relationship.tail, relationship.tip):
             entity.properties = stamp_provenance(
                 entity.properties,
-                source_chunk_id=source_chunk_id,
+                source_chunk_id=stamp_ids_or_fallback(
+                    entity.properties, source_chunk_id
+                ),
                 source_timestamp=source_timestamp,
                 source_key=source_key,
             )
@@ -1089,88 +1109,188 @@ def _unpublish_failed_revision(brain_id, chunk_id):
         return
     from src.core.saving.validity import format_instant, utc_now
 
+    if isinstance(chunk_id, (list, tuple, set)):
+        ids = [str(item) for item in chunk_id if item]
+    else:
+        ids = [str(chunk_id)]
+    if not ids:
+        return
     stamp = format_instant(utc_now())
     data_adapter.mark_text_chunks_superseded(
-        [str(chunk_id)],
+        ids,
         stamp,
         brain_id,
         valid_to=stamp,
     )
 
 
-def _save_source(payload, source_text, task_id=None):
-    from src.core.saving.ingest_effects import remember, stamp_task_ids
-    from src.core.saving.source_revision_lock import (
-        SourceRevisionLockError,
-        source_revision_checkpoint,
+def _lookup_previous_document_chunk(
+    brain_id, document_key, chunk_index, saved_in_memory
+):
+    cached = saved_in_memory.get(int(chunk_index))
+    if cached is not None:
+        return cached
+    getter = getattr(data_adapter, "get_text_chunks", None)
+    if getter is None:
+        return None
+    lookups = [{"document_key": document_key}, {"source_key": document_key}]
+    for metadata_eq in lookups:
+        try:
+            chunks, _total = getter(
+                brain_id,
+                limit=80,
+                skip=0,
+                metadata_eq=metadata_eq,
+            )
+        except Exception:  # pylint: disable=broad-exception-caught
+            continue
+        for chunk in chunks or []:
+            meta = getattr(chunk, "metadata", None) or {}
+            if passage_is_replaced(meta):
+                continue
+            if document_key_of(meta) not in {None, document_key}:
+                continue
+            if chunk_index_of(meta) == int(chunk_index):
+                return chunk
+    return None
+
+
+def _embed_saved_passage(brain_id, text_chunk, chunk_meta):
+    from src.core.saving.source_revision_lock import source_revision_checkpoint
+
+    text_chunk_vector = embeddings_adapter.embed_text(text_chunk.text)
+    text_chunk_vector.metadata = {
+        **chunk_meta,
+        "resource_id": text_chunk.id,
+    }
+    source_revision_checkpoint()
+    stored = vector_store_adapter.add_vectors(
+        [text_chunk_vector],
+        "data",
+        brain_id=brain_id,
     )
+    if stored:
+        return str(stored[0])
+    return None
+
+
+def _persist_source_passages(payload, source_text, metadata, created_ids):
+    passages = split_ingest_passages(source_text, metadata)
+    source_key = str(metadata.get("source_key") or "").strip() or None
+    saved_chunks = []
+    vector_ids = {}
+    saved_in_memory: dict[int, Any] = {}
+
+    def _lookup_previous_chunk(document_key, chunk_index):
+        return _lookup_previous_document_chunk(
+            payload.brain_id, document_key, chunk_index, saved_in_memory
+        )
+
+    for chunk_index, piece in passages:
+        chunk_meta = stamp_ingest_chunk_metadata(
+            piece,
+            stamp_document_identity(
+                metadata,
+                source_key=source_key,
+                chunk_index=chunk_index,
+            ),
+            lookup_previous=_lookup_previous_chunk,
+        )
+        text_chunk = data_adapter.save_text_chunk(
+            TextChunk(
+                text=piece,
+                metadata=chunk_meta or None,
+                brain_version=BRAIN_VERSION,
+            ),
+            brain_id=payload.brain_id,
+        )
+        saved_chunks.append(text_chunk)
+        saved_in_memory[int(chunk_index)] = text_chunk
+        created_ids.append(str(text_chunk.id))
+        _append_created_chunk(text_chunk)
+        vector_id = _embed_saved_passage(payload.brain_id, text_chunk, chunk_meta)
+        if vector_id:
+            vector_ids[text_chunk.id] = vector_id
+    return saved_chunks, vector_ids
+
+
+_CREATED_CHUNK_IDS: ContextVar[list[str] | None] = ContextVar(
+    "created_chunk_ids", default=None
+)
+_CREATED_CHUNKS: ContextVar[list[Any] | None] = ContextVar(
+    "created_chunks", default=None
+)
+
+
+def _append_created_chunk(text_chunk):
+    created_chunks = _CREATED_CHUNKS.get()
+    if created_chunks is not None:
+        created_chunks.append(text_chunk)
+
+
+def _save_source_with_created_chunks(
+    payload, source_text, task_id, created_chunk_ids, created_chunks
+):
+    token = _CREATED_CHUNK_IDS.set(created_chunk_ids)
+    chunk_token = _CREATED_CHUNKS.set(created_chunks)
+    try:
+        return _save_source(payload, source_text, task_id)
+    finally:
+        _CREATED_CHUNK_IDS.reset(token)
+        _CREATED_CHUNKS.reset(chunk_token)
+
+
+def _mapped_observation_rows(
+    observations, source_text, created_chunks, created_chunk_ids, text_chunk, metadata
+):
+    fallback_ids = list(created_chunk_ids) or [str(text_chunk.id)]
+    rows = []
+    for observation in observations or []:
+        mapped_ids = observation_chunk_ids(
+            observation,
+            source_text,
+            created_chunks,
+            fallback_ids,
+        )
+        for chunk_id in mapped_ids or [str(text_chunk.id)]:
+            rows.append(
+                Observation(
+                    text=observation,
+                    metadata=metadata,
+                    resource_id=chunk_id,
+                )
+            )
+    return rows
+
+
+def _save_source(payload, source_text, task_id=None):
+    created_ids = _CREATED_CHUNK_IDS.get()
+    from src.core.saving.ingest_effects import remember, stamp_task_ids
+    from src.core.saving.source_revision_lock import source_revision_checkpoint
 
     source_revision_checkpoint()
     metadata = dict(payload.meta_keys or {})
     if task_id:
         metadata["ingest_task_ids"] = stamp_task_ids(metadata.get("ingest_task_ids"), task_id)
-    def _lookup_previous_chunk(source_key, chunk_index):
-        getter = getattr(data_adapter, "get_text_chunks", None)
-        if getter is None:
-            return None
-        try:
-            chunks, _total = getter(
-                payload.brain_id,
-                limit=80,
-                skip=0,
-                metadata_eq={"source_key": source_key},
-            )
-        except Exception:  # pylint: disable=broad-exception-caught
-            return None
-        for chunk in chunks or []:
-            meta = getattr(chunk, "metadata", None) or {}
-            try:
-                if int(meta.get("chunk_index")) == int(chunk_index):
-                    return chunk
-            except (TypeError, ValueError):
-                continue
-        return None
-
-    metadata = stamp_ingest_chunk_metadata(
-        source_text,
-        metadata,
-        lookup_previous=_lookup_previous_chunk,
-    )
-    text_chunk = data_adapter.save_text_chunk(
-        TextChunk(
-            text=source_text,
-            metadata=metadata or None,
-            brain_version=BRAIN_VERSION,
-        ),
-        brain_id=payload.brain_id,
-    )
+    tracked_ids = created_ids if created_ids is not None else []
     try:
-        text_chunk_vector = embeddings_adapter.embed_text(text_chunk.text)
-
-        text_chunk_vector.metadata = {
-            **metadata,
-            "resource_id": text_chunk.id,
-        }
-        source_revision_checkpoint()
-        stored = vector_store_adapter.add_vectors(
-            [text_chunk_vector],
-            "data",
-            brain_id=payload.brain_id,
+        saved_chunks, vector_ids = _persist_source_passages(
+            payload, source_text, metadata, tracked_ids
         )
-    except SourceRevisionLockError:
-        _unpublish_failed_revision(payload.brain_id, text_chunk.id)
+    except Exception:
+        _unpublish_failed_revision(payload.brain_id, tracked_ids)
         raise
     if task_id:
-        vector_ids = {}
-        if stored:
-            vector_ids[text_chunk.id] = str(stored[0])
         remember(
             payload.brain_id,
             task_id,
-            {"created_chunk_ids": [text_chunk.id], "chunk_vector_ids": vector_ids},
+            {
+                "created_chunk_ids": [str(chunk.id) for chunk in saved_chunks],
+                "chunk_vector_ids": vector_ids,
+            },
         )
 
-    return text_chunk
+    return saved_chunks[0]
 
 
 @ingestion_app.task(bind=True, acks_late=True, reject_on_worker_lost=True)
@@ -1254,6 +1374,8 @@ def _ingest_data(self, args, *, staged=False, resolve_mode=None):
     started_at_ms = now_ms()
     cost_ledger = None
     new_chunk_id = None
+    created_chunk_ids: list[str] = []
+    created_chunks: list[Any] = []
     revision_guards = ExitStack()
     try:
         payload = IngestionTaskArgs(**args)
@@ -1427,7 +1549,13 @@ def _ingest_data(self, args, *, staged=False, resolve_mode=None):
             )
 
         checkpoint()
-        text_chunk = _save_source(payload, source_text, self.request.id)
+        text_chunk = _save_source_with_created_chunks(
+            payload,
+            source_text,
+            self.request.id,
+            created_chunk_ids,
+            created_chunks,
+        )
         new_chunk_id = str(text_chunk.id)
 
         if config.pipeline_mode == "lightweight":
@@ -1437,7 +1565,7 @@ def _ingest_data(self, args, *, staged=False, resolve_mode=None):
 
         cost_ledger = IngestCostLedger()
         with track_stage(cost_ledger, "embed"):
-            cost_ledger.embed.add_usage(calls=1)
+            cost_ledger.embed.add_usage(calls=max(len(created_chunk_ids), 1))
 
         if payload.skip_enrichment:
             _commit_successful_ingest(payload, superseded_ids, new_chunk_id)
@@ -1465,14 +1593,14 @@ def _ingest_data(self, args, *, staged=False, resolve_mode=None):
 
             checkpoint()
             saved_observations = data_adapter.save_observations(
-                [
-                    Observation(
-                        text=observation,
-                        metadata=payload.meta_keys,
-                        resource_id=text_chunk.id,
-                    )
-                    for observation in observations
-                ],
+                _mapped_observation_rows(
+                    observations,
+                    source_text,
+                    created_chunks,
+                    created_chunk_ids,
+                    text_chunk,
+                    payload.meta_keys,
+                ),
                 brain_id=payload.brain_id,
             )
             from src.core.saving.ingest_effects import remember
@@ -1482,7 +1610,10 @@ def _ingest_data(self, args, *, staged=False, resolve_mode=None):
                 self.request.id,
                 {
                     "observations": [
-                        {"id": item.id, "resource_id": text_chunk.id}
+                        {
+                            "id": item.id,
+                            "resource_id": getattr(item, "resource_id", text_chunk.id),
+                        }
                         for item in saved_observations or []
                         if getattr(item, "id", None)
                     ]
@@ -1497,6 +1628,12 @@ def _ingest_data(self, args, *, staged=False, resolve_mode=None):
             source_timestamp=payload.source_timestamp,
             source_key=source_key_from_meta(payload.meta_keys),
             preferred_extraction_entities=payload.preferred_extraction_entities,
+        )
+        remap_enrichment_relationships(
+            enrich_result.enrichment_relationships,
+            source_text,
+            created_chunks,
+            created_chunk_ids,
         )
         cost_ledger.merge(
             IngestCostLedger.from_dict(getattr(enrich_result, "cost", None))
@@ -1618,7 +1755,7 @@ def _ingest_data(self, args, *, staged=False, resolve_mode=None):
         checkpoint()
         chain(*steps).apply_async(
             link_error=mark_ingestion_chain_failed.s(
-                parent_task_id, payload.brain_id, new_chunk_id
+                parent_task_id, payload.brain_id, created_chunk_ids or new_chunk_id
             )
         )
         return parent_task_id
@@ -1627,7 +1764,7 @@ def _ingest_data(self, args, *, staged=False, resolve_mode=None):
         raise
     except Exception as e:
         brain_id = payload.brain_id if payload else args.get("brain_id", "default")
-        _unpublish_failed_revision(brain_id, new_chunk_id)
+        _unpublish_failed_revision(brain_id, created_chunk_ids or new_chunk_id)
         extra = telemetry_extra(
             operation=INGEST_DATA_OPERATION,
             kind=kind_for_ingest_data(payload) if payload else "text",
@@ -1977,7 +2114,13 @@ def extract_architect_relationships(
             data["surface"] = data.pop("name")
             data["mention_id"] = stable_uuid("mention", parent_task_id, str(len(mentions)))
             data["strong_ids"] = strong_ids(data)
-            data["properties"] = stamp_provenance(data.get("properties"), **provenance)
+            mention_provenance = dict(provenance)
+            mention_provenance["source_chunk_id"] = stamp_ids_or_fallback(
+                data.get("properties"), source_chunk_id
+            )
+            data["properties"] = stamp_provenance(
+                data.get("properties"), **mention_provenance
+            )
             # Never trust a model-supplied vector pointer.
             data["properties"].pop("v_id", None)
             mentions[key] = data
@@ -2083,7 +2226,8 @@ def persist_batch_extract(payload, by_mention, nodes):
             if key in node
         })
         props = stamp_provenance(
-            props, source_chunk_id=payload["source_chunk_id"],
+            props,
+            source_chunk_id=stamp_ids_or_fallback(props, payload["source_chunk_id"]),
             source_timestamp=payload.get("source_timestamp"), source_key=payload.get("source_key"),
             existing_properties=m.get("properties"),
         )

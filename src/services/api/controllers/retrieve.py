@@ -39,6 +39,7 @@ from src.core.search.context_passages import (
     collect_neighbor_hits,
     content_tokens,
     finalize_context_pool,
+    insert_neighbors_after_anchors,
     load_chunk_metadata,
     log_context_stage,
     minimum_should_match,
@@ -2515,11 +2516,16 @@ def _pool_ranked_context_ids(
         metadata_by_id=metadata_by_id,
         scores=dict(fused),
     )
-    return finalize_context_pool(
+    ranked = insert_neighbors_after_anchors(
         list(boost_ids) + list(ranked_ids),
+        neighbor_ids,
+        metadata_by_id,
+    )
+    return finalize_context_pool(
+        ranked,
         id_to_text,
         metadata_by_id,
-        [neighbor_ids],
+        None,
         limit=limit,
         pool_k=max(limit, CONTEXT_POOL_K),
     )

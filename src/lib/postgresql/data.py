@@ -97,6 +97,12 @@ CREATE TABLE IF NOT EXISTS data_text_chunks (
 );
 CREATE INDEX IF NOT EXISTS idx_data_text_chunks_inserted_at
     ON data_text_chunks (inserted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_data_text_chunks_source_key
+    ON data_text_chunks ((metadata->>'source_key'));
+CREATE INDEX IF NOT EXISTS idx_data_text_chunks_document_key
+    ON data_text_chunks ((metadata->>'document_key'));
+CREATE INDEX IF NOT EXISTS idx_data_text_chunks_document_chunk
+    ON data_text_chunks ((metadata->>'document_key'), (metadata->>'chunk_index'));
 
 CREATE TABLE IF NOT EXISTS data_observations (
     id TEXT PRIMARY KEY,
@@ -175,6 +181,11 @@ WITH q AS (
           WHERE btrim(newer.metadata->>'source_key') = NULLIF(btrim(c.metadata->>'source_key'), '')
             AND NULLIF(newer.metadata->>'superseded_at', '') IS NULL
             AND newer.inserted_at > c.inserted_at
+            AND (
+                NULLIF(c.metadata->>'chunk_index', '') IS NULL
+                OR NULLIF(newer.metadata->>'chunk_index', '') IS NULL
+                OR newer.metadata->>'chunk_index' = c.metadata->>'chunk_index'
+            )
       )
     ORDER BY relevance DESC, c.id
     LIMIT 96
@@ -1233,6 +1244,39 @@ class PostgreSQLDataClient(DataClient):
             [TextChunk.model_validate(row["document"]) for row in rows],
             int(total or 0),
         )
+
+    def find_text_chunks(
+        self,
+        brain_id: str,
+        limit: int = 10,
+        query_text: str = None,
+        metadata_eq: dict[str, str] | None = None,
+    ) -> List[TextChunk]:
+        """Return matching chunks without counting the full result set."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if query_text:
+            pattern = _ilike_pattern(query_text)
+            clauses.append("(text ILIKE %s OR metadata::text ILIKE %s)")
+            params.extend([pattern, pattern])
+        if metadata_eq:
+            for key, value in metadata_eq.items():
+                clauses.append("metadata ->> %s = %s")
+                params.extend([key, value])
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._brain_connection(brain_id) as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    f"""
+                    SELECT document FROM data_text_chunks
+                    {where_sql}
+                    ORDER BY inserted_at DESC
+                    LIMIT %s
+                    """,
+                    (*params, limit),
+                )
+                rows = cur.fetchall()
+        return [TextChunk.model_validate(row["document"]) for row in rows]
 
     def get_structured_data_types(self, brain_id: str) -> list[str]:
         with self._brain_connection(brain_id) as conn:

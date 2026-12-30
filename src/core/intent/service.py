@@ -25,6 +25,7 @@ from src.core.intent.retire import apply_open_update, retire_outgoing_matches
 from src.core.intent.retrieve import collect_intent_facts, fact_in_window, rank_key
 from src.core.intent.status import intent_fact_from_row
 from src.core.saving.chunk_context import stamp_ingest_chunk_metadata
+from src.core.saving.document_chunks import revision_scope_chunks
 from src.core.saving.identity import stable_node_id, stable_relationship_id
 from src.core.saving.source_passages import source_content_hash
 from src.core.saving.validity import (
@@ -277,35 +278,51 @@ def _save_passage(
     digest = source_content_hash(text)
     meta_keys["source_content_hash"] = digest
     if source_key:
-        current = _current_source_chunks(data, brain_id, source_key)
+        current = revision_scope_chunks(
+            _current_source_chunks(data, brain_id, source_key),
+            meta_keys,
+        )
         same = [
             chunk
             for chunk in current
-            if (getattr(chunk, "metadata", None) or {}).get("source_content_hash") == digest
+            if (getattr(chunk, "metadata", None) or {}).get("source_content_hash")
+            == digest
         ]
         if same:
             return same[0], []
-        chunk = TextChunk(
-            text=text,
-            metadata=stamp_ingest_chunk_metadata(text, meta_keys),
+        saved = data.save_text_chunk(
+            TextChunk(
+                text=text,
+                metadata=stamp_ingest_chunk_metadata(text, meta_keys),
+            ),
+            brain_id,
         )
-        saved = data.save_text_chunk(chunk, brain_id)
         stale = [str(item.id) for item in current if getattr(item, "id", None)]
-        marker = getattr(data, "mark_text_chunks_superseded", None)
-        if stale and callable(marker):
-            marker(
-                stale,
-                valid_from,
-                brain_id,
-                superseded_by=getattr(saved, "id", None),
-                valid_to=valid_from,
-            )
+        _supersede_stale_passages(data, stale, saved, brain_id, valid_from)
         return saved, stale
     chunk = TextChunk(
         text=text,
         metadata=stamp_ingest_chunk_metadata(text, meta_keys),
     )
     return data.save_text_chunk(chunk, brain_id), []
+
+
+def _supersede_stale_passages(
+    data: Any,
+    stale: list[str],
+    saved: TextChunk,
+    brain_id: str,
+    valid_from: str,
+) -> None:
+    marker = getattr(data, "mark_text_chunks_superseded", None)
+    if stale and callable(marker):
+        marker(
+            stale,
+            valid_from,
+            brain_id,
+            superseded_by=getattr(saved, "id", None),
+            valid_to=valid_from,
+        )
 
 
 def _write_graph_fact(

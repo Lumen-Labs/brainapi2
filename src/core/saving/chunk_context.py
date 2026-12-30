@@ -4,6 +4,7 @@ from typing import Any, Callable, Optional
 
 from src.core.search.context_passages import (
     chunk_index_of,
+    document_key_of,
     extract_section_heading,
     last_section_heading,
     source_key_of,
@@ -14,11 +15,11 @@ def _copy_heading_from_previous(
     metadata: dict[str, Any],
     lookup_previous: Optional[Callable[[str, int], Any]],
 ) -> Optional[str]:
-    source_key = source_key_of(metadata)
+    document_key = document_key_of(metadata)
     index = chunk_index_of(metadata)
-    if not source_key or index is None or index <= 0 or lookup_previous is None:
+    if not document_key or index is None or index <= 0 or lookup_previous is None:
         return None
-    previous = lookup_previous(source_key, index - 1)
+    previous = lookup_previous(document_key, index - 1)
     if previous is None:
         return None
     prev_meta = getattr(previous, "metadata", None) or {}
