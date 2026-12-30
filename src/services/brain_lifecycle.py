@@ -204,6 +204,13 @@ class BrainLifecycleService:
                 )
                 failed.append(name)
 
+        try:
+            from src.services.brain_merge.operations import forget_reports
+
+            forget_reports(brain_id)
+        except Exception:
+            logger.exception("Failed to clear merged brain reports for %s", brain_id)
+            failed.append("merge_reports")
         if failed:
             raise BrainCleanupError(brain_id, failed)
         return cleared

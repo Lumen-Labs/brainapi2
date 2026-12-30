@@ -162,14 +162,6 @@ def _new_vector(embeddings: list[float], metadata: dict) -> Vector:
     return Vector(id=str(uuid.uuid4()), embeddings=list(embeddings), metadata=metadata)
 
 
-def _source_for_survivor(uuid_map, survivor: str, brain: str) -> list[str]:
-    return [
-        source
-        for (side, source), target in uuid_map.items()
-        if side == brain and target == survivor
-    ]
-
-
 def transfer_vectors(
     *,
     nodes_a: list[MergeNodeInput],
@@ -183,6 +175,7 @@ def transfer_vectors(
     stored_dimensions: dict[str, dict[str, Optional[int]]],
     embed_texts: Callable,
     live_dimensions: Optional[dict[str, int]] = None,
+    include_near_misses: bool = True,
 ) -> VectorTransfer:
     live = dict(live_dimensions or EMBEDDING_STORES_SIZES)
     vectors_a = _vectors_by_uuid(source_vectors.get("a", {}).get("nodes") or [])
@@ -193,8 +186,26 @@ def transfer_vectors(
         median is not None and median < PROBE_MIN_COSINE
         for median in (median_a, median_b)
     )
-    near = _near_misses(nodes_a, nodes_b, vectors_a, vectors_b, uuid_map)
+    # Legacy clients request a full cross-product similarity report. The
+    # reviewed workflow matches identities directly, never by vector distance.
+    near = _near_misses(nodes_a, nodes_b, vectors_a, vectors_b, uuid_map) if include_near_misses else []
     prepared: list[PreparedVector] = []
+
+    def triplet_metadata(brain: str, metadata: dict) -> dict:
+        # A triplet vector has no graph owner of its own. Its source UUID can
+        # occur in both brains, so assign a fresh row key and keep both vectors.
+        mapped = _copy_metadata(
+            metadata,
+            uuid=str(uuid.uuid4()),
+            node_ids=[
+                uuid_map.get((brain, str(item)), str(item))
+                for item in (metadata.get("node_ids") or [])
+            ],
+        )
+        if resource := metadata.get("resource_id"):
+            mapped["resource_id"] = passage_map.get((brain, str(resource)), resource)
+        return mapped
+
     if reembed:
         node_texts = []
         node_targets = []
@@ -258,7 +269,7 @@ def transfer_vectors(
                     store="data",
                     vector=_new_vector(
                         embedding,
-                        _copy_metadata(passage.metadata or {}, resource_id=passage.id),
+                        _copy_metadata(passage.metadata or {}, uuid=passage.id, resource_id=passage.id),
                     ),
                 )
             )
@@ -275,27 +286,26 @@ def transfer_vectors(
         for (brain, metadata), embedding in zip(triplet_meta, _embed(embed_texts, triplet_texts)):
             if not embedding:
                 continue
-            node_ids = metadata.get("node_ids") or []
-            remapped = [
-                uuid_map.get((brain, str(item)), str(item)) for item in node_ids
-            ]
             prepared.append(
                 PreparedVector(
                     store="triplets",
                     vector=_new_vector(
                         embedding,
-                        _copy_metadata(metadata, node_ids=remapped),
+                        triplet_metadata(brain, metadata),
                     ),
                 )
             )
         return VectorTransfer(action="reembedded", vectors=prepared, near_misses=near)
 
+    originals: dict[tuple[str, str], list[str]] = {}
+    for (side, source), target in uuid_map.items():
+        originals.setdefault((side, target), []).append(source)
     seen_nodes: set[str] = set()
     for node in collapsed_nodes:
         chosen = None
         for brain in ("a", "b"):
             indexed = vectors_a if brain == "a" else vectors_b
-            for source_uuid in _source_for_survivor(uuid_map, node.uuid, brain):
+            for source_uuid in originals.get((brain, node.uuid), []):
                 vector = indexed.get(source_uuid)
                 if vector and vector.embeddings:
                     chosen = vector
@@ -372,7 +382,9 @@ def transfer_vectors(
                     store="data",
                     vector=_new_vector(
                         list(vector.embeddings),
-                        _copy_metadata(metadata, resource_id=new_id),
+                        # VectorStoreAdapter uses uuid first for its stable row ID.
+                        # Both keys must follow a remapped passage on collisions.
+                        _copy_metadata(metadata, uuid=new_id, resource_id=new_id),
                     ),
                 )
             )
@@ -382,16 +394,12 @@ def transfer_vectors(
             if not vector.embeddings:
                 continue
             metadata = dict(vector.metadata or {})
-            node_ids = [
-                uuid_map.get((brain, str(item)), str(item))
-                for item in (metadata.get("node_ids") or [])
-            ]
             prepared.append(
                 PreparedVector(
                     store="triplets",
                     vector=_new_vector(
                         list(vector.embeddings),
-                        _copy_metadata(metadata, node_ids=node_ids),
+                        triplet_metadata(brain, metadata),
                     ),
                 )
             )

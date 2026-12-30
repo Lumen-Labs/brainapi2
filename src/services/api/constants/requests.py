@@ -558,6 +558,38 @@ class MergeBrainsRequest(BaseModel):
     output_brain_id: str
 
 
+MergeOperationId = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{8,100}$")]
+MergeChoice = Annotated[str, StringConstraints(min_length=1, max_length=128)]
+
+
+class MergeSourceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    brain_id: str
+
+
+class MergePreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    brain_a: str
+    brain_b: str
+
+
+class MergeExecuteRequest(MergePreviewRequest):
+    output_brain_id: str
+    operation_id: MergeOperationId
+    revision: MergeChoice
+    preferred: Literal["a", "b"] = "a"
+    decisions: dict[MergeChoice, MergeChoice] = Field(default_factory=dict)
+
+
+class MergeReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    output_brain_id: str
+    operation_id: MergeOperationId
+    difference_id: MergeChoice
+    review_revision: MergeChoice
+    choice: MergeChoice
+
+
 class CreateBrainRequest(BaseModel):
     """
     Request body for the create brain endpoint.
