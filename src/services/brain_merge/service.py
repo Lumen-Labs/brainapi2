@@ -407,7 +407,8 @@ def _copy_records(
             new_id = current
             if current in seen:
                 if stable:
-                    new_id = str(uuid5(NAMESPACE_URL, f"brain-merge/{brain}/{current}"))
+                    namespace_path = "/".join(("brain-merge", brain, current))
+                    new_id = str(uuid5(NAMESPACE_URL, namespace_path))
                     while new_id in seen or new_id in reserved:
                         new_id = str(uuid5(NAMESPACE_URL, new_id))
                 else:
