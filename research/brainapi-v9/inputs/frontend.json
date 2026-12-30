@@ -1,0 +1,128 @@
+[
+  {
+    "id": "F11",
+    "title": "The night dome",
+    "simple": "Build a booking preview page for families visiting Orbit House to see if their whole party fits and what they would pay.",
+    "material": "Orbit House has 6 seats left at Dusk and 4 at Midnight. Adult tickets cost $18. Each adult can bring one child free. Other children cost $9. Groups filling at least 5 seats get 20% off the entire ticket subtotal before one $3 booking fee. Every child needs a seat. A party must include at least one adult, with at most three children per adult. Invalid entries or supervision problems take precedence over availability. Never split the party or take payment.\nShow both session names and seats left on opening. For our embedded page use a native select #session with values dusk and midnight, plus number inputs #adults and #children for integers 0–8. Start at Dusk with 2 adults and 1 child. On every edit show exactly Available, Waitlist or Invalid inside #status, and the final dollar amount inside #total only when available. Clear #total otherwise and explain any block separately.",
+    "expert": "Give the observatory an ownable night identity with a restrained star chart motif, luminous numerals and generous contrast. Keep availability and total in the same visual field as party composition. Use live labels and clear corrective language that works without color. Let a parent trace the free seats, discount and fee without reading dense terms. Show what changes between sessions while retaining both head counts. Treat blank or fractional inputs as incomplete and verify every threshold before returning the page. Check mobile reading order and keyboard focus.",
+    "checks": [
+      {
+        "label": "Observatory",
+        "pattern": "\\borbit[\\s-]*house\\b"
+      },
+      {
+        "label": "Early session",
+        "pattern": "\\bdusk\\b"
+      },
+      {
+        "label": "Late session",
+        "pattern": "\\bmidnight\\b"
+      }
+    ]
+  },
+  {
+    "id": "F12",
+    "title": "Field identification",
+    "simple": "Build a field guide website for identifying the fictional moths on Sable Island from observations that can be incomplete.",
+    "material": "The Sable Island survey has four species. Wick has a pale wing, spots and a 20–35 mm span. Mist has a pale wing, no spots and a 30–42 mm span. Coal has a dark wing, spots and a 35–56 mm span. Reed has a dark wing, no spots and a 28–35 mm span. All limits are inclusive. Every known observation must agree. An unknown observation never filters. If nothing fits, explain how to widen the search without silently dropping any observation.\nStart with all four species and full traits visible. Integration uses two native selects #wing (values any, pale, dark) and #spots (any, yes, no), both starting at any. Number input #span starts blank for unknown. Accept positive whole millimetres. Update immediately. Keep only matching entries in #matches, show a numeric result count alone in #count, and let button #clear restore the opening state.",
+    "expert": "Make this feel like a pocket naturalist's guide. Use the same graphic vocabulary for each species so an observer can compare wing markings and size at a glance. Keep trait names readable even if illustrations fail. Distinguish an unknown trait from a known absence. Give the controls and live match count an obvious relationship, with ambiguous matches treated as legitimate. Use the empty state to help correct observations. Check overlapping boundaries and keyboard operation on a narrow phone.",
+    "checks": [
+      {
+        "label": "Survey location",
+        "pattern": "\\bsable[\\s-]*island\\b"
+      },
+      {
+        "label": "Spotted pale species",
+        "pattern": "\\bwick\\b"
+      },
+      {
+        "label": "Unspotted dark species",
+        "pattern": "\\breed\\b"
+      }
+    ]
+  },
+  {
+    "id": "F13",
+    "title": "The garden cistern",
+    "simple": "Make a water allocation dashboard for the Canal Garden crew to see how much each bed actually gets on a dry day.",
+    "material": "Canal Garden draws from a single tank. Always leave 10 litres in reserve or the entire tank if less. First meet the Nursery request up to the water available. Split remaining water between Herbs and Vines in proportion to their requests, capped at those requests. If short, round both shares down to whole litres and give any spare litre to the larger fractional remainder, with Herbs winning ties. Keep all unused water in the tank.\nShow all three bed names on opening. Use number inputs #tank, #nursery, #herbs, #vines for whole litres 0–200, starting at 80, 20, 40, 35 respectively. On each change show actual allocations in #nOut, #hOut, #vOut and total water still in the tank in #left, each containing a single numeric value. Explain any unfilled demand.",
+    "expert": "Design a field instrument that makes scarcity and priorities obvious in daylight. Pair requested and delivered amounts on a common scale with aligned numerals and text labels. Differentiate protected reserve from unused surplus. Make the rounding policy discoverable and verify that no input combination creates water. Keep all four quantities easy to edit by keyboard or touch. Address the all-zero secondary demand case explicitly in your calculation. Let the supervisor read the remaining volume without scrolling through a long description.",
+    "checks": [
+      {
+        "label": "Priority bed",
+        "pattern": "\\bnursery\\b"
+      },
+      {
+        "label": "Herb bed",
+        "pattern": "\\bherbs\\b"
+      },
+      {
+        "label": "Vine bed",
+        "pattern": "\\bvines\\b"
+      }
+    ]
+  },
+  {
+    "id": "F14",
+    "title": "A live set",
+    "simple": "Build a setlist planning page for the band Neon Ferry to rehearse a show that has a hard stop.",
+    "material": "Neon Ferry has 15 minutes. Four songs are available once each. Kite runs 4:30, Harbor 5:15, Static 3:45, and Low Moon 2:30. Add 45 seconds between consecutive songs only. Play in order of selection. A removal closes the gap. Re-adding appends at the end. Reject any addition that would exceed the limit, keep the current set intact and show why. An exact fit is allowed.\nInitially show the band and all four songs, with an empty set. Use one persistent native toggle button per song with ids #kite, #harbor, #static and #moon for adding or removing it. Ineligible additions may be disabled with a visible reason. Keep the chosen titles in order inside #set, with only the total running time as m:ss or mm:ss inside #elapsed. Update on each change.",
+    "expert": "Give this a backstage cue-sheet identity with big timing figures and a legible running order. Make the distinction between catalog and live queue immediate on a phone. Keep duration and selection state legible through every toggle. Make transitions count visually without double-counting them. Give an overrun explanation near the option that cannot fit. Use native keyboard controls and conspicuous focus. Test an exact fill, removal in the middle and a second attempt after a refusal.",
+    "checks": [
+      {
+        "label": "Band",
+        "pattern": "\\bneon[\\s-]*ferry\\b"
+      },
+      {
+        "label": "Closing option",
+        "pattern": "\\blow[\\s-]*moon\\b"
+      },
+      {
+        "label": "Longest track",
+        "pattern": "\\bharbor\\b"
+      }
+    ]
+  },
+  {
+    "id": "F15",
+    "title": "A modular shelf",
+    "simple": "Create a product configurator page for the Framewell shelving system so shoppers can preview a compatible build and price.",
+    "material": "Framewell offers two widths. Narrow costs $140 and supports 2–5 shelves. Wide costs $210 and supports 2–4 shelves. Both prices include two shelves. Each extra costs $22 on Narrow and $30 on Wide. Oak adds $12 per shelf including the first two. Ash adds nothing. Doors cost $55 per pair and a single pair can be fitted only on Wide units with at most three shelves. If changing width makes the shelf count impossible, clamp to the nearest allowed count. Whenever doors become incompatible turn them off, keep them unavailable and never silently re-enable the selection.\nName Framewell, Wide and Oak on opening. Use a native select #width (values narrow, wide), a native select #finish (ash, oak), a number input #shelves and a native checkbox #doors. Start at Wide, Oak, 3 shelves with doors. Show a responsive visual preview reflecting the choices and live dollar total alone inside #price.",
+    "expert": "Use a furniture catalog's calm, precise art direction. Draw the changing shelf silhouette to communicate width, count, finish and doors. Put automatic adjustments in plain language and avoid letting a hidden option affect price. Preserve compatible choices when switching widths. Keep the price breakdown near the controls and the preview visible on mobile. Show units and selected states independent of color. Audit transitions in both directions as well as manual keyboard entry at the limits.",
+    "checks": [
+      {
+        "label": "Maker",
+        "pattern": "\\bframe[\\s-]*well\\b"
+      },
+      {
+        "label": "Opening width",
+        "pattern": "\\bwide\\b"
+      },
+      {
+        "label": "Opening finish",
+        "pattern": "\\boak\\b"
+      }
+    ]
+  },
+  {
+    "id": "F16",
+    "title": "Rebalance the docks",
+    "simple": "Build an interactive web dashboard where Loop Bikes staff can simulate moving bikes between docks and undo their decisions.",
+    "material": "Loop Bikes starts with 8 of 10 spaces occupied at Pier, 3 of 6 at Mill and 0 of 5 at Park. Move whole bikes only, up to 4 at a time. Reject an empty, fractional or non-positive amount, identical docks, too few source bikes or insufficient destination space. Explain rejected moves. Never move a partial load. Undo reverses the latest successful move even after a rejection, and repeated undo goes back to the start. Changes are local to this page.\nShow all dock names and occupancies from the start. Use native selects #from and #to with values pier, mill, park and a number input #amount. Start at Pier to Mill with amount 1. Buttons #move and #undo apply the actions immediately. Keep only the current numeric bike counts in #pierCount, #millCount and #parkCount.",
+    "expert": "Approach this as a small operations console. Use an aligned comparison of full and free spaces with the same visual encoding for every dock. Give the transfer direction priority over secondary history. State the reason for a rejected transfer at the point of action. Make undo availability obvious without relying on color and ensure it survives edits to the controls. Avoid destructive resets. Test conservation of inventory, a full dock and several undos in sequence. Check that the tap order follows the reading order on mobile.",
+    "checks": [
+      {
+        "label": "First dock",
+        "pattern": "\\bpier\\b"
+      },
+      {
+        "label": "Second dock",
+        "pattern": "\\bmill\\b"
+      },
+      {
+        "label": "Third dock",
+        "pattern": "\\bpark\\b"
+      }
+    ]
+  }
+]
