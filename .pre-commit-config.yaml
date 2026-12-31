@@ -4,7 +4,10 @@ repos:
     hooks:
       - id: trailing-whitespace
         args: [--markdown-linebreak-ext=md]
+        # trailing spaces are part of the prompt text
+        exclude: ^(src/constants/prompts/|console/tsconfig\.tsbuildinfo$|benchmarks/runs/)
       - id: end-of-file-fixer
+        exclude: ^(console/tsconfig\.tsbuildinfo$|benchmarks/runs/)
       - id: check-yaml
         args: [--unsafe]
       - id: check-json
