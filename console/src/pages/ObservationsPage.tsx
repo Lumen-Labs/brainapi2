@@ -165,7 +165,21 @@ export default function ObservationsPage() {
         ) : observations.length === 0 ? (
           error ? null : (
             <div className="p-6">
-              {query || resourceId || selectedLabel ? (
+              {skip > 0 ? (
+                <EmptyState
+                  title="No observations on this page"
+                  description="There are no more observations to show."
+                >
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="small"
+                    onClick={() => setSkip(0)}
+                  >
+                    Back to first page
+                  </Button>
+                </EmptyState>
+              ) : query || resourceId || selectedLabel ? (
                 <EmptyState
                   title="No observations match these filters"
                   description="Try a different search, resource or label."
