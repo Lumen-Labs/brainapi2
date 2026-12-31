@@ -56,6 +56,20 @@ Do not copy code from other projects unless its licence is compatible with the r
 | Node.js | 22.x | `console/` (web UI) and `tui/` (installer CLI) |
 | Rust | 1.85.0 (`mcp-stdio-http-bridge/rust-toolchain.toml`) | Only for `mcp-stdio-http-bridge/` |
 
+### Dev container (optional)
+
+[`.devcontainer/`](.devcontainer/devcontainer.json) provides Python 3.11, Poetry, Node.js, Docker-in-Docker and pre-commit, and runs `poetry install` for you. Rust is not included. Open the repository in VS Code and run **Dev Containers: Reopen in Container**, or create a GitHub Codespace. Docker runs inside the container, so you can use the `make start-*` targets there. On Windows, clone inside WSL or use **Dev Containers: Clone Repository in Container Volume**, so that files keep LF line endings.
+
+### Pre-commit hooks (optional)
+
+The hooks check whitespace, end-of-file newlines, YAML and JSON syntax, large files, private keys and merge-conflict markers. They do not run formatters, linters or tests.
+
+```sh
+pipx install pre-commit   # already installed in the dev container
+pre-commit install        # run the hooks on each commit
+pre-commit run            # or check the staged files by hand
+```
+
 ### Fork and clone
 
 ```sh

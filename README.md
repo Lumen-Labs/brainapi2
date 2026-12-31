@@ -130,6 +130,8 @@ make start-all      # backing services + API (:8000) + MCP (:8001) + Celery work
 
 `make start-all` runs everything from source with hot reload enabled, so code changes are picked up live.
 
+Prefer not to install the tools by hand? See [the dev container and pre-commit hooks](CONTRIBUTING.md#dev-container-optional) in the contributing guide.
+
 **Console in dev mode:**
 
 ```sh
