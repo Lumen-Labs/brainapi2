@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link as RouterLink } from "react-router-dom";
 import {
   Alert,
@@ -50,6 +50,7 @@ export default function TasksPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<TaskItem | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const detailRequestRef = useRef(0);
 
   async function loadTasks() {
     try {
@@ -73,13 +74,16 @@ export default function TasksPage() {
   }, []);
 
   async function selectTask(taskId: string) {
+    const requestId = ++detailRequestRef.current;
     setSelectedId(taskId);
     setDetail(null);
     setDetailError(null);
     try {
       const res = await apiFetch<TaskItem>(`/tasks/${taskId}`);
+      if (detailRequestRef.current !== requestId) return;
       setDetail(res);
     } catch (err) {
+      if (detailRequestRef.current !== requestId) return;
       setDetailError(
         err instanceof Error ? err.message : "Failed to load task detail",
       );
@@ -128,6 +132,7 @@ export default function TasksPage() {
               title="Task detail"
               subtitle={selectedId}
               onClose={() => {
+                detailRequestRef.current += 1;
                 setSelectedId(null);
                 setDetail(null);
                 setDetailError(null);
@@ -152,6 +157,7 @@ export default function TasksPage() {
               subtitle={selectedId}
               value={detail ?? { id: selectedId, status: "loading" }}
               onClose={() => {
+                detailRequestRef.current += 1;
                 setSelectedId(null);
                 setDetail(null);
                 setDetailError(null);
