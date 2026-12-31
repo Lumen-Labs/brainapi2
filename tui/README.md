@@ -110,6 +110,16 @@ npm run dev    # builds in watch mode
 node dist/index.js init   # try it
 ```
 
+### Tests
+
+```bash
+cd tui
+npm ci
+npm test
+```
+
+Tests need Node 22. They run on Node's built-in test runner, with `tsx` to load TypeScript. Each test file sits next to the module it covers, for example `src/lib/env.test.ts` for `src/lib/env.ts`. They must use temporary directories and placeholder values, and must never touch the real `~/.brainapi`, Docker or the network.
+
 ### Publishing
 
 ```bash
