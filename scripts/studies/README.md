@@ -66,7 +66,7 @@ Held-out half, 122 pairs:
 | Best on dev (0.6 / 0.4, threshold 0.50) | 0.561 | 0.896 | 0.690 | 60 | 47 | 7 | 8 |
 | Accept every pair (baseline) | 0.549 | 1.000 | 0.709 | 67 | 55 | 0 | 0 |
 
-The best dev settings raise F1 by accepting 107 of the 122 pairs, including 47 of the 55 different-entity pairs. No combination in the grid beats the accept-everything baseline on dev F1 (0.663 against 0.710). On this set, changing the weight and threshold alone does not separate the two groups.
+The best dev settings raise F1 by accepting 107 of the 122 pairs, including 47 of the 55 different-entity pairs. No combination in the grid beats the accept-everything baseline on dev F1 (0.663 against 0.710). On this set, changing the weight and threshold alone does not separate the two groups. The chosen threshold of 0.50 is the lowest value in the grid, so it is a boundary result and not an interior optimum. A threshold below 0.50 was not tested and might score a higher F1 by accepting even more pairs.
 
 ### Where the current settings fail
 
