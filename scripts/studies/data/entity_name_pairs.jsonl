@@ -1,0 +1,242 @@
+{"name_a": "IBM", "name_b": "ibm", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "Dr. Reddy's", "name_b": "dr reddys", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "Coca-Cola", "name_b": "Coca Cola", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "Yahoo!", "name_b": "Yahoo", "labels_a": ["Company"], "labels_b": ["Company", "Organization"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "AT&T", "name_b": "at&t", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "PostgreSQL", "name_b": "postgresql", "labels_a": ["Technology"], "labels_b": ["Database"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "U.S.A.", "name_b": "USA", "labels_a": ["Country"], "labels_b": ["Country"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "St. Louis", "name_b": "St Louis", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "E.ON", "name_b": "EON", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "McDonald's", "name_b": "Mcdonalds", "labels_a": ["Company"], "labels_b": ["Restaurant"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "Wi-Fi", "name_b": "WiFi", "labels_a": ["Technology"], "labels_b": ["Technology"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "iPhone", "name_b": "IPHONE", "labels_a": ["Product"], "labels_b": ["Product"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "New York City", "name_b": "new york city", "labels_a": ["City"], "labels_b": ["City", "Location"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "O'Reilly Media", "name_b": "OReilly Media", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "T-Mobile", "name_b": "T Mobile", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "NASA", "name_b": "Nasa", "labels_a": ["Organization"], "labels_b": ["Organization"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "eBay", "name_b": "EBAY", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "Toys \"R\" Us", "name_b": "Toys R Us", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "Jean-Luc Moreau", "name_b": "Jean Luc Moreau", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "TensorFlow", "name_b": "Tensorflow", "labels_a": ["Library"], "labels_b": ["Technology"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "spaCy", "name_b": "SpaCy", "labels_a": ["Library"], "labels_b": ["Library"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "Procter & Gamble", "name_b": "PROCTER & GAMBLE", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "Rolls-Royce", "name_b": "Rolls Royce", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "Node.js", "name_b": "NodeJS", "labels_a": ["Technology"], "labels_b": ["Technology"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "MIT", "name_b": "Massachusetts Institute of Technology", "labels_a": ["University"], "labels_b": ["University"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "UC Davis", "name_b": "University of California, Davis", "labels_a": ["University"], "labels_b": ["University"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "WHO", "name_b": "World Health Organization", "labels_a": ["Organization"], "labels_b": ["Organization"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "UN", "name_b": "United Nations", "labels_a": ["Organization"], "labels_b": ["Organization"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "EU", "name_b": "European Union", "labels_a": ["Organization"], "labels_b": ["Organization", "Location"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "UK", "name_b": "United Kingdom", "labels_a": ["Country"], "labels_b": ["Country"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "BMW", "name_b": "Bayerische Motoren Werke", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "HP", "name_b": "Hewlett-Packard", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "GE", "name_b": "General Electric", "labels_a": ["Company"], "labels_b": ["Organization"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "LA", "name_b": "Los Angeles", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "J&J", "name_b": "Johnson & Johnson", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "TCS", "name_b": "Tata Consultancy Services", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "L&T", "name_b": "Larsen & Toubro", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "IIT Madras", "name_b": "Indian Institute of Technology Madras", "labels_a": ["University"], "labels_b": ["University"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "NATO", "name_b": "North Atlantic Treaty Organization", "labels_a": ["Organization"], "labels_b": ["Organization"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "UNICEF", "name_b": "United Nations Children's Fund", "labels_a": ["Organization"], "labels_b": ["Organization"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "k8s", "name_b": "Kubernetes", "labels_a": ["Technology"], "labels_b": ["Technology"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "TS", "name_b": "TypeScript", "labels_a": ["ProgrammingLanguage"], "labels_b": ["Technology"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "NLP", "name_b": "Natural Language Processing", "labels_a": ["Concept"], "labels_b": ["Concept"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "Intl. Monetary Fund", "name_b": "International Monetary Fund", "labels_a": ["Organization"], "labels_b": ["Organization"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "Univ. of Oxford", "name_b": "University of Oxford", "labels_a": ["University"], "labels_b": ["University", "Organization"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "Dept. of Energy", "name_b": "Department of Energy", "labels_a": ["Organization"], "labels_b": ["Organization"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "Acme Corp.", "name_b": "Acme Corporation", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "Globex Ltd", "name_b": "Globex Limited", "labels_a": ["Company"], "labels_b": ["Organization"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "Robert J. Miller", "name_b": "Robert James Miller", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "JFK Airport", "name_b": "John F. Kennedy International Airport", "labels_a": ["Airport"], "labels_b": ["Airport"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "Gupta, Priya", "name_b": "Priya Gupta", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": true, "category": "word_order"}
+{"name_a": "Kim Min-jun", "name_b": "Min-jun Kim", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": true, "category": "word_order"}
+{"name_a": "Tanaka Hiroshi", "name_b": "Hiroshi Tanaka", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": true, "category": "word_order"}
+{"name_a": "Smith, Anna", "name_b": "Anna Smith", "labels_a": ["Person"], "labels_b": ["Person", "Employee"], "same_entity": true, "category": "word_order"}
+{"name_a": "Garcia, Luis", "name_b": "Luis Garcia", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": true, "category": "word_order"}
+{"name_a": "University of Toronto", "name_b": "Toronto University", "labels_a": ["University"], "labels_b": ["University"], "same_entity": true, "category": "word_order"}
+{"name_a": "Museum of Modern Art", "name_b": "Modern Art Museum", "labels_a": ["Museum"], "labels_b": ["Organization"], "same_entity": true, "category": "word_order"}
+{"name_a": "Department of Health", "name_b": "Health Department", "labels_a": ["Organization"], "labels_b": ["Organization"], "same_entity": true, "category": "word_order"}
+{"name_a": "Ministry of Finance", "name_b": "Finance Ministry", "labels_a": ["Organization"], "labels_b": ["Organization"], "same_entity": true, "category": "word_order"}
+{"name_a": "University of Chicago", "name_b": "Chicago University", "labels_a": ["University"], "labels_b": ["University"], "same_entity": true, "category": "word_order"}
+{"name_a": "Lake Victoria", "name_b": "Victoria Lake", "labels_a": ["Location"], "labels_b": ["Location"], "same_entity": true, "category": "word_order"}
+{"name_a": "River Thames", "name_b": "Thames River", "labels_a": ["River"], "labels_b": ["Location"], "same_entity": true, "category": "word_order"}
+{"name_a": "Port of Rotterdam", "name_b": "Rotterdam Port", "labels_a": ["Location"], "labels_b": ["Location"], "same_entity": true, "category": "word_order"}
+{"name_a": "Tokyo Stock Exchange", "name_b": "Stock Exchange Tokyo", "labels_a": ["Organization"], "labels_b": ["Organization"], "same_entity": true, "category": "word_order"}
+{"name_a": "Institute of Physics", "name_b": "Physics Institute", "labels_a": ["Organization"], "labels_b": ["Organization"], "same_entity": true, "category": "word_order"}
+{"name_a": "Samsung Galaxy S23", "name_b": "Galaxy S23 Samsung", "labels_a": ["Product"], "labels_b": ["Product"], "same_entity": true, "category": "word_order"}
+{"name_a": "Microsoft Windows", "name_b": "Windows Microsoft", "labels_a": ["Product"], "labels_b": ["Product", "Technology"], "same_entity": true, "category": "word_order"}
+{"name_a": "2025 Conference on Robotics", "name_b": "Conference on Robotics 2025", "labels_a": ["Event"], "labels_b": ["Event"], "same_entity": true, "category": "word_order"}
+{"name_a": "Heathrow Airport", "name_b": "Airport Heathrow", "labels_a": ["Airport"], "labels_b": ["Airport"], "same_entity": true, "category": "word_order"}
+{"name_a": "Grand Plaza Hotel", "name_b": "Hotel Grand Plaza", "labels_a": ["Hotel"], "labels_b": ["Hotel"], "same_entity": true, "category": "word_order"}
+{"name_a": "Faculty of Law", "name_b": "Law Faculty", "labels_a": ["Organization"], "labels_b": ["Organization"], "same_entity": true, "category": "word_order"}
+{"name_a": "Cafe Luna", "name_b": "Luna Cafe", "labels_a": ["Restaurant"], "labels_b": ["Company"], "same_entity": true, "category": "word_order"}
+{"name_a": "São Paulo", "name_b": "Sao Paulo", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "accents"}
+{"name_a": "Zürich", "name_b": "Zurich", "labels_a": ["City"], "labels_b": ["Location"], "same_entity": true, "category": "accents"}
+{"name_a": "Malmö", "name_b": "Malmo", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "accents"}
+{"name_a": "Kraków", "name_b": "Krakow", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "accents"}
+{"name_a": "Bogotá", "name_b": "Bogota", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "accents"}
+{"name_a": "Nestlé", "name_b": "Nestle", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "accents"}
+{"name_a": "Citroën", "name_b": "Citroen", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "accents"}
+{"name_a": "L'Oréal", "name_b": "L'Oreal", "labels_a": ["Company"], "labels_b": ["Company", "Organization"], "same_entity": true, "category": "accents"}
+{"name_a": "Škoda", "name_b": "Skoda", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "accents"}
+{"name_a": "José Álvarez", "name_b": "Jose Alvarez", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": true, "category": "accents"}
+{"name_a": "François Dupont", "name_b": "Francois Dupont", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": true, "category": "accents"}
+{"name_a": "Søren Nielsen", "name_b": "Soren Nielsen", "labels_a": ["Person"], "labels_b": ["Employee"], "same_entity": true, "category": "accents"}
+{"name_a": "Côte d'Ivoire", "name_b": "Cote d'Ivoire", "labels_a": ["Country"], "labels_b": ["Country"], "same_entity": true, "category": "accents"}
+{"name_a": "Curaçao", "name_b": "Curacao", "labels_a": ["Country"], "labels_b": ["Location"], "same_entity": true, "category": "accents"}
+{"name_a": "Réunion", "name_b": "Reunion", "labels_a": ["Location"], "labels_b": ["Location"], "same_entity": true, "category": "accents"}
+{"name_a": "Málaga", "name_b": "Malaga", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "accents"}
+{"name_a": "Düsseldorf", "name_b": "Dusseldorf", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "accents"}
+{"name_a": "Łódź", "name_b": "Lodz", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "accents"}
+{"name_a": "İzmir", "name_b": "Izmir", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "accents"}
+{"name_a": "Häagen-Dazs", "name_b": "Haagen-Dazs", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "accents"}
+{"name_a": "Nguyễn Văn An", "name_b": "Nguyen Van An", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": true, "category": "accents"}
+{"name_a": "Reykjavík", "name_b": "Reykjavik", "labels_a": ["City"], "labels_b": ["City", "Location"], "same_entity": true, "category": "accents"}
+{"name_a": "Microsoft", "name_b": "Microsfot", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "typo"}
+{"name_a": "Amazon", "name_b": "Amazn", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "typo"}
+{"name_a": "Google", "name_b": "Gogle", "labels_a": ["Company"], "labels_b": ["Organization"], "same_entity": true, "category": "typo"}
+{"name_a": "Netflix", "name_b": "Netflx", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "typo"}
+{"name_a": "Philadelphia", "name_b": "Philadelpha", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "typo"}
+{"name_a": "Barcelona", "name_b": "Barcelna", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "typo"}
+{"name_a": "Singapore", "name_b": "Singapoer", "labels_a": ["Country"], "labels_b": ["City"], "same_entity": true, "category": "typo"}
+{"name_a": "Switzerland", "name_b": "Switzerlnad", "labels_a": ["Country"], "labels_b": ["Country"], "same_entity": true, "category": "typo"}
+{"name_a": "Docker", "name_b": "Dokcer", "labels_a": ["Technology"], "labels_b": ["Technology"], "same_entity": true, "category": "typo"}
+{"name_a": "Python", "name_b": "Pyhton", "labels_a": ["ProgrammingLanguage"], "labels_b": ["ProgrammingLanguage"], "same_entity": true, "category": "typo"}
+{"name_a": "Stanford University", "name_b": "Standford University", "labels_a": ["University"], "labels_b": ["University"], "same_entity": true, "category": "typo"}
+{"name_a": "Deutsche Bank", "name_b": "Deutshce Bank", "labels_a": ["Company"], "labels_b": ["Company", "Bank"], "same_entity": true, "category": "typo"}
+{"name_a": "Volkswagen", "name_b": "Volkswagon", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "typo"}
+{"name_a": "Hyundai", "name_b": "Hyundia", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "typo"}
+{"name_a": "Mitsubishi", "name_b": "Mitsubushi", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "typo"}
+{"name_a": "Ibuprofen", "name_b": "Ibuprofin", "labels_a": ["Medication"], "labels_b": ["Medication"], "same_entity": true, "category": "typo"}
+{"name_a": "Paracetamol", "name_b": "Paracetomol", "labels_a": ["Medication"], "labels_b": ["Drug"], "same_entity": true, "category": "typo"}
+{"name_a": "Jonathan Reed", "name_b": "Jonathan Reeed", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": true, "category": "typo"}
+{"name_a": "Priyanka Sharma", "name_b": "Priyanka Shrama", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": true, "category": "typo"}
+{"name_a": "Melbourne", "name_b": "Melborne", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "typo"}
+{"name_a": "Copenhagen", "name_b": "Copenhagan", "labels_a": ["City"], "labels_b": ["Location"], "same_entity": true, "category": "typo"}
+{"name_a": "Chennai", "name_b": "Chenai", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "typo"}
+{"name_a": "Coimbatore", "name_b": "Coimbatroe", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "typo"}
+{"name_a": "Starbucks", "name_b": "Starbuks", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "typo"}
+{"name_a": "Spotify", "name_b": "Spotfy", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "typo"}
+{"name_a": "Johannesburg", "name_b": "Johanesburg", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "typo"}
+{"name_a": "Austria", "name_b": "Australia", "labels_a": ["Country"], "labels_b": ["Country"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Iran", "name_b": "Iraq", "labels_a": ["Country"], "labels_b": ["Country"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Niger", "name_b": "Nigeria", "labels_a": ["Country"], "labels_b": ["Country"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Slovakia", "name_b": "Slovenia", "labels_a": ["Country"], "labels_b": ["Country"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Gambia", "name_b": "Zambia", "labels_a": ["Country"], "labels_b": ["Country"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Mali", "name_b": "Malawi", "labels_a": ["Country"], "labels_b": ["Country"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Guinea", "name_b": "Guyana", "labels_a": ["Country"], "labels_b": ["Country"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Dominica", "name_b": "Dominican Republic", "labels_a": ["Country"], "labels_b": ["Country"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "North Korea", "name_b": "South Korea", "labels_a": ["Country"], "labels_b": ["Country"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Republic of the Congo", "name_b": "Democratic Republic of the Congo", "labels_a": ["Country"], "labels_b": ["Country"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Budapest", "name_b": "Bucharest", "labels_a": ["City"], "labels_b": ["City"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Vienna", "name_b": "Vientiane", "labels_a": ["City"], "labels_b": ["City"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Santiago", "name_b": "San Diego", "labels_a": ["City"], "labels_b": ["City"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Portland", "name_b": "Poland", "labels_a": ["City"], "labels_b": ["Country"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Hyderabad", "name_b": "Ahmedabad", "labels_a": ["City"], "labels_b": ["City"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Mangalore", "name_b": "Bangalore", "labels_a": ["City"], "labels_b": ["City"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Cambridge, Massachusetts", "name_b": "Cambridge, England", "labels_a": ["City"], "labels_b": ["City"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Paris, Texas", "name_b": "Paris, France", "labels_a": ["City"], "labels_b": ["City"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Newcastle upon Tyne", "name_b": "Newcastle-under-Lyme", "labels_a": ["City"], "labels_b": ["City"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Dhaka", "name_b": "Dakar", "labels_a": ["City"], "labels_b": ["City"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Kingston", "name_b": "Kingstown", "labels_a": ["City"], "labels_b": ["City"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "John Smith", "name_b": "Joan Smith", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Michael Chen", "name_b": "Michelle Chen", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Daniel Brown", "name_b": "Danielle Brown", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Ravi Kumar", "name_b": "Ravi Kumaran", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Carlos Mendez", "name_b": "Carla Mendez", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Eric Johnson", "name_b": "Erica Johnson", "labels_a": ["Person"], "labels_b": ["Person", "Employee"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "David Lee", "name_b": "David Li", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Thomas Wright Sr.", "name_b": "Thomas Wright Jr.", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Maria Torres", "name_b": "Mario Torres", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Anil Mehta", "name_b": "Sunil Mehta", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Java", "name_b": "JavaScript", "labels_a": ["ProgrammingLanguage"], "labels_b": ["ProgrammingLanguage"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "iPhone 14", "name_b": "iPhone 15", "labels_a": ["Product"], "labels_b": ["Product"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Windows 10", "name_b": "Windows 11", "labels_a": ["Product"], "labels_b": ["Product"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Python 2", "name_b": "Python 3", "labels_a": ["ProgrammingLanguage"], "labels_b": ["ProgrammingLanguage"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "C#", "name_b": "C++", "labels_a": ["ProgrammingLanguage"], "labels_b": ["ProgrammingLanguage"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "React", "name_b": "Preact", "labels_a": ["Library"], "labels_b": ["Library"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "PyTorch", "name_b": "PyTorch Lightning", "labels_a": ["Library"], "labels_b": ["Library"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "MongoDB", "name_b": "MariaDB", "labels_a": ["Database"], "labels_b": ["Database", "Technology"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "USB-A", "name_b": "USB-C", "labels_a": ["Technology"], "labels_b": ["Technology"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "HTTP", "name_b": "HTTPS", "labels_a": ["Technology"], "labels_b": ["Technology"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Boeing 737", "name_b": "Boeing 747", "labels_a": ["Product"], "labels_b": ["Product"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Airbus A320", "name_b": "Airbus A330", "labels_a": ["Product"], "labels_b": ["Product"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Delta Air Lines", "name_b": "Delta Dental", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "United Airlines", "name_b": "UnitedHealth Group", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "American Airlines", "name_b": "American Express", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Bank of America", "name_b": "Bank of Canada", "labels_a": ["Organization"], "labels_b": ["Organization"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Lexus", "name_b": "Lexmark", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Hydroxyzine", "name_b": "Hydralazine", "labels_a": ["Medication"], "labels_b": ["Medication"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Celebrex", "name_b": "Celexa", "labels_a": ["Medication"], "labels_b": ["Medication"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Prednisone", "name_b": "Prednisolone", "labels_a": ["Medication"], "labels_b": ["Medication"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Clonidine", "name_b": "Clonazepam", "labels_a": ["Medication"], "labels_b": ["Medication"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "University of Washington", "name_b": "Washington University", "labels_a": ["University"], "labels_b": ["University"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Miami University", "name_b": "University of Miami", "labels_a": ["University"], "labels_b": ["University"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "University of York", "name_b": "York University", "labels_a": ["University"], "labels_b": ["University"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Pennsylvania State University", "name_b": "University of Pennsylvania", "labels_a": ["University"], "labels_b": ["University"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "World War I", "name_b": "World War II", "labels_a": ["Event"], "labels_b": ["Event"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "2023 Annual Report", "name_b": "2024 Annual Report", "labels_a": ["Document"], "labels_b": ["Document"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Q1 Planning Meeting", "name_b": "Q2 Planning Meeting", "labels_a": ["Event"], "labels_b": ["Event"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Apollo 11", "name_b": "Apollo 13", "labels_a": ["Event"], "labels_b": ["Event"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Sodium Chloride", "name_b": "Sodium Chlorate", "labels_a": ["Chemical"], "labels_b": ["Chemical"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Hydrogen", "name_b": "Hydrogen Peroxide", "labels_a": ["Chemical"], "labels_b": ["Chemical"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Apple", "name_b": "Apple", "labels_a": ["Company"], "labels_b": ["Fruit"], "same_entity": false, "category": "same_name_different_entity"}
+{"name_a": "Mercury", "name_b": "Mercury", "labels_a": ["Planet"], "labels_b": ["Chemical"], "same_entity": false, "category": "same_name_different_entity"}
+{"name_a": "Java", "name_b": "Java", "labels_a": ["Island"], "labels_b": ["ProgrammingLanguage"], "same_entity": false, "category": "same_name_different_entity"}
+{"name_a": "Amazon", "name_b": "Amazon", "labels_a": ["Company"], "labels_b": ["River"], "same_entity": false, "category": "same_name_different_entity"}
+{"name_a": "Jaguar", "name_b": "Jaguar", "labels_a": ["Animal"], "labels_b": ["Company"], "same_entity": false, "category": "same_name_different_entity"}
+{"name_a": "Python", "name_b": "Python", "labels_a": ["Animal"], "labels_b": ["ProgrammingLanguage"], "same_entity": false, "category": "same_name_different_entity"}
+{"name_a": "Georgia", "name_b": "Georgia", "labels_a": ["Country"], "labels_b": ["State"], "same_entity": false, "category": "same_name_different_entity"}
+{"name_a": "Jordan", "name_b": "Jordan", "labels_a": ["Country"], "labels_b": ["Person"], "same_entity": false, "category": "same_name_different_entity"}
+{"name_a": "Turkey", "name_b": "Turkey", "labels_a": ["Country"], "labels_b": ["Animal"], "same_entity": false, "category": "same_name_different_entity"}
+{"name_a": "Phoenix", "name_b": "Phoenix", "labels_a": ["City"], "labels_b": ["MythicalCreature"], "same_entity": false, "category": "same_name_different_entity"}
+{"name_a": "Shell", "name_b": "Shell", "labels_a": ["Company"], "labels_b": ["Object"], "same_entity": false, "category": "same_name_different_entity"}
+{"name_a": "Nike", "name_b": "Nike", "labels_a": ["Company"], "labels_b": ["Deity"], "same_entity": false, "category": "same_name_different_entity"}
+{"name_a": "Toyota", "name_b": "Pfizer", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Brazil", "name_b": "Norway", "labels_a": ["Country"], "labels_b": ["Country"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Siemens", "name_b": "Unilever", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Cairo", "name_b": "Helsinki", "labels_a": ["City"], "labels_b": ["City"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Aspirin", "name_b": "Insulin", "labels_a": ["Medication"], "labels_b": ["Medication"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Oliver Grant", "name_b": "Fatima Hassan", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Redis", "name_b": "Terraform", "labels_a": ["Technology"], "labels_b": ["Technology"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Mount Kilimanjaro", "name_b": "Atlantic Ocean", "labels_a": ["Location"], "labels_b": ["Location"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Harvard University", "name_b": "Kyoto University", "labels_a": ["University"], "labels_b": ["University"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Adobe", "name_b": "Walmart", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Peru", "name_b": "Thailand", "labels_a": ["Country"], "labels_b": ["Country"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Lisbon", "name_b": "Nairobi", "labels_a": ["City"], "labels_b": ["City"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Emma Clarke", "name_b": "Diego Ramirez", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Rust", "name_b": "Haskell", "labels_a": ["ProgrammingLanguage"], "labels_b": ["ProgrammingLanguage"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Product Launch", "name_b": "Budget Review", "labels_a": ["Event"], "labels_b": ["Event"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Red Cross", "name_b": "Greenpeace", "labels_a": ["Organization"], "labels_b": ["Organization"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Sony", "name_b": "Ferrari", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Oslo", "name_b": "Karachi", "labels_a": ["City"], "labels_b": ["City"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Helium", "name_b": "Calcium", "labels_a": ["Chemical"], "labels_b": ["Chemical"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Grace Okafor", "name_b": "Liam Murphy", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Nvidia", "name_b": "Mumbai", "labels_a": ["Company"], "labels_b": ["City"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Lake Geneva", "name_b": "Sahara Desert", "labels_a": ["Location"], "labels_b": ["Location"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Blockchain", "name_b": "Photosynthesis", "labels_a": ["Concept"], "labels_b": ["Concept"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Airbnb", "name_b": "Chevron", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Kenya", "name_b": "Vanilla", "labels_a": ["Country"], "labels_b": ["Product"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Flask", "name_b": "Hadoop", "labels_a": ["Technology"], "labels_b": ["Technology"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Berlin", "name_b": "Sophie Laurent", "labels_a": ["City"], "labels_b": ["Person"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Interpol", "name_b": "World Bank", "labels_a": ["Organization"], "labels_b": ["Organization"], "same_entity": false, "category": "unrelated_different_entity"}
+{"name_a": "Calcutta", "name_b": "Kolkata", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "spelling_variant"}
+{"name_a": "Theni", "name_b": "Teni", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "spelling_variant"}
+{"name_a": "Jasmine", "name_b": "Jazmine", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": true, "category": "spelling_variant"}
+{"name_a": "UCI", "name_b": "University of California, Irvine", "labels_a": ["University"], "labels_b": ["University"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "AD", "name_b": "Anno Domini", "labels_a": ["Concept"], "labels_b": ["Concept"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "BC", "name_b": "Before Christ", "labels_a": ["Concept"], "labels_b": ["Concept"], "same_entity": true, "category": "abbreviation"}
+{"name_a": "Rahul", "name_b": "Raoul", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Vignesh", "name_b": "Vinesh", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Bronx", "name_b": "Bronze", "labels_a": ["Location"], "labels_b": ["Material"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Pain", "name_b": "Pain", "labels_a": ["Feeling"], "labels_b": ["Character"], "same_entity": false, "category": "same_name_different_entity"}
+{"name_a": "Lakshmi", "name_b": "Laxmi", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": true, "category": "spelling_variant"}
+{"name_a": "Mysore", "name_b": "Mysuru", "labels_a": ["City"], "labels_b": ["City"], "same_entity": true, "category": "spelling_variant"}
+{"name_a": "Deepavali", "name_b": "Diwali", "labels_a": ["Festival"], "labels_b": ["Event"], "same_entity": true, "category": "spelling_variant"}
+{"name_a": "Subramanian, Karthik", "name_b": "Karthik Subramanian", "labels_a": ["Person"], "labels_b": ["Person"], "same_entity": true, "category": "word_order"}
+{"name_a": "Hotel Saravana Bhavan", "name_b": "Saravana Bhavan Hotel", "labels_a": ["Restaurant"], "labels_b": ["Company"], "same_entity": true, "category": "word_order"}
+{"name_a": "T.V.S. Motor", "name_b": "TVS Motor", "labels_a": ["Company"], "labels_b": ["Company"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "PhonePe", "name_b": "Phonepe", "labels_a": ["Company"], "labels_b": ["Product"], "same_entity": true, "category": "case_punctuation"}
+{"name_a": "Thiruvarur", "name_b": "Thiruvallur", "labels_a": ["City"], "labels_b": ["City"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Naruto", "name_b": "Boruto", "labels_a": ["Character"], "labels_b": ["Character"], "same_entity": false, "category": "similar_name_different_entity"}
+{"name_a": "Lotus", "name_b": "Lotus", "labels_a": ["Flower"], "labels_b": ["Company"], "same_entity": false, "category": "same_name_different_entity"}
