@@ -27,6 +27,10 @@ from src.core.saving.architect_scratchpad import (
     resolve_prior_context_mode,
     serialize_scratchpad,
 )
+from src.core.saving.chunk_provenance import (
+    locate_piece_start,
+    translate_relationship_spans,
+)
 from src.core.saving.ingestion_manager import IngestionManager
 from src.core.saving.ingest_cost import IngestCostLedger, track_stage
 from src.core.saving.ingest_limits import bind_output_cap
@@ -43,6 +47,38 @@ logger = logging.getLogger(__name__)
 
 _PRIOR_UNIT_WINDOW = 4
 _OUTPUT_LIMIT_SPLIT_FLOOR = 256
+
+
+def _pending_relationship_ids(architect_agent) -> set[int]:
+    return {
+        id(rel)
+        for batch in (getattr(architect_agent, "pending_persistence_batches", None) or [])
+        for rel in batch
+    }
+
+
+def _translate_pending_since(
+    architect_agent,
+    before_ids: set[int],
+    *,
+    unit_text: str,
+    piece_text: str,
+    document_text: str,
+    piece_start: int,
+) -> None:
+    fresh = [
+        rel
+        for batch in (getattr(architect_agent, "pending_persistence_batches", None) or [])
+        for rel in batch
+        if id(rel) not in before_ids
+    ]
+    translate_relationship_spans(
+        fresh,
+        unit_text=unit_text,
+        piece_text=piece_text,
+        document_text=document_text,
+        piece_start=piece_start,
+    )
 
 
 @dataclass
@@ -222,17 +258,22 @@ def _enrich_kg_impl(
     )
     architect_agent.defer_janitor = bool(config.ingest_defer_janitor)
 
+    document_text = input if isinstance(input, str) else str(input or "")
+
     def _run_architect_unit(
         unit_text: str,
         unit_entities: List[ScoutEntity],
         *,
         reset: bool,
         with_context: Optional[Callable[[str], str]] = None,
+        piece_start: int = 0,
     ) -> None:
+        model_text = with_context(unit_text) if with_context else unit_text
+        before_ids = _pending_relationship_ids(architect_agent)
         if architect_mode in ("schema", "batch"):
             try:
                 architect_agent.run_batch_extract(
-                    with_context(unit_text) if with_context else unit_text,
+                    model_text,
                     unit_entities,
                     targeting=targeting,
                     brain_id=brain_id,
@@ -243,18 +284,31 @@ def _enrich_kg_impl(
                     cost_ledger=cost_ledger,
                     escalate=bool(config.ingest_architect_escalate),
                 )
+                _translate_pending_since(
+                    architect_agent,
+                    before_ids,
+                    unit_text=model_text,
+                    piece_text=unit_text,
+                    document_text=document_text,
+                    piece_start=piece_start,
+                )
             except ArchitectOutputLimitError:
                 cleaned = unit_text.strip()
                 if len(cleaned) > _OUTPUT_LIMIT_SPLIT_FLOOR:
                     parts = chunk_text(cleaned, max_chars=max(len(cleaned) // 2, 1))
                     if len(parts) > 1:
                         for index, part in enumerate(parts):
+                            piece_start = locate_piece_start(
+                                document_text, part, piece_start
+                            )
                             _run_architect_unit(
                                 part,
                                 _filter_entities_for_text(unit_entities, part),
                                 reset=reset and index == 0,
                                 with_context=with_context,
+                                piece_start=piece_start,
                             )
+                            piece_start += len(part)
                         return
                 rels = getattr(architect_agent, "relationships_set", None)
                 pending = getattr(architect_agent, "pending_persistence_batches", None)
@@ -263,7 +317,7 @@ def _enrich_kg_impl(
                 )
                 try:
                     architect_agent.run_tooler(
-                        with_context(unit_text) if with_context else unit_text,
+                        model_text,
                         unit_entities,
                         targeting=targeting,
                         brain_id=brain_id,
@@ -271,6 +325,14 @@ def _enrich_kg_impl(
                         ingestion_session_id=ingestion_session_id,
                         mode=("coarse" if mode == "coarse" else "granular"),
                         reset=reset,
+                    )
+                    _translate_pending_since(
+                        architect_agent,
+                        before_ids,
+                        unit_text=model_text,
+                        piece_text=unit_text,
+                        document_text=document_text,
+                        piece_start=piece_start,
                     )
                     cost_ledger.record_architect_unit(escalated=True)
                     return
@@ -280,7 +342,7 @@ def _enrich_kg_impl(
                     raise
         else:
             architect_agent.run_tooler(
-                with_context(unit_text) if with_context else unit_text,
+                model_text,
                 unit_entities,
                 targeting=targeting,
                 brain_id=brain_id,
@@ -288,6 +350,14 @@ def _enrich_kg_impl(
                 ingestion_session_id=ingestion_session_id,
                 mode=("coarse" if mode == "coarse" else "granular"),
                 reset=reset,
+            )
+            _translate_pending_since(
+                architect_agent,
+                before_ids,
+                unit_text=model_text,
+                piece_text=unit_text,
+                document_text=document_text,
+                piece_start=piece_start,
             )
             cost_ledger.record_architect_unit(escalated=False)
 
@@ -320,6 +390,7 @@ def _enrich_kg_impl(
 
         with track_stage(cost_ledger, "architect"):
             first_unit = True
+            piece_cursor = 0
             for idx, chunk in enumerate(chunks):
                 chunk_entities = (
                     per_chunk_entities[idx] if idx < len(per_chunk_entities) else []
@@ -359,9 +430,15 @@ def _enrich_kg_impl(
                         )
                     elif prior_context_mode == "raw" and not first_unit:
                         with_context = partial(_architect_unit_text, prior_chunks=chunks[:idx])
+                    part_start = locate_piece_start(document_text, part, piece_cursor)
                     _run_architect_unit(
-                        part, part_entities, reset=first_unit, with_context=with_context
+                        part,
+                        part_entities,
+                        reset=first_unit,
+                        with_context=with_context,
+                        piece_start=part_start,
                     )
+                    piece_cursor = part_start + len(part)
                     first_unit = False
     else:
         with track_stage(cost_ledger, "scout"):
@@ -377,7 +454,7 @@ def _enrich_kg_impl(
         entities = list(scout_response.entities)
         logger.debug("[DEBUG (initial_scout_entities)]: %s", entities)
         with track_stage(cost_ledger, "architect"):
-            _run_architect_unit(input, entities, reset=True)
+            _run_architect_unit(input, entities, reset=True, piece_start=0)
 
     if mode == "granular" and config.ingest_defer_janitor:
         with track_stage(cost_ledger, "janitor"):
