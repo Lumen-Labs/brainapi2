@@ -118,7 +118,9 @@ def _eager_result(eager):
         if isinstance(result, BaseException):
             raise result
         raise RuntimeError(result)
-    return eager.result
+    if eager.successful():
+        return eager.result
+    return None
 
 
 def ingest_staged_reference(brain_id, root_id, unit_id):

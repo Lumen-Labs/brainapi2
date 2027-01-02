@@ -394,6 +394,9 @@ def test_staged_reference_reads_eager_result_without_get(monkeypatch):
         def failed(self):
             return self._failed
 
+        def successful(self):
+            return not self._failed
+
         def get(self):
             raise RuntimeError("Never call result.get() within a task!")
 
@@ -436,6 +439,9 @@ def test_staged_reference_reraises_eager_failure_without_get(monkeypatch):
         def failed(self):
             return True
 
+        def successful(self):
+            return False
+
         def get(self):
             raise RuntimeError("Never call result.get() within a task!")
 
@@ -454,6 +460,39 @@ def test_staged_reference_reraises_eager_failure_without_get(monkeypatch):
 
     with pytest.raises(ValueError, match="extract failed"):
         ingest_worker.ingest_staged_reference("brain", "root", "unit")
+
+
+def test_staged_reference_returns_none_when_eager_task_is_ignored(monkeypatch):
+    from celery.exceptions import Ignore
+
+    from src.core.saving import ingest_worker
+
+    class Eager:
+        result = Ignore()
+
+        def failed(self):
+            return False
+
+        def successful(self):
+            return False
+
+        def get(self):
+            raise RuntimeError("Never call result.get() within a task!")
+
+    monkeypatch.setattr(
+        ingest_worker,
+        "_load_staged_message",
+        lambda *_: {"kind": "source", "payload": {}},
+    )
+    monkeypatch.setattr(
+        "src.workers.tasks.ingestion.ingest_data",
+        SimpleNamespace(apply=lambda **_kwargs: Eager()),
+    )
+    monkeypatch.setattr("src.workers.tasks.ingestion.ingest_file", SimpleNamespace())
+    monkeypatch.setattr("src.workers.tasks.ingestion.ingest_structured_data", SimpleNamespace())
+    monkeypatch.setattr("src.workers.tasks.ingestion.ingest_url", SimpleNamespace())
+
+    assert ingest_worker.ingest_staged_reference("brain", "root", "unit") is None
 
 
 def test_worker_commits_only_while_claim_is_current(monkeypatch):
