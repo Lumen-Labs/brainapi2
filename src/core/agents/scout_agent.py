@@ -17,7 +17,7 @@ from src.core.saving.ingest_cost import submit_with_context
 from typing import Dict, List, Literal, Optional
 
 from langchain.tools import BaseTool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from tenacity import (
     RetryError,
     retry,
@@ -33,17 +33,149 @@ from src.adapters.llm import LLMAdapter
 from src.config import config
 from src.constants.kg import Node
 from src.constants.prompts.scout_agent import (
+    COMPACT_SCOUT_AGENT_COARSE_EXTRACT_ENTITIES_PROMPT,
+    COMPACT_SCOUT_AGENT_COARSE_SYSTEM_PROMPT,
+    COMPACT_SCOUT_AGENT_CONTINUE_PROMPT,
+    COMPACT_SCOUT_AGENT_EXTRACT_ENTITIES_PROMPT,
+    COMPACT_SCOUT_AGENT_SYSTEM_PROMPT,
     SCOUT_AGENT_COARSE_EXTRACT_ENTITIES_PROMPT,
     SCOUT_AGENT_COARSE_SYSTEM_PROMPT,
     SCOUT_AGENT_EXTRACT_ENTITIES_PROMPT,
     SCOUT_AGENT_EXTRACT_STRUCTURED_ENTITIES_PROMPT,
     SCOUT_AGENT_SYSTEM_PROMPT,
 )
+from src.core.saving.compact_extract import (
+    compact_extract_enabled,
+    fill_event_descriptions_from_source,
+    last_message_text,
+    salvage_truncated_json,
+    shorten_scout_entities,
+)
 from src.core.agents.core import parse_structured_from_messages, runtime_agent_factory
 from src.core.agents.core.parsing import get_finish_reason_from_response
 from src.core.plugins.prompts import prompt_registry
 from src.services.api.constants.requests import IngestionTripleSet
 from src.utils.text_chunking import chunk_text as _chunk_text
+
+
+def _parse_scout_response(response: dict):
+    structured = response.get("structured_response")
+    if isinstance(structured, dict):
+        try:
+            structured = _ScoutAgentResponse.model_validate(structured)
+        except ValidationError:
+            structured = None
+    elif isinstance(structured, _ScoutAgentResponse):
+        pass
+    else:
+        structured = None
+    if structured is None or not getattr(structured, "entities", None):
+        fallback = parse_structured_from_messages(
+            response.get("messages", []), _ScoutAgentResponse
+        )
+        if fallback is not None and getattr(fallback, "entities", None):
+            structured = fallback
+    if structured is None or not getattr(structured, "entities", None):
+        salvaged = salvage_truncated_json(
+            last_message_text(response.get("messages", []))
+        )
+        if salvaged and salvaged.get("entities"):
+            try:
+                structured = _ScoutAgentResponse.model_validate(
+                    {"entities": salvaged.get("entities") or []}
+                )
+            except ValidationError:
+                structured = None
+    if structured is None:
+        structured = _ScoutAgentResponse(entities=[])
+    return structured
+
+
+def _merge_scout_entities(primary, extra):
+    merged = []
+    seen = set()
+    for entity in list(getattr(primary, "entities", []) or []) + list(
+        getattr(extra, "entities", []) or []
+    ):
+        key = (
+            (getattr(entity, "name", None) or "").strip().lower(),
+            (getattr(entity, "type", None) or "").strip().lower(),
+            getattr(entity, "happened_at", None) or "",
+        )
+        if key in seen or not key[0]:
+            continue
+        seen.add(key)
+        merged.append(entity)
+    return _ScoutAgentResponse(entities=merged)
+
+
+def _continue_compact_scout(agent, salvaged, context: dict):
+    if not getattr(salvaged, "entities", None):
+        return None
+    already = [
+        {
+            "type": entity.type,
+            "name": entity.name,
+            "happened_at": entity.happened_at,
+        }
+        for entity in salvaged.entities
+    ]
+    prompt = prompt_registry.get(
+        "COMPACT_SCOUT_AGENT_CONTINUE_PROMPT",
+        COMPACT_SCOUT_AGENT_CONTINUE_PROMPT,
+    ).format(
+        already_extracted=already,
+        targeting=context["targeting_str"],
+        reference_time=context["reference_time_str"],
+        text=context["text"],
+    )
+
+    def _invoke_agent():
+        return agent.invoke(
+            {"messages": [{"role": "user", "content": prompt}]},
+            config={
+                "tags": ["scout_agent"],
+                "metadata": {
+                    "agent": "scout_agent",
+                    "brain_id": context["brain_id"],
+                    **(
+                        {"ingestion_session_id": context["ingestion_session_id"]}
+                        if context["ingestion_session_id"]
+                        else {}
+                    ),
+                },
+            },
+        )
+
+    @retry(
+        stop=stop_after_attempt(context["max_retries"]),
+        wait=wait_exponential(multiplier=1, min=2, max=30),
+        retry=retry_if_exception_type(TimeoutError),
+        reraise=True,
+    )
+    def _invoke_agent_with_retry():
+        try:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = submit_with_context(executor, _invoke_agent)
+                return future.result(timeout=context["timeout"])
+        except FutureTimeoutError as exc:
+            raise TimeoutError(
+                f"Scout agent invoke timed out after {context['timeout']} seconds. "
+                "This may indicate a network issue or the LLM service is unresponsive."
+            ) from exc
+
+    try:
+        response = _invoke_agent_with_retry()
+    except (RetryError, TimeoutError):
+        return salvaged
+
+    messages = response.get("messages", [])
+    finish_reason = get_finish_reason_from_response(messages[-1]) if messages else None
+    continued = _parse_scout_response(response)
+    merged = _merge_scout_entities(salvaged, continued)
+    if str(finish_reason).upper() in {"MAX_TOKENS", "LENGTH", "MAX_LENGTH"}:
+        return merged if merged.entities else None
+    return merged
 
 
 class _ScoutEntity(BaseModel):
@@ -135,18 +267,31 @@ class ScoutAgent:
         brain_id: str = "default",
         mode: Literal["granular", "coarse"] = "granular",
     ):
+        compact = compact_extract_enabled()
         if mode == "granular":
-            system_prompt = prompt_registry.get(
-                "SCOUT_AGENT_SYSTEM_PROMPT", SCOUT_AGENT_SYSTEM_PROMPT
-            ).format(
-                extra_system_prompt=extra_system_prompt if extra_system_prompt else ""
-            )
+            if compact:
+                system_prompt = prompt_registry.get(
+                    "COMPACT_SCOUT_AGENT_SYSTEM_PROMPT",
+                    COMPACT_SCOUT_AGENT_SYSTEM_PROMPT,
+                )
+            else:
+                system_prompt = prompt_registry.get(
+                    "SCOUT_AGENT_SYSTEM_PROMPT", SCOUT_AGENT_SYSTEM_PROMPT
+                ).format(
+                    extra_system_prompt=extra_system_prompt if extra_system_prompt else ""
+                )
         elif mode == "coarse":
-            system_prompt = prompt_registry.get(
-                "SCOUT_AGENT_COARSE_SYSTEM_PROMPT", SCOUT_AGENT_COARSE_SYSTEM_PROMPT
-            ).format(
-                extra_system_prompt=extra_system_prompt if extra_system_prompt else ""
-            )
+            if compact:
+                system_prompt = prompt_registry.get(
+                    "COMPACT_SCOUT_AGENT_COARSE_SYSTEM_PROMPT",
+                    COMPACT_SCOUT_AGENT_COARSE_SYSTEM_PROMPT,
+                )
+            else:
+                system_prompt = prompt_registry.get(
+                    "SCOUT_AGENT_COARSE_SYSTEM_PROMPT", SCOUT_AGENT_COARSE_SYSTEM_PROMPT
+                ).format(
+                    extra_system_prompt=extra_system_prompt if extra_system_prompt else ""
+                )
         else:
             raise ValueError(f"Invalid mode for scout agent: {mode}")
 
@@ -329,12 +474,14 @@ class ScoutAgent:
                 structured = fallback
         if structured is None:
             structured = _ScoutAgentResponse(entities=[])
-        return ScoutAgentResponse(
-            entities=[
-                ScoutEntity(**entity.model_dump(mode="json"))
-                for entity in structured.entities
-            ],
-        )
+        entities = [
+            ScoutEntity(**entity.model_dump(mode="json"))
+            for entity in structured.entities
+        ]
+        if compact_extract_enabled():
+            shorten_scout_entities(entities)
+            fill_event_descriptions_from_source(entities, text)
+        return ScoutAgentResponse(entities=entities)
 
     def run(
         self,
@@ -434,21 +581,36 @@ class ScoutAgent:
             if preferred_extraction_entities
             else ""
         )
+        compact = compact_extract_enabled()
         if mode == "granular":
-            prompt = prompt_registry.get(
-                "SCOUT_AGENT_EXTRACT_ENTITIES_PROMPT",
-                SCOUT_AGENT_EXTRACT_ENTITIES_PROMPT,
-            ).format(
+            prompt_name = (
+                "COMPACT_SCOUT_AGENT_EXTRACT_ENTITIES_PROMPT"
+                if compact
+                else "SCOUT_AGENT_EXTRACT_ENTITIES_PROMPT"
+            )
+            prompt_default = (
+                COMPACT_SCOUT_AGENT_EXTRACT_ENTITIES_PROMPT
+                if compact
+                else SCOUT_AGENT_EXTRACT_ENTITIES_PROMPT
+            )
+            prompt = prompt_registry.get(prompt_name, prompt_default).format(
                 text=text,
                 targeting=targeting_str,
                 reference_time=reference_time_str,
                 preferred_entities=preferred_str,
             )
         elif mode == "coarse":
-            prompt = prompt_registry.get(
-                "SCOUT_AGENT_COARSE_EXTRACT_ENTITIES_PROMPT",
-                SCOUT_AGENT_COARSE_EXTRACT_ENTITIES_PROMPT,
-            ).format(
+            prompt_name = (
+                "COMPACT_SCOUT_AGENT_COARSE_EXTRACT_ENTITIES_PROMPT"
+                if compact
+                else "SCOUT_AGENT_COARSE_EXTRACT_ENTITIES_PROMPT"
+            )
+            prompt_default = (
+                COMPACT_SCOUT_AGENT_COARSE_EXTRACT_ENTITIES_PROMPT
+                if compact
+                else SCOUT_AGENT_COARSE_EXTRACT_ENTITIES_PROMPT
+            )
+            prompt = prompt_registry.get(prompt_name, prompt_default).format(
                 text=text,
                 targeting=targeting_str,
                 reference_time=reference_time_str,
@@ -514,7 +676,26 @@ class ScoutAgent:
         finish_reason = (
             get_finish_reason_from_response(messages[-1]) if messages else None
         )
-        if str(finish_reason).upper() in {"MAX_TOKENS", "LENGTH", "MAX_LENGTH"}:
+        truncated = str(finish_reason).upper() in {"MAX_TOKENS", "LENGTH", "MAX_LENGTH"}
+        structured = _parse_scout_response(response)
+        if truncated and compact:
+            continued = _continue_compact_scout(
+                agent,
+                structured,
+                {
+                    "text": text,
+                    "targeting_str": targeting_str,
+                    "reference_time_str": reference_time_str,
+                    "brain_id": brain_id,
+                    "ingestion_session_id": ingestion_session_id,
+                    "timeout": timeout,
+                    "max_retries": max_retries,
+                },
+            )
+            if continued is not None:
+                structured = continued
+                truncated = False
+        if truncated:
             if len(text.strip()) <= 256:
                 raise ValueError(
                     "Entity extraction exceeded the model output limit on a short section."
@@ -532,23 +713,11 @@ class ScoutAgent:
                 max_chars_per_chunk=len(text.strip()) // 2,
             )
 
-        structured = response.get("structured_response")
-        if isinstance(structured, dict):
-            try:
-                structured = _ScoutAgentResponse.model_validate(structured)
-            except Exception:
-                structured = None
-        if structured is None or not getattr(structured, "entities", None):
-            fallback = parse_structured_from_messages(
-                response.get("messages", []), _ScoutAgentResponse
-            )
-            if fallback is not None and getattr(fallback, "entities", None):
-                structured = fallback
-        if structured is None:
-            structured = _ScoutAgentResponse(entities=[])
-        return ScoutAgentResponse(
-            entities=[
-                ScoutEntity(**entity.model_dump(mode="json"))
-                for entity in structured.entities
-            ],
-        )
+        entities = [
+            ScoutEntity(**entity.model_dump(mode="json"))
+            for entity in structured.entities
+        ]
+        if compact:
+            shorten_scout_entities(entities)
+            fill_event_descriptions_from_source(entities, text)
+        return ScoutAgentResponse(entities=entities)

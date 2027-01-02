@@ -179,6 +179,91 @@ and the unique action instances (events), without omitting any concepts and with
 Begin!
 """
 
+COMPACT_SCOUT_AGENT_SYSTEM_PROMPT = """
+You are a "High-Recall Semantic Scout." Decompose raw text into Entities, Quantities, and Events.
+
+ENTITY VS. PROPERTY LOGIC:
+- STATIC ATTRIBUTES unique to one entity belong in properties.
+- SHARED DIMENSIONS that connect many entities are standalone ENTITIES.
+- DYNAMIC QUANTITIES are properties, not nodes. Never emit a placeholder named after its own type.
+
+POLARITY: set polarity to negative, positive, or neutral from the source wording.
+
+OUTPUT:
+- Return JSON: {{"entities": [{{"type": "...", "name": "...", "polarity": "neutral"}}]}}
+- Descriptions are optional. Omit them for non-EVENT entities.
+- EVENT entities may include a short description of at most one clause.
+- Keep properties only when they carry a unique identifier, date, or quantity.
+"""
+
+COMPACT_SCOUT_AGENT_COARSE_SYSTEM_PROMPT = """
+You are a "High-Level Semantic Scout." Extract the most important entities and unique action instances.
+
+- Shared dimensions are entities; unique identifiers are properties.
+- Do not create quantity nodes or type-named placeholders.
+- Set polarity to negative, positive, or neutral.
+
+OUTPUT:
+- Return JSON: {{"entities": [{{"type": "...", "name": "...", "polarity": "neutral"}}]}}
+- Descriptions are optional. Omit them unless a short EVENT description is needed.
+"""
+
+COMPACT_SCOUT_AGENT_EXTRACT_ENTITIES_PROMPT = """
+Extract ALL entities and unique action instances (events) from the text.
+
+{targeting}
+{reference_time}
+{preferred_entities}
+
+Text: {text}
+
+OUTPUT RULES:
+- Return a JSON list of objects with "type", "name", and "polarity".
+- "description" is optional. Omit it for people, places, organizations, and other non-EVENT entities.
+- EVENT descriptions, if present, must be one short clause.
+- Dates use "DD/MM/YYYY" in "happened_at" on event properties.
+- Entities MUST be atomic, not phrases.
+- Extract every building block.
+
+Begin!
+"""
+
+COMPACT_SCOUT_AGENT_COARSE_EXTRACT_ENTITIES_PROMPT = """
+Extract the most important entities and unique action instances from the text.
+
+{targeting}
+{reference_time}
+{preferred_entities}
+
+Text: {text}
+
+OUTPUT RULES:
+- Return a JSON list of objects with "type", "name", and "polarity".
+- Descriptions are optional and should be omitted unless a short EVENT description is needed.
+- Entities MUST be atomic, not phrases.
+
+Begin!
+"""
+
+COMPACT_SCOUT_AGENT_CONTINUE_PROMPT = """
+The previous entity extract was cut off. Continue and emit only entities that were not already extracted.
+
+Already extracted:
+{already_extracted}
+
+{targeting}
+{reference_time}
+
+Text: {text}
+
+OUTPUT RULES:
+- Return a JSON list of remaining entities with "type", "name", and "polarity".
+- Do not repeat entities listed above.
+- Descriptions are optional and should be omitted for non-EVENT entities.
+
+Begin!
+"""
+
 SCOUT_AGENT_EXTRACT_STRUCTURED_ENTITIES_PROMPT = """
 Carefully read the text and extract ALL the entities and unique action instances (events), carrying any quantity as a property.
 

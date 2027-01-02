@@ -50,8 +50,22 @@ from src.constants.prompts.architect_agent import (
     ARCHITECT_AGENT_TOOLER_SYSTEM_PROMPT,
     BATCH_ARCHITECT_EXTRACT_PROMPT,
     BATCH_ARCHITECT_REPAIR_PROMPT,
+    COMPACT_BATCH_ARCHITECT_CONTINUE_PROMPT,
+    COMPACT_BATCH_ARCHITECT_EXTRACT_PROMPT,
+    COMPACT_BATCH_ARCHITECT_REPAIR_PROMPT,
     STRUCTURED_ARCHITECT_AGENT_CREATE_RELATIONSHIPS_PROMPT,
     STRUCTURED_ARCHITECT_AGENT_FIX_RELATIONSHIPS_PROMPT,
+)
+from src.core.saving.compact_extract import (
+    CompactExtractResponse,
+    compact_entity_payload,
+    compact_extract_enabled,
+    invalid_repair_items,
+    last_message_text,
+    merge_batch_extracts,
+    parse_compact_extract,
+    relationship_continue_keys,
+    salvage_truncated_json,
 )
 from src.core.agents.core import runtime_agent_factory
 from src.core.agents.scout_agent import ScoutEntity
@@ -1588,18 +1602,22 @@ class ArchitectAgent:
             for uuid_, entity in entities_dict.items()
         }
 
+        compact = compact_extract_enabled()
         self._get_agent(
-            output_schema=BatchExtractResponse,
+            output_schema=CompactExtractResponse if compact else BatchExtractResponse,
             brain_id=brain_id,
             targeting=targeting,
             type_="single",
             mode=mode,
         )
 
-        entity_payload = [
-            strip_properties([entity.model_dump(mode="json")])[0]
-            for entity in entities
-        ]
+        if compact:
+            entity_payload = compact_entity_payload(entities)
+        else:
+            entity_payload = [
+                strip_properties([entity.model_dump(mode="json")])[0]
+                for entity in entities
+            ]
         targeting_block = (
             f"""
 The information is related to the following node; connect relationships to it
@@ -1618,14 +1636,8 @@ Description: {targeting.description}
         repair_calls = 0
         max_schema_calls = max(1, int(config.ingest_architect_max_schema_calls))
 
-        def _invoke(prompt: str) -> BatchExtractResponse:
+        def _invoke(prompt: str):
             nonlocal schema_calls
-            messages_list = [
-                {
-                    "role": "user",
-                    "content": prompt,
-                }
-            ]
             metadata = {
                 "agent": "architect_agent",
                 "brain_id": brain_id,
@@ -1636,7 +1648,7 @@ Description: {targeting.description}
 
             def _call():
                 return self.agent.invoke(
-                    {"messages": messages_list},
+                    {"messages": [{"role": "user", "content": prompt}]},
                     config={
                         "tags": ["architect_agent", "architect_batch"],
                         "metadata": metadata,
@@ -1665,11 +1677,27 @@ Description: {targeting.description}
             finish_reason = (
                 get_finish_reason_from_response(messages[-1]) if messages else None
             )
-            if str(finish_reason).upper() in {"MAX_TOKENS", "LENGTH", "MAX_LENGTH"}:
+            truncated = str(finish_reason).upper() in {
+                "MAX_TOKENS",
+                "LENGTH",
+                "MAX_LENGTH",
+            }
+            structured = response.get("structured_response")
+            parse_issues = []
+            if compact:
+                payload = structured
+                if truncated or payload is None:
+                    salvaged = salvage_truncated_json(last_message_text(messages))
+                    if salvaged:
+                        payload = salvaged
+                extracted_compact, parse_issues = parse_compact_extract(
+                    payload, source_text=text, scout_entities=entities
+                )
+                return extracted_compact, parse_issues, truncated
+            if truncated:
                 raise ArchitectOutputLimitError(
                     "Relationship extraction exceeded the model output limit."
                 )
-            structured = response.get("structured_response")
             if isinstance(structured, dict):
                 try:
                     structured = BatchExtractResponse.model_validate(structured)
@@ -1682,37 +1710,101 @@ Description: {targeting.description}
                 structured = fallback
             if structured is None:
                 structured = BatchExtractResponse(relationships=[], new_nodes=[])
-            return structured
+            return structured, parse_issues, False
 
-        primary_prompt = prompt_registry.get(
-            "BATCH_ARCHITECT_EXTRACT_PROMPT",
-            BATCH_ARCHITECT_EXTRACT_PROMPT,
-        ).format(
-            text=text,
-            entities=entity_payload,
-            targeting=targeting_block,
-        )
-        extracted = _invoke(primary_prompt)
+        if compact:
+            primary_prompt = prompt_registry.get(
+                "COMPACT_BATCH_ARCHITECT_EXTRACT_PROMPT",
+                COMPACT_BATCH_ARCHITECT_EXTRACT_PROMPT,
+            ).format(
+                text=text,
+                entities=entity_payload,
+                targeting=targeting_block,
+            )
+        else:
+            primary_prompt = prompt_registry.get(
+                "BATCH_ARCHITECT_EXTRACT_PROMPT",
+                BATCH_ARCHITECT_EXTRACT_PROMPT,
+            ).format(
+                text=text,
+                entities=entity_payload,
+                targeting=targeting_block,
+            )
+        extracted, parse_issues, truncated = _invoke(primary_prompt)
+        if compact and truncated and schema_calls < max_schema_calls:
+            continue_prompt = prompt_registry.get(
+                "COMPACT_BATCH_ARCHITECT_CONTINUE_PROMPT",
+                COMPACT_BATCH_ARCHITECT_CONTINUE_PROMPT,
+            ).format(
+                accepted_keys=relationship_continue_keys(extracted.relationships),
+                text=text,
+                entities=entity_payload,
+            )
+            try:
+                continued, continue_issues, continue_truncated = _invoke(
+                    continue_prompt
+                )
+            except ArchitectOutputLimitError:
+                continued, continue_issues, continue_truncated = (
+                    BatchExtractResponse(),
+                    [],
+                    True,
+                )
+            extracted = merge_batch_extracts(extracted, continued)
+            parse_issues = list(parse_issues) + list(continue_issues)
+            truncated = continue_truncated
+            if truncated and not extracted.relationships:
+                raise ArchitectOutputLimitError(
+                    "Relationship extraction exceeded the model output limit."
+                )
+        elif truncated:
+            raise ArchitectOutputLimitError(
+                "Relationship extraction exceeded the model output limit."
+            )
         validation = validate_batch_extract(
             extracted, source_text=text, scout_entities=entities
         )
         primary_validation = validation
+        primary_extracted = extracted
 
-        if validation.rejected and schema_calls < max_schema_calls:
-            repair_prompt = prompt_registry.get(
-                "BATCH_ARCHITECT_REPAIR_PROMPT",
-                BATCH_ARCHITECT_REPAIR_PROMPT,
-            ).format(
-                errors="\n".join(validation.reasons),
-                text=text,
-                entities=entity_payload,
-            )
+        needs_repair = bool(validation.rejected or parse_issues)
+        if needs_repair and schema_calls < max_schema_calls:
+            if compact:
+                repair_prompt = prompt_registry.get(
+                    "COMPACT_BATCH_ARCHITECT_REPAIR_PROMPT",
+                    COMPACT_BATCH_ARCHITECT_REPAIR_PROMPT,
+                ).format(
+                    errors="\n".join(
+                        [issue.reason for issue in parse_issues]
+                        + validation.reasons
+                    ),
+                    invalid_items=invalid_repair_items(
+                        parse_issues, validation.rejected
+                    ),
+                    accepted_keys=relationship_continue_keys(
+                        validation.accepted
+                    ),
+                    text=text,
+                    entities=entity_payload,
+                )
+            else:
+                repair_prompt = prompt_registry.get(
+                    "BATCH_ARCHITECT_REPAIR_PROMPT",
+                    BATCH_ARCHITECT_REPAIR_PROMPT,
+                ).format(
+                    errors="\n".join(validation.reasons),
+                    text=text,
+                    entities=entity_payload,
+                )
             repair_calls += 1
             try:
-                extracted = _invoke(repair_prompt)
+                extracted, repair_issues, _repair_truncated = _invoke(repair_prompt)
             except ArchitectOutputLimitError:
                 repaired_validation = primary_validation
             else:
+                if compact:
+                    extracted = merge_batch_extracts(primary_extracted, extracted)
+                    parse_issues = repair_issues
                 repaired_validation = validate_batch_extract(
                     extracted, source_text=text, scout_entities=entities
                 )

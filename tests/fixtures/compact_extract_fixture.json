@@ -1,0 +1,146 @@
+{
+  "source": "Alice hired Bob as a contractor on 12/03/2024. The contract lasted 40 hours. Bob reported to Alice in Berlin.",
+  "entities": [
+    {
+      "uuid": "u-alice",
+      "name": "Alice",
+      "type": "PERSON",
+      "description": "Alice hired Bob as a contractor and later received Bob's report in Berlin.",
+      "properties": {"role": "manager"}
+    },
+    {
+      "uuid": "u-hiring",
+      "name": "Hiring",
+      "type": "EVENT",
+      "description": "Alice hired Bob as a contractor on 12/03/2024 for a 40 hour contract.",
+      "happened_at": "12/03/2024",
+      "properties": {}
+    },
+    {
+      "uuid": "u-bob",
+      "name": "Bob",
+      "type": "PERSON",
+      "description": "Bob was hired as a contractor and reported to Alice in Berlin.",
+      "properties": {"role": "contractor"}
+    },
+    {
+      "uuid": "u-berlin",
+      "name": "Berlin",
+      "type": "CITY",
+      "description": "Berlin is the city where Bob reported to Alice.",
+      "properties": {}
+    }
+  ],
+  "verbose_extract": {
+    "new_nodes": [],
+    "relationships": [
+      {
+        "tail": {
+          "uuid": "u-alice",
+          "name": "Alice",
+          "type": "PERSON",
+          "description": "Alice hired Bob as a contractor and later received Bob's report in Berlin.",
+          "properties": {"role": "manager"}
+        },
+        "tip": {
+          "uuid": "u-hiring",
+          "name": "Hiring",
+          "type": "EVENT",
+          "description": "Alice hired Bob as a contractor on 12/03/2024 for a 40 hour contract.",
+          "happened_at": "12/03/2024",
+          "properties": {}
+        },
+        "name": "MADE",
+        "description": "Alice initiated the hiring of Bob as a contractor.",
+        "amount": 40,
+        "source_span": "Alice hired Bob as a contractor on 12/03/2024.",
+        "happened_at": "12/03/2024"
+      },
+      {
+        "tail": {
+          "uuid": "u-hiring",
+          "name": "Hiring",
+          "type": "EVENT",
+          "description": "Alice hired Bob as a contractor on 12/03/2024 for a 40 hour contract.",
+          "happened_at": "12/03/2024",
+          "properties": {}
+        },
+        "tip": {
+          "uuid": "u-bob",
+          "name": "Bob",
+          "type": "PERSON",
+          "description": "Bob was hired as a contractor and reported to Alice in Berlin.",
+          "properties": {"role": "contractor"}
+        },
+        "name": "TARGETED",
+        "description": "The hiring event targeted Bob as the contractor.",
+        "amount": 40,
+        "source_span": "Alice hired Bob as a contractor on 12/03/2024. The contract lasted 40 hours.",
+        "happened_at": "12/03/2024"
+      },
+      {
+        "tail": {
+          "uuid": "u-bob",
+          "name": "Bob",
+          "type": "PERSON",
+          "description": "Bob was hired as a contractor and reported to Alice in Berlin.",
+          "properties": {"role": "contractor"}
+        },
+        "tip": {
+          "uuid": "u-alice",
+          "name": "Alice",
+          "type": "PERSON",
+          "description": "Alice hired Bob as a contractor and later received Bob's report in Berlin.",
+          "properties": {"role": "manager"}
+        },
+        "name": "REPORTED_TO",
+        "description": "Bob reported to Alice in Berlin after the contract work.",
+        "source_span": "Bob reported to Alice in Berlin."
+      },
+      {
+        "tail": {
+          "uuid": "u-bob",
+          "name": "Bob",
+          "type": "PERSON",
+          "description": "Bob was hired as a contractor and reported to Alice in Berlin.",
+          "properties": {"role": "contractor"}
+        },
+        "tip": {
+          "uuid": "u-berlin",
+          "name": "Berlin",
+          "type": "CITY",
+          "description": "Berlin is the city where Bob reported to Alice.",
+          "properties": {}
+        },
+        "name": "IN_LOCATION",
+        "description": "Bob reported to Alice while in Berlin.",
+        "source_span": "Bob reported to Alice in Berlin."
+      }
+    ]
+  },
+  "compact_extract": {
+    "new_nodes": [],
+    "relationships": [
+      {"tail": "e0", "tip": "e1", "name": "MADE", "span_start": 0, "span_end": 46, "amount": 40, "happened_at": "12/03/2024"},
+      {"tail": "e1", "tip": "e2", "name": "TARGETED", "span_start": 0, "span_end": 76, "amount": 40, "happened_at": "12/03/2024"},
+      {"tail": "e2", "tip": "e0", "name": "REPORTED_TO", "span_start": 77, "span_end": 109},
+      {"tail": "e2", "tip": "e3", "name": "IN_LOCATION", "span_start": 77, "span_end": 109}
+    ]
+  },
+  "verbose_scout": {
+    "entities": [
+      {"type": "PERSON", "name": "Alice", "description": "Alice hired Bob as a contractor and later received Bob's report in Berlin.", "polarity": "neutral"},
+      {"type": "EVENT", "name": "Hiring", "description": "Alice hired Bob as a contractor on 12/03/2024 for a 40 hour contract.", "happened_at": "12/03/2024", "polarity": "neutral"},
+      {"type": "PERSON", "name": "Bob", "description": "Bob was hired as a contractor and reported to Alice in Berlin.", "polarity": "neutral"},
+      {"type": "CITY", "name": "Berlin", "description": "Berlin is the city where Bob reported to Alice.", "polarity": "neutral"}
+    ]
+  },
+  "compact_scout": {
+    "entities": [
+      {"type": "PERSON", "name": "Alice", "polarity": "neutral"},
+      {"type": "EVENT", "name": "Hiring", "happened_at": "12/03/2024", "polarity": "neutral"},
+      {"type": "PERSON", "name": "Bob", "polarity": "neutral"},
+      {"type": "CITY", "name": "Berlin", "polarity": "neutral"}
+    ]
+  }
+}

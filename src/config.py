@@ -872,6 +872,9 @@ class Config:
         self.ingest_architect_scratchpad_token_cap = int(
             os.getenv("INGEST_ARCHITECT_SCRATCHPAD_TOKEN_CAP", "500")
         )
+        self.ingest_compact_extract = (
+            os.getenv("INGEST_COMPACT_EXTRACT", "false") == "true"
+        )
         self.docparser_endpoint = os.getenv("DOCPARSER_ENDPOINT")
         self.docparser_token = os.getenv("DOCPARSER_TOKEN")
         self.app_host = os.getenv("APP_HOST")
