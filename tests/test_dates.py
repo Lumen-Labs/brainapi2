@@ -163,6 +163,81 @@ class ResolveRelativeDateTests(unittest.TestCase):
             "28/02/2100",
         )
 
+    def test_extended_relative_date_phrases(self):
+        cases = (
+            ("2 months ago", "08/03/2023"),
+            ("1 month ago", "08/04/2023"),
+            ("in 2 months", "08/07/2023"),
+            ("in 1 month", "08/06/2023"),
+            ("in 2 weeks", "22/05/2023"),
+            ("in 1 week", "15/05/2023"),
+            ("2 years ago", "08/05/2021"),
+            ("1 year ago", "08/05/2022"),
+            ("in 2 years", "08/05/2025"),
+            ("in 1 year", "08/05/2024"),
+            ("last year", "08/05/2022"),
+            ("next year", "08/05/2024"),
+        )
+        for phrase, expected in cases:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(
+                    resolve_relative_date(phrase, LOCOMO_TIMESTAMP),
+                    expected,
+                )
+
+    def test_relative_date_patterns_are_case_insensitive(self):
+        cases = (
+            ("2 MONTHS AGO", "08/03/2023"),
+            ("IN 2 MONTHS", "08/07/2023"),
+            ("IN 2 WEEKS", "22/05/2023"),
+            ("2 YEARS AGO", "08/05/2021"),
+            ("IN 2 YEARS", "08/05/2025"),
+            ("LAST YEAR", "08/05/2022"),
+            ("NEXT YEAR", "08/05/2024"),
+        )
+        for phrase, expected in cases:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(
+                    resolve_relative_date(phrase, LOCOMO_TIMESTAMP),
+                    expected,
+                )
+
+    def test_relative_month_end(self):
+        self.assertEqual(
+            resolve_relative_date("1 month ago", "2023-03-31"),
+            "28/02/2023",
+        )
+        self.assertEqual(
+            resolve_relative_date("in 1 month", "2024-01-31"),
+            "29/02/2024",
+        )
+
+    def test_relative_year_leap_day(self):
+        cases = (
+            ("last year", "28/02/2023"),
+            ("next year", "28/02/2025"),
+            ("1 year ago", "28/02/2023"),
+            ("in 1 year", "28/02/2025"),
+        )
+        for phrase, expected in cases:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(
+                    resolve_relative_date(phrase, "2024-02-29"),
+                    expected,
+                )
+
+    def test_unsupported_relative_phrases_remain_unchanged(self):
+        for phrase in (
+            "last weekend",
+            "this morning",
+            "a couple of days ago",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(
+                    resolve_relative_date(phrase, LOCOMO_TIMESTAMP),
+                    phrase,
+                                )
+
 
 class ToNaiveUtcTests(unittest.TestCase):
     def test_naive_value_is_returned_unchanged(self):
