@@ -22,6 +22,7 @@
     "predev": "npm run sync:install-extras",
     "dev": "tsup --watch",
     "typecheck": "npm run sync:install-extras && tsc --noEmit",
+    "test": "node --import tsx --test \"src/**/*.test.ts\"",
     "start": "node dist/index.js",
     "prepublishOnly": "npm run build"
   },
@@ -34,6 +35,7 @@
   "devDependencies": {
     "@types/node": "^22.7.4",
     "tsup": "^8.3.0",
+    "tsx": "^4.23.18",
     "typescript": "^5.6.2"
   },
   "publishConfig": {
