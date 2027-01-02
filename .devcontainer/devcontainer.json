@@ -1,0 +1,13 @@
+{
+  "name": "BrainAPI",
+  "image": "mcr.microsoft.com/devcontainers/python:3.11-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "22.22.0" },
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
+  },
+  "containerEnv": {
+    "POETRY_VIRTUALENVS_IN_PROJECT": "false"
+  },
+  "postCreateCommand": "pipx install poetry==2.1.3 && pipx install pre-commit && poetry install",
+  "forwardPorts": [8000, 8001, 5173]
+}
