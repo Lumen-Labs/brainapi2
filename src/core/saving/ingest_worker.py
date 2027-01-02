@@ -112,6 +112,15 @@ def _load_staged_message(brain_id, root_id, unit_id):
     return message
 
 
+def _eager_result(eager):
+    if eager.failed():
+        result = eager.result
+        if isinstance(result, BaseException):
+            raise result
+        raise RuntimeError(result)
+    return eager.result
+
+
 def ingest_staged_reference(brain_id, root_id, unit_id):
     from src.workers.tasks.ingestion import (
         ingest_data,
@@ -133,10 +142,12 @@ def ingest_staged_reference(brain_id, root_id, unit_id):
             )
         return
     if message.get("kind") == "file_discovery":
-        return ingest_file.apply(kwargs=payload, task_id=unit_id, headers=headers).get()
+        return _eager_result(
+            ingest_file.apply(kwargs=payload, task_id=unit_id, headers=headers)
+        )
     task = {
         "source": ingest_data,
         "structured": ingest_structured_data,
         "url_discovery": ingest_url,
     }[message.get("kind", "source")]
-    return task.apply(args=[payload], task_id=unit_id, headers=headers).get()
+    return _eager_result(task.apply(args=[payload], task_id=unit_id, headers=headers))
