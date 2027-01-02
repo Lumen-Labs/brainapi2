@@ -6,10 +6,29 @@ from celery.exceptions import Ignore
 
 from src.core.saving import ingest_staging
 from src.core.saving.ingest_staged_output import commit_output
+from src.core.saving.ingest_batch import ingest_phase
+from src.core.saving.ingest_task_errors import (
+    format_task_error,
+    log_task_failure,
+    record_task_failure,
+)
 from src.core.saving.ingest_write_buffer import capture_writes
 
 
-def execute_staged_unit(brain_id, root_id, unit_id, process, *, discovery=False, wait_for_sections=False):
+def _record_unit_exception(brain_id, root_id, unit_id, attempt, exc, stage):
+    error = format_task_error(exc)
+    run = ingest_staging.record_unit_failure(
+        brain_id, root_id, unit_id, attempt, error=error, stage=stage,
+    )
+    if run and ingest_phase(run) in {"failed", "discarding"}:
+        record_task_failure(root_id, brain_id, exc, stage=stage)
+    else:
+        log_task_failure(root_id, stage, exc)
+
+
+def execute_staged_unit(
+    brain_id, root_id, unit_id, process, *, discovery=False, wait_for_sections=False,
+):
     attempt = ingest_staging.claim_unit(brain_id, root_id, unit_id)
     if attempt is None:
         return False
@@ -39,8 +58,8 @@ def execute_staged_unit(brain_id, root_id, unit_id, process, *, discovery=False,
                 raise ValueError("Discovery must produce source units without staging mutations")
         except Ignore:
             return False
-        except Exception:
-            ingest_staging.record_unit_failure(brain_id, root_id, unit_id, attempt)
+        except Exception as exc:
+            _record_unit_exception(brain_id, root_id, unit_id, attempt, exc, "extract")
             raise
         if not valid_claim():
             return False
@@ -54,8 +73,8 @@ def execute_staged_unit(brain_id, root_id, unit_id, process, *, discovery=False,
                     brain_id, root_id, unit_id, attempt, operations, revision_status=result,
                 )
             return commit_output(brain_id, root_id, unit_id, attempt, operations)
-        except Exception:
-            ingest_staging.record_unit_failure(brain_id, root_id, unit_id, attempt)
+        except Exception as exc:
+            _record_unit_exception(brain_id, root_id, unit_id, attempt, exc, "save")
             raise
     finally:
         stop.set()
@@ -93,6 +112,17 @@ def _load_staged_message(brain_id, root_id, unit_id):
     return message
 
 
+def _eager_result(eager):
+    if eager.failed():
+        result = eager.result
+        if isinstance(result, BaseException):
+            raise result
+        raise RuntimeError(result)
+    if eager.successful():
+        return eager.result
+    return None
+
+
 def ingest_staged_reference(brain_id, root_id, unit_id):
     from src.workers.tasks.ingestion import (
         ingest_data,
@@ -114,10 +144,12 @@ def ingest_staged_reference(brain_id, root_id, unit_id):
             )
         return
     if message.get("kind") == "file_discovery":
-        return ingest_file.apply(kwargs=payload, task_id=unit_id, headers=headers).get()
+        return _eager_result(
+            ingest_file.apply(kwargs=payload, task_id=unit_id, headers=headers)
+        )
     task = {
         "source": ingest_data,
         "structured": ingest_structured_data,
         "url_discovery": ingest_url,
     }[message.get("kind", "source")]
-    return task.apply(args=[payload], task_id=unit_id, headers=headers).get()
+    return _eager_result(task.apply(args=[payload], task_id=unit_id, headers=headers))

@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -87,6 +88,161 @@ def test_follow_up_read_uses_primary_when_available(monkeypatch):
     ref = staged.save_output("brain", "root", "unit", "attempt", operations)
     assert staged.save_output("brain", "root", "unit", "attempt", operations) == ref
     assert documents[ref]["operations"] == operations
+
+
+def _jsonb_readback(value):
+    from decimal import Decimal
+
+    def parse_float(text):
+        number = Decimal(text)
+        if number == number.to_integral_value():
+            return int(number)
+        return float(text)
+
+    return json.loads(json.dumps(value), parse_float=parse_float)
+
+
+def test_canonical_numbers_match_jsonb_big_integer_round_trip():
+    linkedin_id = 1234567890123456789
+    google_style_id = 123456789012345678901
+    float_like_linkedin = float(linkedin_id)
+    float_like_google = float(google_style_id)
+    jsonb_linkedin = _jsonb_readback({"id": float_like_linkedin})["id"]
+    jsonb_google = _jsonb_readback({"id": float_like_google})["id"]
+
+    assert float_like_linkedin != jsonb_linkedin
+    assert float_like_google != jsonb_google
+    assert staged._canonical(float_like_linkedin) == staged._canonical(jsonb_linkedin)
+    assert staged._canonical(float_like_google) == staged._canonical(jsonb_google)
+    assert staged._canonical(linkedin_id) == staged._canonical(linkedin_id)
+    assert staged._canonical(linkedin_id) != staged._canonical(linkedin_id + 1)
+    assert staged._canonical(float_like_linkedin) != staged._canonical(linkedin_id)
+    assert staged._canonical(True) != staged._canonical(1)
+    assert staged._canonical(1) == staged._canonical(1.0)
+
+
+def test_save_output_accepts_jsonb_normalized_big_integers(monkeypatch):
+    saved = {}
+
+    def update_one(query, update, *, upsert):
+        assert upsert and "$set" not in update
+        document = {**query, **update["$setOnInsert"]}
+        saved.setdefault(query["_id"], _jsonb_readback(document))
+
+    storage = Mock(update_one=update_one, find_one=lambda query: saved.get(query["_id"]))
+    monkeypatch.setattr(staged, "collection", lambda brain, name: storage)
+    operations = [{
+        "adapter": "graph",
+        "method": "update_properties",
+        "args": {
+            "linkedin_id": float(1234567890123456789),
+            "style_guide_id": float(123456789012345678901),
+            "exact_id": 123456789012345678901,
+        },
+    }]
+    ref = staged.save_output("brain", "root", "unit", "attempt", operations)
+    stored = saved[ref]["operations"][0]["args"]
+    assert stored["linkedin_id"] != operations[0]["args"]["linkedin_id"]
+    assert stored["style_guide_id"] != operations[0]["args"]["style_guide_id"]
+    assert staged.save_output("brain", "root", "unit", "attempt", operations) == ref
+    with pytest.raises(ValueError, match="different output"):
+        staged.save_output(
+            "brain",
+            "root",
+            "unit",
+            "attempt",
+            [{
+                "adapter": "graph",
+                "method": "update_properties",
+                "args": {
+                    "linkedin_id": float(1234567890123456789),
+                    "style_guide_id": float(123456789012345678901),
+                    "exact_id": 123456789012345678902,
+                },
+            }],
+        )
+    assert stored["exact_id"] == 123456789012345678901
+
+
+def test_save_output_survives_postgresql_jsonb_big_integers(monkeypatch):
+    import os
+    from contextlib import contextmanager
+    from uuid import uuid4
+
+    import psycopg2
+
+    if os.getenv("INGEST_TEST_POSTGRES") != "1":
+        pytest.skip("Run with INGEST_TEST_POSTGRES=1 against an isolated PostgreSQL instance")
+
+    from src.core.saving.pipeline_store import DDL, PostgreSQLCollection
+
+    brain = f"jsonb{uuid4().hex}"
+    conn = psycopg2.connect(
+        host=os.getenv("POSTGRES_HOST", "localhost"),
+        port=os.getenv("POSTGRES_PORT", "5432"),
+        user=os.getenv("POSTGRES_USERNAME", "postgres"),
+        password=os.getenv("POSTGRES_PASSWORD", "test-password"),
+        dbname=os.getenv("POSTGRES_MAINTENANCE_DATABASE", "postgres"),
+    )
+    conn.autocommit = True
+    with conn.cursor() as cur:
+        cur.execute(f'CREATE DATABASE "{brain}"')
+    conn.close()
+
+    @contextmanager
+    def brain_connection(_brain_id):
+        connection = psycopg2.connect(
+            host=os.getenv("POSTGRES_HOST", "localhost"),
+            port=os.getenv("POSTGRES_PORT", "5432"),
+            user=os.getenv("POSTGRES_USERNAME", "postgres"),
+            password=os.getenv("POSTGRES_PASSWORD", "test-password"),
+            dbname=brain,
+        )
+        try:
+            yield connection
+            connection.commit()
+        finally:
+            connection.close()
+
+    client = type("Client", (), {"_brain_connection": staticmethod(brain_connection)})()
+    with brain_connection(brain) as setup:
+        with setup.cursor() as cur:
+            cur.execute(DDL)
+    outputs = PostgreSQLCollection(client, brain, "ingest_staged_outputs")
+    monkeypatch.setattr(staged, "collection", lambda _brain, _name: outputs)
+    operations = [{
+        "args": {
+            "linkedin_id": float(1234567890123456789),
+            "style_guide_id": float(123456789012345678901),
+            "exact_id": 98765432109876543210,
+        }
+    }]
+    try:
+        ref = staged.save_output(brain, "root", "unit", "attempt", operations)
+        stored = outputs.find_one({"_id": ref})["operations"][0]["args"]
+        assert stored["linkedin_id"] != operations[0]["args"]["linkedin_id"]
+        assert stored["style_guide_id"] != operations[0]["args"]["style_guide_id"]
+        assert staged.save_output(brain, "root", "unit", "attempt", operations) == ref
+        with pytest.raises(ValueError, match="different output"):
+            staged.save_output(
+                brain,
+                "root",
+                "unit",
+                "attempt",
+                [{"args": {**operations[0]["args"], "exact_id": 1}}],
+            )
+    finally:
+        drop = psycopg2.connect(
+            host=os.getenv("POSTGRES_HOST", "localhost"),
+            port=os.getenv("POSTGRES_PORT", "5432"),
+            user=os.getenv("POSTGRES_USERNAME", "postgres"),
+            password=os.getenv("POSTGRES_PASSWORD", "test-password"),
+            dbname=os.getenv("POSTGRES_MAINTENANCE_DATABASE", "postgres"),
+        )
+        drop.autocommit = True
+        with drop.cursor() as cur:
+            cur.execute(f'DROP DATABASE IF EXISTS "{brain}"')
+        drop.close()
 
 
 def test_json_text_document_matches_normalized_output(monkeypatch):
@@ -225,6 +381,118 @@ def test_rollback_vector_operation_deletes_int64_primary_keys():
     client.remove_vectors.assert_called_once_with(
         [string_to_int64("stable")], "data", "brain"
     )
+
+
+def test_staged_reference_reads_eager_result_without_get(monkeypatch):
+    from src.core.saving import ingest_worker
+
+    class Eager:
+        def __init__(self, result, failed=False):
+            self.result = result
+            self._failed = failed
+
+        def failed(self):
+            return self._failed
+
+        def successful(self):
+            return not self._failed
+
+        def get(self):
+            raise RuntimeError("Never call result.get() within a task!")
+
+    applied = {}
+
+    def apply(*, args=None, kwargs=None, task_id=None, headers=None):
+        applied["args"] = args
+        applied["kwargs"] = kwargs
+        applied["task_id"] = task_id
+        applied["headers"] = headers
+        return Eager("extracted")
+
+    monkeypatch.setattr(
+        ingest_worker,
+        "_load_staged_message",
+        lambda *_: {"kind": "source", "payload": {"text": "doc"}, "headers": {"trace": "1"}},
+    )
+    monkeypatch.setattr(
+        "src.workers.tasks.ingestion.ingest_data",
+        SimpleNamespace(apply=apply),
+    )
+    monkeypatch.setattr("src.workers.tasks.ingestion.ingest_file", SimpleNamespace(apply=apply))
+    monkeypatch.setattr(
+        "src.workers.tasks.ingestion.ingest_structured_data", SimpleNamespace(apply=apply)
+    )
+    monkeypatch.setattr("src.workers.tasks.ingestion.ingest_url", SimpleNamespace(apply=apply))
+
+    assert ingest_worker.ingest_staged_reference("brain", "root", "unit") == "extracted"
+    assert applied["task_id"] == "unit"
+    assert applied["headers"]["staged_ingestion_root"] == "root"
+    assert applied["args"] == [{"text": "doc", "brain_id": "brain"}]
+
+
+def test_staged_reference_reraises_eager_failure_without_get(monkeypatch):
+    from src.core.saving import ingest_worker
+
+    class Eager:
+        result = ValueError("extract failed")
+
+        def failed(self):
+            return True
+
+        def successful(self):
+            return False
+
+        def get(self):
+            raise RuntimeError("Never call result.get() within a task!")
+
+    monkeypatch.setattr(
+        ingest_worker,
+        "_load_staged_message",
+        lambda *_: {"kind": "file_discovery", "payload": {"path": "a.pdf"}},
+    )
+    monkeypatch.setattr(
+        "src.workers.tasks.ingestion.ingest_file",
+        SimpleNamespace(apply=lambda **_kwargs: Eager()),
+    )
+    monkeypatch.setattr("src.workers.tasks.ingestion.ingest_data", SimpleNamespace())
+    monkeypatch.setattr("src.workers.tasks.ingestion.ingest_structured_data", SimpleNamespace())
+    monkeypatch.setattr("src.workers.tasks.ingestion.ingest_url", SimpleNamespace())
+
+    with pytest.raises(ValueError, match="extract failed"):
+        ingest_worker.ingest_staged_reference("brain", "root", "unit")
+
+
+def test_staged_reference_returns_none_when_eager_task_is_ignored(monkeypatch):
+    from celery.exceptions import Ignore
+
+    from src.core.saving import ingest_worker
+
+    class Eager:
+        result = Ignore()
+
+        def failed(self):
+            return False
+
+        def successful(self):
+            return False
+
+        def get(self):
+            raise RuntimeError("Never call result.get() within a task!")
+
+    monkeypatch.setattr(
+        ingest_worker,
+        "_load_staged_message",
+        lambda *_: {"kind": "source", "payload": {}},
+    )
+    monkeypatch.setattr(
+        "src.workers.tasks.ingestion.ingest_data",
+        SimpleNamespace(apply=lambda **_kwargs: Eager()),
+    )
+    monkeypatch.setattr("src.workers.tasks.ingestion.ingest_file", SimpleNamespace())
+    monkeypatch.setattr("src.workers.tasks.ingestion.ingest_structured_data", SimpleNamespace())
+    monkeypatch.setattr("src.workers.tasks.ingestion.ingest_url", SimpleNamespace())
+
+    assert ingest_worker.ingest_staged_reference("brain", "root", "unit") is None
 
 
 def test_worker_commits_only_while_claim_is_current(monkeypatch):

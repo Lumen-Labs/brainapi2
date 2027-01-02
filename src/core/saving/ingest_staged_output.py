@@ -3,11 +3,42 @@
 import json
 import math
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from uuid import NAMESPACE_URL, uuid5
 
 from pymongo.read_preferences import ReadPreference
 
 from src.core.saving.pipeline_store import collection
+
+
+def _canonical_number(value):
+    if isinstance(value, float):
+        special = "nan" if math.isnan(value) else None
+        if special is None and math.isinf(value):
+            special = "inf" if value > 0 else "-inf"
+        text = None if special else json.dumps(value)
+    elif isinstance(value, Decimal):
+        special = "nan" if value.is_nan() else None
+        if special is None and value.is_infinite():
+            special = "inf" if value > 0 else "-inf"
+        text = None if special else format(value, "f")
+    else:
+        special = None
+        text = str(value)
+    if special:
+        return ("number", special)
+    try:
+        number = Decimal(text)
+    except InvalidOperation:
+        return ("number", text)
+    if number == number.to_integral_value():
+        canonical = str(int(number))
+    else:
+        canonical = format(number.normalize(), "f")
+        if "." in canonical:
+            canonical = canonical.rstrip("0").rstrip(".")
+        canonical = canonical or "0"
+    return ("number", canonical)
 
 
 def _canonical(value):
@@ -18,11 +49,8 @@ def _canonical(value):
         normalized = ("str", value)
     elif isinstance(value, bool):
         normalized = ("bool", bool(value))
-    elif isinstance(value, (int, float)):
-        normalized = (
-            "number",
-            "nan" if isinstance(value, float) and math.isnan(value) else value,
-        )
+    elif isinstance(value, (int, float, Decimal)):
+        normalized = _canonical_number(value)
     elif isinstance(value, datetime):
         if value.tzinfo is not None:
             value = value.astimezone(timezone.utc).replace(tzinfo=None)

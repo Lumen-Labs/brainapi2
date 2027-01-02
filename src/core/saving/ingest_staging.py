@@ -61,11 +61,23 @@ def create_run(
     return unit_id
 
 
+def _unit_failure_error(run, fallback="Ingestion failed"):
+    for unit in (run.get("units") or {}).values():
+        if isinstance(unit, dict) and unit.get("error"):
+            return unit["error"]
+    return run.get("error") or fallback
+
+
 def expire_file_upload(brain_id, root_id):
     def transition(run):
         deadline = run.get("upload_deadline")
         if ingest_phase(run) == "staging" and not run["units"] and deadline and deadline <= time():
-            return {"status": "discarding", "discard_result": "failed"}
+            return {
+                "status": "discarding",
+                "discard_result": "failed",
+                "error": "File upload expired before ingestion started",
+                "stage": "save",
+            }
         return None
 
     return ingest_cancellation._change(brain_id, root_id, transition)
@@ -367,8 +379,10 @@ def crawl_attempt_idempotency_key(base, brain_id, root_id, unit_id):
     return f"{base}:{failures}"
 
 
-def record_unit_failure(brain_id, root_id, unit_id, token):
+def record_unit_failure(brain_id, root_id, unit_id, token, *, error=None, stage=None):
     """Retry failed work with backoff, then discard an exhausted run."""
+    captured = error or "processing_failed"
+
     def transition(run):
         unit = run.get("units", {}).get(unit_id, {})
         now = time()
@@ -380,26 +394,32 @@ def record_unit_failure(brain_id, root_id, unit_id, token):
             return None
         failures = unit.get("failures", 0) + 1
         if failures >= MAX_UNIT_FAILURES:
-            if run.get("text_batch"):
-                failed = {"state": "failed", "ordinal": unit["ordinal"], "error": "processing_failed"}
-                return {"units": {**run["units"], unit_id: failed}}
             failed = {
                 "state": "failed",
                 "ordinal": unit["ordinal"],
-                "error": "processing_failed",
+                "error": captured,
             }
-            return {
+            if run.get("text_batch"):
+                return {"units": {**run["units"], unit_id: failed}}
+            changes = {
                 "status": "discarding",
                 "discard_result": "failed",
                 "units": {**run["units"], unit_id: failed},
+                "error": captured,
             }
+            if stage:
+                changes["stage"] = stage
+            return changes
         retry = {
             **unit,
             "state": "pending",
             "failures": failures,
             "expires_at": 0,
             "dispatch_after": now + DISPATCH_RETRY_SECONDS,
+            "error": captured,
         }
+        if stage:
+            retry["stage"] = stage
         return {"units": {**run["units"], unit_id: retry}}
 
     return ingest_cancellation._change(brain_id, root_id, transition)
@@ -460,7 +480,13 @@ def close_staging(brain_id, root_id, mode=None):
             return None
         if mode is None and run.get("text_batch") and not _completed_units(run):
             # No live writes to undo; the cleanup sweep removes abandoned attempt output.
-            return {"status": "failed", "units": _terminal_units(run), "pending_cleanup": True}
+            return {
+                "status": "failed",
+                "units": _terminal_units(run),
+                "pending_cleanup": True,
+                "error": _unit_failure_error(run),
+                "stage": run.get("stage") or "save",
+            }
         return {"status": "discarding" if mode == "rollback" else active_status(run, "publishing"), "mode": mode}
 
     return ingest_cancellation._change(brain_id, root_id, transition)
@@ -627,13 +653,17 @@ def finish_publication(brain_id, root_id):
 
 def finish_discard(brain_id, root_id):
     """Record cancellation after staged output cleanup is durable."""
-    return ingest_cancellation._change(
-        brain_id, root_id,
-        lambda run: {
-            "status": run.get("discard_result", "cancelled"),
-            "units": _terminal_units(run),
-        } if ingest_phase(run) == "discarding" else None,
-    )
+    def transition(run):
+        if ingest_phase(run) != "discarding":
+            return None
+        status = run.get("discard_result", "cancelled")
+        changes = {"status": status, "units": _terminal_units(run)}
+        if status == "failed":
+            changes["error"] = run.get("error") or _unit_failure_error(run)
+            changes["stage"] = run.get("stage") or "save"
+        return changes
+
+    return ingest_cancellation._change(brain_id, root_id, transition)
 
 
 def _terminal_settlement_status(run):
@@ -652,13 +682,17 @@ def _terminal_settlement_status(run):
     return "failed"
 
 
-def record_settlement_failure(brain_id, root_id, phase):
+def record_settlement_failure(brain_id, root_id, phase, error=None, stage=None):
     """Bound discard and publish retries, then fail without holding the brain gate."""
     def transition(run):
         if ingest_phase(run) != phase or phase not in {"discarding", "publishing", "publish_partial"}:
             return None
         failures = run.get("settlement_failures", 0) + 1
         changes = {"settlement_failures": failures}
+        if error:
+            changes["error"] = error
+        if stage:
+            changes["stage"] = stage
         if failures >= MAX_SETTLEMENT_FAILURES:
             status = _terminal_settlement_status(run)
             changes["status"] = active_status(run, status)
@@ -670,6 +704,9 @@ def record_settlement_failure(brain_id, root_id, phase):
                     changes["rollback_reason"] = run["rollback_reason"]
             else:
                 changes.update(units=_terminal_units(run), pending_cleanup=True)
+            if status in {"failed", "rollback_failed", "partial_failed"}:
+                changes["error"] = error or run.get("error") or _unit_failure_error(run)
+                changes["stage"] = stage or run.get("stage") or "save"
         return changes
 
     run = ingest_cancellation._change(brain_id, root_id, transition)
@@ -684,6 +721,12 @@ def finish_publish_rollback(brain_id, root_id):
             "status": "failed",
             "units": _terminal_units(run),
             "pending_cleanup": True,
+            "error": (
+                run.get("error")
+                or run.get("rollback_reason")
+                or "Publication rollback completed after a save failure"
+            ),
+            "stage": run.get("stage") or "save",
         } if ingest_phase(run) in {"publish_partial", "rollback_failed"} else None,
     )
 

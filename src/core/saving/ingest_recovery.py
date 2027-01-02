@@ -5,6 +5,7 @@ import logging
 from src.core.saving import ingest_access_gate, ingest_cancellation, ingest_staging
 from src.core.saving.ingest_batch import ingest_phase
 from src.core.saving.ingest_staged_output import discard_outputs
+from src.core.saving.ingest_task_errors import format_task_error, record_task_failure
 
 log = logging.getLogger(__name__)
 
@@ -43,12 +44,16 @@ def reconcile_run(brain_id, root_id, dispatch, publish, rollback=None):
             publish(brain_id, root_id)
         except ingest_access_gate.BrainPublicationBusy:
             raise
-        except Exception:
+        except Exception as exc:
             current = ingest_cancellation._runs(brain_id).find_one({"_id": root_id})
             if current is None or ingest_phase(current) != "publishing":
                 raise
-            if not ingest_staging.record_settlement_failure(brain_id, root_id, "publishing"):
+            error = format_task_error(exc)
+            if not ingest_staging.record_settlement_failure(
+                brain_id, root_id, "publishing", error=error, stage="save",
+            ):
                 raise
+            record_task_failure(root_id, brain_id, exc, stage="save")
             log.exception(
                 "Staged ingestion %s for brain %s failed permanently while publishing",
                 root_id, brain_id,
@@ -66,11 +71,16 @@ def reconcile_run(brain_id, root_id, dispatch, publish, rollback=None):
                     rollback(brain_id, root_id)
             except ingest_access_gate.BrainPublicationBusy:
                 raise
-            except Exception:
-                if not ingest_staging.record_settlement_failure(brain_id, root_id, "publish_partial"):
+            except Exception as exc:
+                error = format_task_error(exc)
+                if not ingest_staging.record_settlement_failure(
+                    brain_id, root_id, "publish_partial", error=error, stage="save",
+                ):
                     raise
+                record_task_failure(root_id, brain_id, exc, stage="save")
                 log.exception(
-                    "Staged ingestion %s for brain %s failed permanently while rolling back a partial publish",
+                    "Staged ingestion %s for brain %s failed permanently "
+                    "while rolling back a partial publish",
                     root_id, brain_id,
                 )
                 return
@@ -79,9 +89,13 @@ def reconcile_run(brain_id, root_id, dispatch, publish, rollback=None):
         with ingest_access_gate.publication_gate(brain_id, root_id):
             try:
                 discard_outputs(brain_id, root_id)
-            except Exception:
-                if not ingest_staging.record_settlement_failure(brain_id, root_id, "discarding"):
+            except Exception as exc:
+                error = format_task_error(exc)
+                if not ingest_staging.record_settlement_failure(
+                    brain_id, root_id, "discarding", error=error, stage="save",
+                ):
                     raise
+                record_task_failure(root_id, brain_id, exc, stage="save")
                 log.exception(
                     "Staged ingestion %s for brain %s failed permanently while discarding",
                     root_id, brain_id,
