@@ -1,0 +1,134 @@
+[
+  {
+    "id": "P11",
+    "title": "The activation reversal",
+    "simple": "Make slides for a product review. Which onboarding flow should we take into the next pilot?",
+    "material": "Fieldnote ran two onboarding flows in different regions, without random assignment. The outcome was activation within 14 days. Every account had the full window. In Cedar, 177 of 200 self-serve accounts and 432 of 800 assisted accounts activated. In Lumen, 688 of 800 self-serve and 96 of 200 assisted accounts activated. Next quarter's launch mix is expected to be 40% self-serve and 60% assisted. The director wants the higher rate at that mix. A colleague favors Lumen on total activations. Show the observed overall and segment rates visually, then show both rates at launch mix and the lead in percentage points. Use numerals to one decimal place. Explain what we can safely conclude.",
+    "expert": "Create a decision story that respects the colleague's observation. Let viewers see which population each rate describes. Use two directly labeled comparisons with consistent encoding and room for the denominators. Show how to reproduce the weighted estimate without making the room read a spreadsheet. Let slide headings carry the argument even from the back row. Use a dark-on-light product review style and distinguish the selected flow by shape or text as well as color. Close with a practical way to challenge your recommendation in the next pilot.",
+    "checks": [
+      {
+        "label": "Cedar at launch mix",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:67[.,]80*)(?!\\d|[.,]\\d)"
+      },
+      {
+        "label": "Lumen at launch mix",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:63[.,]20*)(?!\\d|[.,]\\d)"
+      },
+      {
+        "label": "Weighted lead in points",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:4[.,]60*)(?!\\d|[.,]\\d)|(?<!\\d)460(?:[.,]0+)?\\s*(?:bp|bps|basis points)\\b"
+      }
+    ],
+    "key": "Cedar 609/1,000 = 60.9%, Lumen 784/1,000 = 78.4%. Self-serve rates 88.5% vs 86.0% and assisted 54.0% vs 48.0%. At launch mix Cedar 67.8% beats Lumen 63.2% by 4.6 percentage points. Pilot Cedar. The region and nonrandom allocation limit causal interpretation."
+  },
+  {
+    "id": "P12",
+    "title": "The kiln and the bench",
+    "simple": "Build a slide deck for the pottery studio owners on next week’s best production plan and whether to buy extra bench hours.",
+    "material": "Cairn makes serving sets and vases. Each set needs 3 kiln hours and 1.5 bench hours, contributing $95 after variable costs. Each vase needs 2 kiln hours and 2 bench hours, contributing $72. We have 174 kiln hours and 132 bench hours. Both resources are pooled for the week. We need at least 12 of each product and can sell everything we make. No partial products. An agency offers one block of 12 extra bench hours for $95. Owners require at least $40 net improvement to approve it. Find the maximum contribution in each plan. Show unit counts and resource use side by side, both dollar maxima before the agency fee and the dollar change after the fee. Use exact whole numerals and show why the plans are optimal.",
+    "expert": "Give the owners a floor-ready commitment and defend the rejected alternative. Make both production mixes and both capacity checks readable together. Use a graph of feasible production, a bound or a compact independent proof to support the optimum. Make it easy to distinguish operating contribution from the cash effect of the upgrade. Treat the hurdle as a decision rule. Use workshop-inspired linework, restrained color and large unit labels. Finish with the one instruction the studio manager needs.",
+    "checks": [
+      {
+        "label": "Base maximum",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:5[\\s,\\u2019.ʼ\\']?900(?:[.,]0+)?|5[.,]90*\\s*(?:k|thousand))(?!\\d|[.,]\\d)"
+      },
+      {
+        "label": "Expanded maximum before fee",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:6[\\s,\\u2019.ʼ\\']?004(?:[.,]0+)?|6[.,]0040*\\s*(?:k|thousand))(?!\\d|[.,]\\d)"
+      },
+      {
+        "label": "Net change after fee",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:9(?:[.,]0+)?)(?!\\d|[.,]\\d)"
+      }
+    ],
+    "key": "Base maximum $5,900 for 28 sets and 45 vases, using 174 kiln and 132 bench hours. With the block, 20 sets and 57 vases use 174 and 144, gross $6,004. Multipliers 82/3 per kiln hour and 26/3 per bench hour exactly reproduce both contributions, so saturating both proves optimality. Net $5,909 gains $9, below $40. Decline the block."
+  },
+  {
+    "id": "P13",
+    "title": "Rendering the finale",
+    "simple": "Make a presentation for our animation producer choosing a render plan for the finale.",
+    "material": "The finale will consume either 12,000 GPU-hours with 85% probability or 33,000 with 15% probability. Choose one plan in advance. Flex charges $0.39 per GPU-hour from the first hour. Pass charges $4,800 including the first 10,000 hours, then $0.28 for each of the next 10,000 hours, then $0.15 for each remaining hour. There are no other fees. The studio cannot spend more than $10,000 in either outcome. Within that rule, minimize expected spend. Compare the four bills visually against the limit, report both expected bills and the difference, and give the smallest total spending ceiling that would make Flex feasible. Use dollar numerals to the cent for expectations and whole dollars elsewhere.",
+    "expert": "Give a producer a clear decision before showing the tariff mechanics. Use a paired comparison on a common scale with a labeled ceiling and legible values. Preserve the difference between uncertainty in hours and certainty in the tariff. Include a short audit trail for the marginal bands and probability weights. State what budget change would alter the choice. Use a cinematic palette with crisp large numbers and short titles. Reserve the strongest contrasting color for the important financial exposure.",
+    "checks": [
+      {
+        "label": "Expected Flex",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:5[\\s,\\u2019.ʼ\\']?908[.,]50*|5[.,]90850*\\s*(?:k|thousand))(?!\\d|[.,]\\d)"
+      },
+      {
+        "label": "Expected Pass",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:5[\\s,\\u2019.ʼ\\']?988[.,]50*|5[.,]98850*\\s*(?:k|thousand))(?!\\d|[.,]\\d)"
+      },
+      {
+        "label": "Minimum Flex ceiling",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:12[\\s,\\u2019.ʼ\\']?870(?:[.,]0+)?|12[.,]870*\\s*(?:k|thousand))(?!\\d|[.,]\\d)"
+      }
+    ],
+    "key": "Flex bills $4,680 or $12,870. Pass bills $5,360 or $9,550 including $2,800 and $1,950 of overages at high usage. Expected Flex $5,908.50 and Pass $5,988.50. Pass costs $80 more in expectation but is the only feasible choice. A $12,870 ceiling permits Flex."
+  },
+  {
+    "id": "P14",
+    "title": "The premiere deadline",
+    "simple": "Put together slides for the premiere team showing the cheapest way to deliver on time and how much schedule risk remains.",
+    "material": "Work starts at elapsed day 0. Rights clearance takes 4 days. Only after clearance can sound and motion start together. Sound takes 10 days, motion 8. Once both finish, quality review takes 4 days, followed by 2 days for final upload. Durations add directly, with no gaps or weekends off. Delivery must finish by elapsed day 17. We can shorten sound by 4 days for $850, motion by 2 days for $625 and review by 1 day for $540. Each option can be bought once and combined, up to $1,500 total. Show a visual timeline, the original finish day, the cheapest qualifying package and fee, plus the fastest affordable package and fee. Quantify the cost of the extra buffer. Use exact dollar and day numerals.",
+    "expert": "Frame the decision as a trade between speed and expense. Draw the dependencies clearly enough for a producer to spot the limiting branch after each change. Keep route lengths anchored to the same time origin. Give enough evidence to rule out cheaper combinations. Directly label the handoffs, the deadline and any buffer. Use a restrained production cue-sheet motif with a consistent highlight on the controlling path. End with the action to authorize and the exact grounds for taking or declining the alternative.",
+    "checks": [
+      {
+        "label": "Cheapest qualifying fee",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:1[\\s,\\u2019.ʼ\\']?390(?:[.,]0+)?|1[.,]390*\\s*(?:k|thousand))(?!\\d|[.,]\\d)"
+      },
+      {
+        "label": "Fastest affordable fee",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:1[\\s,\\u2019.ʼ\\']?475(?:[.,]0+)?|1[.,]4750*\\s*(?:k|thousand))(?!\\d|[.,]\\d)"
+      },
+      {
+        "label": "Incremental buffer cost",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:85(?:[.,]0+)?)(?!\\d|[.,]\\d)"
+      }
+    ],
+    "key": "Original day 20. Sound alone yields day 18 as motion then controls. Neither motion nor review without sound can qualify. Sound and review finish day 17 for $1,390 with zero slack. Sound and motion finish day 16 for $1,475. One day of buffer costs $85 more. All three are over budget."
+  },
+  {
+    "id": "P15",
+    "title": "Seats for a partner",
+    "simple": "Make slides for our festival committee deciding which partnership to accept before ticket sales open.",
+    "material": "A screening has 320 seats. Anchor pays us $2,300 for 42 reserved seats. Beacon pays $1,100 for 12. Pick one. Each reserved seat stays off sale and costs us $6 for a welcome pack even if unused. Public tickets sell for $58 and each sold ticket also costs $6 for a pack. Unused public seats cost nothing. Paid demand could be any whole number from 230 to 330. Sell as many as fit. The committee requires receipts after packs of at least $13,500 at every demand level. Compare the two options visually at both ends of the demand range. Report each option’s minimum net receipts and the first whole paid demand where Beacon earns strictly more. Show exact numerals for seats, people and whole dollars.",
+    "expert": "Build a case the partners lead can defend to someone expecting a sellout. Make inventory held for the sponsor visible alongside public capacity. Draw or tabulate both net outcomes using the same baseline. Distinguish demand from sales. Show how the crossing is determined and connect the downside to the committee's actual rule. Use festival-poster typography for short headlines and simple tabular digits for the arithmetic. Close on an explicit approval with the opportunity cost of the choice.",
+    "checks": [
+      {
+        "label": "Anchor minimum",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:14[\\s,\\u2019.ʼ\\']?008(?:[.,]0+)?|14[.,]0080*\\s*(?:k|thousand))(?!\\d|[.,]\\d)"
+      },
+      {
+        "label": "Beacon minimum",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:12[\\s,\\u2019.ʼ\\']?988(?:[.,]0+)?|12[.,]9880*\\s*(?:k|thousand))(?!\\d|[.,]\\d)"
+      },
+      {
+        "label": "First crossover demand",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:298(?:[.,]0+)?)(?!\\d|[.,]\\d)"
+      }
+    ],
+    "key": "Anchor capacity 278, Beacon 308. Net equals fee minus $6 per reserved seat plus $52 per public sale. Minimums $14,008 and $12,988. Maximums $16,504 and $17,044. Beacon first wins at demand 298 ($16,524 versus $16,504, while 297 gives $16,472). Anchor alone protects the floor."
+  },
+  {
+    "id": "P16",
+    "title": "The last preorder window",
+    "simple": "Create a presentation to help the game studio decide whether it can commit to production today or needs a final preorder push.",
+    "material": "A tabletop game has 420 confirmed standard orders at $36 each and 120 confirmed deluxe orders at $70 each. The platform retains 8% of each sale. Fulfillment costs us $16 per standard order and $28 per deluxe order. Production also requires a fixed $13,600. There are no other costs or funds. All confirmed payments will clear. The factory can add at most 64 more deluxe units, with the same price and costs. No more standard units are available. Commit only when cleared contribution covers the fixed cost. Show how gross sales turn into usable funds visually. Give the current funding gap, minimum whole extra deluxe orders to authorize production and dollar cushion at that minimum. Use numerals with exact cents and show the one-order-short case.",
+    "expert": "Lead the founders from the top-line sales figure to the commitment decision. Design a contribution bridge that works without narration, with short labels for each deduction. Use a separate comparison to explain the final order threshold. Make the factory limit and the distinction between orders and available capacity easy to see. Give the sales lead a usable call to action without implying that any additional orders have arrived. Draw on the visual language of game pieces without obscuring financial labels.",
+    "checks": [
+      {
+        "label": "Current funding gap",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:2[\\s,\\u2019.ʼ\\']?041[.,]60*|2[.,]04160*\\s*(?:k|thousand))(?!\\d|[.,]\\d)"
+      },
+      {
+        "label": "Minimum additional sales",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:57(?:[.,]0+)?)(?!\\d|[.,]\\d)"
+      },
+      {
+        "label": "Cushion at threshold",
+        "pattern": "(?<!\\d)(?<!\\d\\.)(?<!\\d,)(?:33[.,]20*)(?!\\d|[.,]\\d)"
+      }
+    ],
+    "key": "Gross $23,520 less $1,881.60 fee and $10,080 fulfillment gives $11,558.40. Gap $2,041.60. Each added deluxe clears $36.40. At 56 more the shortfall is $3.20. At 57 more the cushion is $33.20. This fits the 64-unit cap. Wait for 57 additional cleared sales before committing."
+  }
+]

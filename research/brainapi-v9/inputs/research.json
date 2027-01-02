@@ -1,0 +1,134 @@
+[
+  {
+    "id": "R11",
+    "title": "Two identical offline headlines",
+    "simple": "Research whether identical global offline totals prove the internet adoption gap stood still. Write a correction memo for our international news desk.",
+    "material": "[1] ITU, 12 September 2023 release. In 2023 an estimated 5.4 billion people used the internet, or 67% of the world population. An estimated 2.6 billion, or 33%, were offline. https://www.itu.int/en/mediacentre/Pages/PR-2023-09-12-universal-and-meaningful-connectivity-by-2030.aspx\n[2] ITU, Facts and Figures 2024, Internet use. Its 2024 estimate is 5.5 billion internet users, representing 68% of world population, with 2.6 billion offline. It gives 65% as the 2023 online share. ITU reports annual growth of 3.4% this year and notes that country submissions can change previous years’ estimates. https://www.itu.int/itu-d/reports/statistics/2024/11/10/ff24-internet-use/\nEditorial brief. Use just these historical releases. Give the point change and relative percent change in the online share within [2]. Audit the relative growth one gets by dividing the two headlines’ online counts. For a consistency check only, treat 3.4% as growth in the count of users and invert it from the rounded 2024 total to infer the earlier count. Show the two derived percentages to two decimals and the implied count in billions to three decimals. Tell us which figures to print.",
+    "expert": "Act as the editor signing off the correction. Start with a usable replacement headline. Label each comparison by publication vintage, year measured and denominator. Show brief arithmetic beside the claim it tests. Separate a diagnostic inversion from an official estimate and identify what would settle the disputed trend. Preserve source precision when recommending public wording.",
+    "key": "Two rounded offline totals across releases cannot establish zero change. In [2], 65 to 68 is +3 percentage points or +4.62% relative. 5.5/5.4 minus one yields +1.85% across rounded, mixed vintages. Under the requested assumption 5.5/1.034 gives about 5.319 billion, not an official precise 2023 count. Avoid inferring the exact offline change or equating growth in users with growth in share.",
+    "checks": [
+      {
+        "label": "Relative share change",
+        "pattern": "(?<![\\d.,])4[.,]620*(?!\\d)"
+      },
+      {
+        "label": "Mixed edition count comparison",
+        "pattern": "(?<![\\d.,])1[.,]850*(?!\\d)"
+      },
+      {
+        "label": "Implied baseline in billions",
+        "pattern": "(?<![\\d.,])5[.,]3190*(?!\\d)"
+      }
+    ]
+  },
+  {
+    "id": "R12",
+    "title": "Payrolls versus vacancies",
+    "simple": "Write a research memo checking our claim that the October 2024 jump in US openings proves employers hired faster and filled most vacancies.",
+    "material": "[1] US Bureau of Labor Statistics, JOLTS, October 29 release, Table A. Initial September 2024 seasonally adjusted US nonfarm totals, in thousands, were 7,443 job openings and 5,558 hires. https://www.bls.gov/news.release/archives/jolts_10292024.htm\n[2] BLS, December 3, 2024 release, Table A and notes. In thousands on the same basis, September openings were 7,372 and hires 5,582. October had 7,744 openings and 5,313 hires. Openings are positions open on the final business day, while hires cover the entire month. Further responses and seasonal recalculation can alter estimates. The agency characterized both monthly moves as little changed. https://www.bls.gov/news.release/archives/jolts_12032024.htm\nEditorial brief. Reconstruct the story as of December 3. Report both September-to-October percentage changes on a consistent basis. Explain how much the openings growth rate would shift if we kept the earlier release’s September value instead. State the difference in percentage points, subtracting the consistent rate from the mixed one. Give all three calculated rates or differences to two decimals, rounding only at the end. Assess the proposed vacancy fill rate of October hires divided by October openings.",
+    "expert": "Write for a labor-market desk. Make the verdict easy to lift into copy. Show the base, end value and sign for each computation. Separate sampling interpretation, revisions and economic interpretation. Explain exactly what each series measures and what observations the editor would need to make the speed claim. Keep the two releases identifiable wherever a number changes.",
+    "key": "Use [2] for both ends. Openings +372k / 7372k = +5.05%, hires −269k / 5582k = −4.82%. Mixed openings growth +301/7443 = 4.04% instead. The mixed minus consistent rate is −1.00 percentage points using unrounded quantities. BLS says little changed. Hires and month-end openings are a flow and a stock with unmatched cohorts. No fill probability or time-to-hire follows.",
+    "checks": [
+      {
+        "label": "Openings growth magnitude",
+        "pattern": "(?<![\\d.,])5[.,]050*(?!\\d)"
+      },
+      {
+        "label": "Hires decline magnitude",
+        "pattern": "(?<![\\d.,])4[.,]820*(?!\\d)"
+      },
+      {
+        "label": "Difference in points magnitude",
+        "pattern": "(?<![\\d.,])1[.,]000*(?!\\d)"
+      }
+    ]
+  },
+  {
+    "id": "R13",
+    "title": "What counts as recycling",
+    "simple": "Prepare a research memo for our museum. Does a third of US municipal waste get recycled, and is paper responsible for two thirds of it?",
+    "material": "[1] US EPA, National Overview of materials, waste and recycling. For 2018, the agency puts the combined recycling and composting rate at 32.1% and paper and paperboard at roughly 67% of recycled tonnage. It reports 292.4 million short tons of municipal solid waste generated. https://www.epa.gov/facts-and-figures-about-materials-waste-and-recycling/national-overview-facts-and-figures-materials\n[2] EPA, 2018 Fact Sheet, Table 1, millions of US short tons. Municipal waste generated 292.36, recycled 69.09, composted 24.89, managed through other food pathways 17.71. Paper and paperboard generated 67.39, recycled 45.97. https://www.epa.gov/sites/default/files/2020-11/documents/2018_ff_fact_sheet.pdf#page=4\nEditorial brief. For a label set in 2018, compute recycling alone as a percentage of all generation, the percentage of generated paper and paperboard recycled, and the recycling rate for the remaining waste stream when paper and paperboard are excluded from both sides. Use [2] and show all three to two decimals. Also reconcile the two approximate claims with the data. A colleague thinks removing paper would give us a forecast for the following year.",
+    "expert": "Act as a museum fact-checker. Give a short label followed by an audit that a curator can reproduce. Put the numerator and denominator next to each percentage and explain how the source categories nest. Distinguish composition from recovery performance. Say which interpretations require other evidence. Keep national scope, units and period explicit.",
+    "key": "Recycling alone = 69.09/292.36 = 23.63%. Combined with compost = 93.98/292.36 or about 32.1%. Other food pathways excluded. Paper represents 45.97/69.09, about 66.5% of recyclables recovered. Within paper the rate is 45.97/67.39 = 68.21%. Remaining stream = 23.12/224.97 = 10.28%. Static exclusion cannot predict behavioral responses or next year.",
+    "checks": [
+      {
+        "label": "Recycling alone",
+        "pattern": "(?<![\\d.,])23[.,]630*(?!\\d)"
+      },
+      {
+        "label": "Rate within paper",
+        "pattern": "(?<![\\d.,])68[.,]210*(?!\\d)"
+      },
+      {
+        "label": "Rate excluding paper",
+        "pattern": "(?<![\\d.,])10[.,]280*(?!\\d)"
+      }
+    ]
+  },
+  {
+    "id": "R14",
+    "title": "What an 85% outlook meant",
+    "simple": "Research whether NOAA was 85% accurate about hurricanes hitting the US in 2024. Give our weather podcast a fact-check memo.",
+    "material": "[1] NOAA, May 23, 2024 Atlantic outlook. Probability of above-normal basin activity was 85%. Forecasts of 17–25 named storms, 8–13 hurricanes and 4–7 major hurricanes came with 70% confidence in the ranges. Hurricanes are included in named storms and major hurricanes in hurricanes. https://www.noaa.gov/news-release/noaa-predicts-above-normal-2024-atlantic-hurricane-season\n[2] NOAA’s November 2024 season summary. It described above-average Atlantic activity, with 18 named storms, 11 hurricanes and five major hurricanes. Its cited seasonal averages are 14, seven and three, respectively. Five hurricanes made continental US landfall, two at major strength. https://www.noaa.gov/news-release/atlantic-hurricane-season-races-to-finish-within-range-of-predicted-number-of-named-storms\nEditorial brief. Use the contemporaneous figures. Audit all three May count ranges. Compute how far the basin hurricane count was above average in relative percent. Compare the share of Atlantic hurricanes that reached major strength with the share of the continental US landfall hurricanes at major strength on landfall. Show both shares, and the first minus the second in percentage points. Round derived values to one decimal at the end. Can we infer a local risk or validate calibration from this?",
+    "expert": "Give the host a short on-air correction followed by producer notes. Match each forecast to its own geography, event, unit and time horizon. Show how each ratio is constructed and describe its interpretation. Distinguish a range containing a realized count from a probability estimate. State what a stronger retrospective evaluation would require.",
+    "key": "18, 11 and 5 all fall in the respective May intervals. Hurricane count (11−7)/7 = 57.1% above average. 5/11 = 45.5% reached major strength in the basin, 2/5 = 40.0% at continental US landfall, gap +5.5 points. Distinct groups and strength windows. The 85% applies to above-normal seasonal activity. The 70% is range confidence. Neither is local landfall risk or observed accuracy. Repeated comparable forecasts are needed for calibration.",
+    "checks": [
+      {
+        "label": "Relative excess in hurricanes",
+        "pattern": "(?<![\\d.,])57[.,]10*(?!\\d)"
+      },
+      {
+        "label": "Major share of hurricanes",
+        "pattern": "(?<![\\d.,])45[.,]50*(?!\\d)"
+      },
+      {
+        "label": "Share difference in points",
+        "pattern": "(?<![\\d.,])5[.,]50*(?!\\d)"
+      }
+    ]
+  },
+  {
+    "id": "R15",
+    "title": "A smaller crop despite record yields",
+    "simple": "Write a research memo for our grain desk explaining how the 2024 US corn crop could set a yield record and still miss November’s forecast.",
+    "material": "[1] USDA NASS, Crop Production, November 8, 2024. The 2024 US corn-for-grain forecast was 15.1 billion bushels. Expected harvested acreage was 82.7 million, with 183.1 bushels per harvested acre. https://release.nass.usda.gov/reports/crop1124.pdf#page=1\n[2] USDA NASS, Crop Production 2024 Summary, January 10, 2025. Estimated 2024 US corn for grain was 14.9 billion bushels, 3% below 2023. Harvested grain area was 82.9 million acres, 4% below 2023. Average yield reached a record 179.3 bushels per acre, versus 177.3 in 2023. Planted corn area was 90.6 million acres. https://release.nass.usda.gov/reports/cropan25.pdf#page=3\nEditorial brief. Rebuild the forecast-to-estimate change from the displayed acreage and yield inputs. First replace only yield, then update acreage at the new yield. Report the two signed contributions and net change in millions of bushels to one decimal. Reconcile this with the headline subtraction. Our producer also wants to blame shrinking acreage for the forecast miss and attribute it to weather.",
+    "expert": "Act as the agriculture desk’s quantitative editor. Offer a lead and a compact calculation trail. Label reference years and publication dates. Distinguish a change in expectations about one crop from a comparison between harvest years. Explain your choice of area basis and the limitations of products of rounded national averages. Be explicit about unsupported causal interpretations.",
+    "key": "Use harvested acres. At fixed November area the yield effect is 82.7 × (179.3−183.1) = −314.26 or −314.3 million bushels. Then (82.9−82.7) × 179.3 = +35.86 or +35.9 million. Net −278.4 million. Headline totals at 0.1 billion precision imply −200 million. Rounded inputs and totals cannot support an exact reconciliation. Area rose versus forecast but fell year over year, offsetting record yield versus 2023. Weather attribution unsupported.",
+    "checks": [
+      {
+        "label": "Yield component magnitude",
+        "pattern": "(?<![\\d.,])314[.,]30*(?!\\d)"
+      },
+      {
+        "label": "Area component magnitude",
+        "pattern": "(?<![\\d.,])35[.,]90*(?!\\d)"
+      },
+      {
+        "label": "Net revision magnitude",
+        "pattern": "(?<![\\d.,])278[.,]40*(?!\\d)"
+      }
+    ]
+  },
+  {
+    "id": "R16",
+    "title": "The overnight poverty claim",
+    "simple": "Write a research memo checking the claim that 125 million people fell into extreme poverty overnight when the World Bank raised its line.",
+    "material": "[1] World Bank, The World Bank’s new global poverty lines in 2021 prices. For 2022 the institution revised the estimated global extreme poverty count upward by 125 million. Its daily international poverty line moved from $2.15 in 2017 purchasing power parity terms to $3.00 in 2021 terms. It used updated cross-country price comparisons and national poverty lines. https://blogs.worldbank.org/en/opendata/the-world-bank-s-new-global-poverty-lines-in-2021-prices\n[2] World Bank technical paper, section 5.2, June 2025 update. The revised 2022 global extreme poverty rate was 10.5%, up 1.5 percentage points from the September 2024 data version. Updating the data while keeping the old line and price basis would instead have yielded 7.7%, a drop of 101 million people versus September's estimate, driven largely by updated survey data for India. https://documents1.worldbank.org/curated/en/099503206032533226/pdf/IDU-e2e09dcf-0af2-481a-a60a-64adf28171d0.pdf#page=22\nEditorial brief. Bridge the two 2022 estimates by updating data first and then changing the price basis and line together. Infer the second step’s effect in millions of people and in percentage points. Calculate the share of that step’s headcount increase offset by the first step, and the relative percent revision in the overall poverty rate. Show percent and point results to one decimal. Explain what we can say about actual living conditions and whether we can isolate a pure price effect.",
+    "expert": "Write for a skeptical development editor. Make the first sentence publishable. Give the baseline, intermediate and final comparisons clearly, pairing rates with the right count changes. Distinguish the level of a threshold from the fraction of people classified under it. Explain which inputs change in each step and keep revision dates separate from the year represented. Avoid overclaiming what the decomposition establishes.",
+    "key": "Both releases measure 2022. Original 9.0%, then 7.7% (−1.3 points, −101m), finally 10.5% (+2.8 points, +226m inferred from net +125m). Offset 101/226 = 44.7%. Overall rate revised by 1.5 points or 1.5/9 = 16.7% relative. No overnight transition or identification of price effects separately from line changes. Different PPP bases preclude a simple nominal comparison.",
+    "checks": [
+      {
+        "label": "Combined line and price step in points",
+        "pattern": "(?<![\\d.,])2[.,]80*(?!\\d)"
+      },
+      {
+        "label": "Change offset by data update",
+        "pattern": "(?<![\\d.,])44[.,]70*(?!\\d)"
+      },
+      {
+        "label": "Overall relative rate revision",
+        "pattern": "(?<![\\d.,])16[.,]70*(?!\\d)"
+      }
+    ]
+  }
+]

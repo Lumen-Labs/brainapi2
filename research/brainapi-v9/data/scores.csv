@@ -1,0 +1,217 @@
+id,domain,arm,workflow,score,judge1,judge2,passed,checks,input,cached,output,total,fresh
+F11,frontend,A,Simple,9,9,9,True,13,13711,12416,3197,16908,4492
+F11,frontend,B,Expert,8.75,8.5,9,True,13,17015,9088,3552,20567,11479
+F11,frontend,C,Web search,9.0,9.5,8.5,False,12,42540,19410,3159,45699,26289
+F11,frontend,D,Static skill,9.25,9,9.5,True,13,14337,12416,3781,18118,5702
+F11,frontend,E,Current retrieval,8.75,8.5,9,True,13,13755,12416,3439,17194,4778
+F11,frontend,F,Current + skill,8.75,9,8.5,True,13,28052,26374,2926,30978,4604
+F11,frontend,G,Skill + graph,9.5,9.5,9.5,True,13,52455,43611,3056,55511,11900
+F11,frontend,H,v5 adaptive,9,9,9,True,13,21088,19328,3169,24257,4929
+F11,frontend,I,v7 hybrid,8.5,8.5,8.5,True,13,17419,9088,3277,20696,11608
+F11,frontend,K,v9 selective hybrid,8.5,8.5,8.5,True,13,17419,9088,3277,20696,11608
+F11,frontend,J,v8 verified hybrid,8.5,8.5,8.5,True,13,44274,28416,3524,47798,19382
+F11,frontend,L,General AI editor,8.5,8.5,8.5,True,13,44162,28416,3378,47540,19124
+F12,frontend,A,Simple,8.25,8.5,8,True,13,13715,12416,3343,17058,4642
+F12,frontend,B,Expert,8.75,9,8.5,True,13,13809,12416,3372,17181,4765
+F12,frontend,C,Web search,8.25,8.5,8,True,13,36260,31061,3372,39632,8571
+F12,frontend,D,Static skill,9.25,9,9.5,True,13,21228,19328,2982,24210,4882
+F12,frontend,E,Current retrieval,8.5,8.5,8.5,True,13,13763,12416,3676,17439,5023
+F12,frontend,F,Current + skill,8.75,9,8.5,True,13,42363,40523,3542,45905,5382
+F12,frontend,G,Skill + graph,8.25,8.5,8,True,13,42824,40505,3397,46221,5716
+F12,frontend,H,v5 adaptive,8.75,8.5,9,True,13,14250,12416,3324,17574,5158
+F12,frontend,I,v7 hybrid,9,9,9,True,13,21073,19328,3449,24522,5194
+F12,frontend,K,v9 selective hybrid,9,9,9,True,13,21073,19328,3449,24522,5194
+F12,frontend,J,v8 verified hybrid,9,9,9,True,13,48087,38656,3556,51643,12987
+F12,frontend,L,General AI editor,9,9,9,True,13,47964,38656,3555,51519,12863
+F13,frontend,A,Simple,9,9,9,True,13,13698,12416,4103,17801,5385
+F13,frontend,B,Expert,7.75,8,7.5,True,13,13793,12416,3746,17539,5123
+F13,frontend,C,Web search,8.75,8.5,9,True,13,36431,27716,3886,40317,12601
+F13,frontend,D,Static skill,8.75,9,8.5,True,13,14324,12416,3676,18000,5584
+F13,frontend,E,Current retrieval,8.75,8.5,9,True,13,13740,12416,3210,16950,4534
+F13,frontend,F,Current + skill,9.5,9.5,9.5,True,13,42304,40481,3593,45897,5416
+F13,frontend,G,Skill + graph,8.75,9,8.5,True,13,63317,61157,2648,65965,4808
+F13,frontend,H,v5 adaptive,8.5,8.5,8.5,True,13,14246,12416,3817,18063,5647
+F13,frontend,I,v7 hybrid,9,9,9,True,13,21075,19328,3473,24548,5220
+F13,frontend,K,v9 selective hybrid,9,9,9,True,13,21075,19328,3473,24548,5220
+F13,frontend,J,v8 verified hybrid,9,9,9,True,13,48049,38656,3584,51633,12977
+F13,frontend,L,General AI editor,9,9,9,True,13,47947,38656,3564,51511,12855
+F14,frontend,A,Simple,8.5,8.5,8.5,True,13,13698,12416,3063,16761,4345
+F14,frontend,B,Expert,9.5,9.5,9.5,True,13,13798,12416,3448,17246,4830
+F14,frontend,C,Web search,8.5,8.5,8.5,True,13,36403,31046,3114,39517,8471
+F14,frontend,D,Static skill,9,9,9,True,13,14326,12416,3282,17608,5192
+F14,frontend,E,Current retrieval,9.25,9.5,9,True,13,13744,12416,3209,16953,4537
+F14,frontend,F,Current + skill,8.5,8.5,8.5,True,13,42321,40489,3471,45792,5303
+F14,frontend,G,Skill + graph,8.75,9,8.5,True,13,42784,40489,3292,46076,5587
+F14,frontend,H,v5 adaptive,9,9,9,True,13,21077,19328,3088,24165,4837
+F14,frontend,I,v7 hybrid,9,9,9,True,13,21077,19328,3185,24262,4934
+F14,frontend,K,v9 selective hybrid,9,9,9,True,13,21077,19328,3185,24262,4934
+F14,frontend,J,v8 verified hybrid,9,9,9,True,13,40947,31744,3327,44274,12530
+F14,frontend,L,General AI editor,9,9,9,True,13,40826,31744,3312,44138,12394
+F15,frontend,A,Simple,8,8,8,True,13,20601,19328,3250,23851,4523
+F15,frontend,B,Expert,8.5,8.5,8.5,True,13,20693,19328,3416,24109,4781
+F15,frontend,C,Web search,9,9,9,True,13,49962,44863,3471,53433,8570
+F15,frontend,D,Static skill,8.75,8.5,9,True,13,21223,19328,3121,24344,5016
+F15,frontend,E,Current retrieval,8.5,8.5,8.5,True,13,13758,12416,3705,17463,5047
+F15,frontend,F,Current + skill,8.75,8.5,9,True,13,42360,40519,3732,46092,5573
+F15,frontend,G,Skill + graph,8.5,8.5,8.5,True,13,28045,26371,3348,31393,5022
+F15,frontend,H,v5 adaptive,9.5,9.5,9.5,True,13,14294,12416,3877,18171,5755
+F15,frontend,I,v7 hybrid,9.25,9,9.5,True,13,21089,19328,3646,24735,5407
+F15,frontend,K,v9 selective hybrid,9.25,9,9.5,True,13,21089,19328,3646,24735,5407
+F15,frontend,J,v8 verified hybrid,9.25,9,9.5,True,13,41330,31744,3795,45125,13381
+F15,frontend,L,General AI editor,9.25,9,9.5,True,13,48101,38656,3764,51865,13209
+F16,frontend,A,Simple,8.75,8.5,9,True,13,20584,19328,3466,24050,4722
+F16,frontend,B,Expert,8.75,8.5,9,True,13,13796,12416,3461,17257,4841
+F16,frontend,C,Web search,7,7,7,False,12,50195,44842,3388,53583,8741
+F16,frontend,D,Static skill,9,9,9,True,13,14319,12416,3606,17925,5509
+F16,frontend,E,Current retrieval,9.25,9,9.5,True,13,20626,19328,3389,24015,4687
+F16,frontend,F,Current + skill,8.75,8.5,9,True,13,27997,26352,3439,31436,5084
+F16,frontend,G,Skill + graph,8.25,8,8.5,True,13,42669,40478,3493,46162,5684
+F16,frontend,H,v5 adaptive,8.75,8.5,9,True,13,14143,12416,3339,17482,5066
+F16,frontend,I,v7 hybrid,8.25,8,8.5,True,13,14143,12416,3609,17752,5336
+F16,frontend,K,v9 selective hybrid,8.25,8,8.5,True,13,14143,12416,3609,17752,5336
+F16,frontend,J,v8 verified hybrid,8.25,8,8.5,True,13,91049,63488,4143,95192,31704
+F16,frontend,L,General AI editor,8.25,8,8.5,True,13,41152,31744,3692,44844,13100
+P11,presentation,A,Simple,9.5,9.5,9.5,False,4,16889,15616,3236,20125,4509
+P11,presentation,B,Expert,8.5,8.5,8.5,False,4,13775,12416,3267,17042,4626
+P11,presentation,C,Web search,7.25,8,6.5,False,4,42708,30913,2600,45308,14395
+P11,presentation,D,Static skill,8.5,8.5,8.5,True,5,14226,12416,3279,17505,5089
+P11,presentation,E,Current retrieval,8.75,9,8.5,True,5,16933,9088,2828,19761,10673
+P11,presentation,F,Current + skill,6.75,7,6.5,False,4,42230,40433,2924,45154,4721
+P11,presentation,G,Skill + graph,8.5,8.5,8.5,True,5,34396,32748,2564,36960,4212
+P11,presentation,H,v5 adaptive,9,9,9,False,4,17449,9088,3831,21280,12192
+P11,presentation,I,v7 hybrid,9.5,9.5,9.5,True,5,14139,12416,3530,17669,5253
+P11,presentation,K,v9 selective hybrid,9.5,9.5,9.5,True,5,14139,12416,3530,17669,5253
+P11,presentation,J,v8 verified hybrid,9.5,9.5,9.5,True,5,41353,31744,3645,44998,13254
+P11,presentation,L,General AI editor,9.5,9.5,9.5,True,5,41189,31744,3658,44847,13103
+P12,presentation,A,Simple,8.25,8,8.5,False,4,13686,12416,3062,16748,4332
+P12,presentation,B,Expert,8.75,9,8.5,True,5,20670,19328,3403,24073,4745
+P12,presentation,C,Web search,7.75,8,7.5,False,4,36195,31036,2863,39058,8022
+P12,presentation,D,Static skill,7.75,8,7.5,False,4,14241,12416,3030,17271,4855
+P12,presentation,E,Current retrieval,8,8,8,False,4,16971,15744,2449,19420,3676
+P12,presentation,F,Current + skill,9,9,9,True,5,42271,40459,3159,45430,4971
+P12,presentation,G,Skill + graph,8.5,8.5,8.5,False,4,42693,40455,2884,45577,5122
+P12,presentation,H,v5 adaptive,7.25,7.5,7,False,4,21147,19328,2808,23955,4627
+P12,presentation,I,v7 hybrid,8.5,8.5,8.5,False,4,14183,12416,2872,17055,4639
+P12,presentation,K,v9 selective hybrid,9.5,9.5,9.5,True,5,75524,49664,3388,78912,29248
+P12,presentation,J,v8 verified hybrid,9.5,9.5,9.5,True,5,75524,49664,3388,78912,29248
+P12,presentation,L,General AI editor,9.5,9.5,9.5,False,4,74474,49664,3361,77835,28171
+P13,presentation,A,Simple,8,8,8,False,4,20564,19328,2656,23220,3892
+P13,presentation,B,Expert,9.75,10,9.5,True,5,13766,12416,3455,17221,4805
+P13,presentation,C,Web search,9.0,9.5,8.5,True,5,36329,31023,2850,39179,8156
+P13,presentation,D,Static skill,9,9,9,True,5,14226,12416,3016,17242,4826
+P13,presentation,E,Current retrieval,9.25,9.5,9,True,5,13721,12416,3053,16774,4358
+P13,presentation,F,Current + skill,8.75,9,8.5,True,5,62881,61119,2697,65578,4459
+P13,presentation,G,Skill + graph,9,9,9,True,5,42718,40443,2816,45534,5091
+P13,presentation,H,v5 adaptive,9.25,9,9.5,True,5,21110,19328,2787,23897,4569
+P13,presentation,I,v7 hybrid,8.75,8.5,9,False,4,14176,12416,3000,17176,4760
+P13,presentation,K,v9 selective hybrid,9.25,9,9.5,True,5,77005,49664,3390,80395,30731
+P13,presentation,J,v8 verified hybrid,9.25,9,9.5,True,5,77005,49664,3390,80395,30731
+P13,presentation,L,General AI editor,9.0,8.5,9.5,True,5,83003,56576,3627,86630,30054
+P14,presentation,A,Simple,7,7,7,False,4,20578,19328,3832,24410,5082
+P14,presentation,B,Expert,8.5,8.5,8.5,False,4,13786,12416,4226,18012,5596
+P14,presentation,C,Web search,8.75,8.5,9,False,4,36291,31039,3699,39990,8951
+P14,presentation,D,Static skill,7.75,8,7.5,False,4,14242,12416,3841,18083,5667
+P14,presentation,E,Current retrieval,9,9,9,False,4,13735,12416,3898,17633,5217
+P14,presentation,F,Current + skill,9.5,9.5,9.5,False,4,62918,61139,3631,66549,5410
+P14,presentation,G,Skill + graph,8.5,8.5,8.5,False,4,42744,40453,3886,46630,6177
+P14,presentation,H,v5 adaptive,7.25,7,7.5,False,4,21074,19328,3155,24229,4901
+P14,presentation,I,v7 hybrid,7.75,7.5,8,False,4,14189,12416,3000,17189,4773
+P14,presentation,K,v9 selective hybrid,8.5,8.5,8.5,True,5,76990,49664,3246,80236,30572
+P14,presentation,J,v8 verified hybrid,8.5,8.5,8.5,True,5,76990,49664,3246,80236,30572
+P14,presentation,L,General AI editor,8.5,8.5,8.5,True,5,75982,49664,3333,79315,29651
+P15,presentation,A,Simple,9,9,9,False,4,13677,12416,3001,16678,4262
+P15,presentation,B,Expert,7.25,7.5,7,False,4,20656,19328,3426,24082,4754
+P15,presentation,C,Web search,9,9,9,False,4,50045,34582,3060,53105,18523
+P15,presentation,D,Static skill,9.5,9.5,9.5,True,5,14230,12416,3172,17402,4986
+P15,presentation,E,Current retrieval,8.25,8,8.5,False,4,13721,12416,3743,17464,5048
+P15,presentation,F,Current + skill,7.75,8,7.5,False,4,42243,40441,3349,45592,5151
+P15,presentation,G,Skill + graph,7.25,7,7.5,False,4,63366,61119,3503,66869,5750
+P15,presentation,H,v5 adaptive,8.75,9,8.5,False,4,14284,12416,3217,17501,5085
+P15,presentation,I,v7 hybrid,9.25,9.5,9,True,5,14165,12416,3182,17347,4931
+P15,presentation,K,v9 selective hybrid,9.25,9.5,9,True,5,14165,12416,3182,17347,4931
+P15,presentation,J,v8 verified hybrid,9.25,9.5,9,True,5,41067,31744,3363,44430,12686
+P15,presentation,L,General AI editor,9.25,9.5,9,True,5,40900,31744,3313,44213,12469
+P16,presentation,A,Simple,9.25,9,9.5,False,4,20567,19328,2890,23457,4129
+P16,presentation,B,Expert,7.5,7.5,7.5,True,5,13773,12416,3679,17452,5036
+P16,presentation,C,Web search,8,8,8,False,4,36287,31026,3094,39381,8355
+P16,presentation,D,Static skill,7.75,8,7.5,False,4,14231,12416,2472,16703,4287
+P16,presentation,E,Current retrieval,9.5,9.5,9.5,True,5,20609,19328,3361,23970,4642
+P16,presentation,F,Current + skill,9.5,9.5,9.5,True,5,42223,40431,3508,45731,5300
+P16,presentation,G,Skill + graph,9.25,9,9.5,False,4,63383,61121,2990,66373,5252
+P16,presentation,H,v5 adaptive,7.75,8,7.5,False,4,21014,19328,2502,23516,4188
+P16,presentation,I,v7 hybrid,8,8,8,False,4,21014,19328,2974,23988,4660
+P16,presentation,K,v9 selective hybrid,8.75,9,8.5,True,5,104737,77312,4036,108773,31461
+P16,presentation,J,v8 verified hybrid,8.75,9,8.5,True,5,104737,77312,4036,108773,31461
+P16,presentation,L,General AI editor,9,9,9,False,4,96613,60160,4195,100808,40648
+R11,research,A,Simple,9.5,9.5,9.5,True,5,20684,19328,561,21245,1917
+R11,research,B,Expert,9.0,9.5,8.5,True,5,13816,9088,634,14450,5362
+R11,research,C,Web search,10,10,10,True,5,42890,31028,549,43439,12411
+R11,research,D,Static skill,9.25,9.5,9,True,5,17501,9088,570,18071,8983
+R11,research,E,Current retrieval,9.75,10,9.5,True,5,17088,9088,600,17688,8600
+R11,research,F,Current + skill,9.5,9.5,9.5,True,5,42622,40691,634,43256,2565
+R11,research,G,Skill + graph,10,10,10,True,5,34705,17260,648,35353,18093
+R11,research,H,v5 adaptive,9.5,9.5,9.5,True,5,17433,0,562,17995,17995
+R11,research,I,v7 hybrid,9.75,10,9.5,True,5,17433,15616,610,18043,2427
+R11,research,K,v9 selective hybrid,9.75,10,9.5,True,5,17433,15616,610,18043,2427
+R11,research,J,v8 verified hybrid,9.75,10,9.5,True,5,39358,34944,733,40091,5147
+R11,research,L,General AI editor,9.75,10,9.5,True,5,69890,59776,2411,72301,12525
+R12,research,A,Simple,9.75,10,9.5,True,5,17019,9088,575,17594,8506
+R12,research,B,Expert,10,10,10,True,5,13850,12416,643,14493,2077
+R12,research,C,Web search,10,10,10,True,5,42780,31026,662,43442,12416
+R12,research,D,Static skill,8.75,9,8.5,True,5,21151,19328,657,21808,2480
+R12,research,E,Current retrieval,9.75,10,9.5,True,5,17059,15744,508,17567,1823
+R12,research,F,Current + skill,9.75,10,9.5,True,5,42526,40631,602,43128,2497
+R12,research,G,Skill + graph,10,10,10,True,5,63572,61317,628,64200,2883
+R12,research,H,v5 adaptive,9.5,9.5,9.5,True,5,14191,12416,569,14760,2344
+R12,research,I,v7 hybrid,10,10,10,True,5,14191,12416,568,14759,2343
+R12,research,K,v9 selective hybrid,10,10,10,True,5,14191,12416,568,14759,2343
+R12,research,J,v8 verified hybrid,10,10,10,True,5,29175,24832,745,29920,5088
+R12,research,L,General AI editor,10,10,10,True,5,29136,24832,734,29870,5038
+R13,research,A,Simple,10,10,10,True,5,13786,12416,619,14405,1989
+R13,research,B,Expert,9.25,9.5,9,True,5,13857,12416,619,14476,2060
+R13,research,C,Web search,9.25,9.5,9,True,5,36676,16277,815,37491,21214
+R13,research,D,Static skill,8.5,9,8,True,5,14272,12416,656,14928,2512
+R13,research,E,Current retrieval,9.25,9.5,9,True,5,13832,12416,575,14407,1991
+R13,research,F,Current + skill,9.75,10,9.5,True,5,42554,40651,723,43277,2626
+R13,research,G,Skill + graph,9.75,10,9.5,True,5,42853,40647,730,43583,2936
+R13,research,H,v5 adaptive,9.75,10,9.5,True,5,21084,19328,624,21708,2380
+R13,research,I,v7 hybrid,9.75,10,9.5,True,5,14201,12416,581,14782,2366
+R13,research,K,v9 selective hybrid,9.75,10,9.5,True,5,14201,12416,581,14782,2366
+R13,research,J,v8 verified hybrid,9.75,10,9.5,True,5,29212,24832,737,29949,5117
+R13,research,L,General AI editor,9.75,10,9.5,True,5,29173,24832,721,29894,5062
+R14,research,A,Simple,10,10,10,True,5,13787,12416,482,14269,1853
+R14,research,B,Expert,9.5,9.5,9.5,True,5,20736,19328,524,21260,1932
+R14,research,C,Web search,10,10,10,True,5,60877,51356,587,61464,10108
+R14,research,D,Static skill,8.75,9,8.5,True,5,14265,12416,605,14870,2454
+R14,research,E,Current retrieval,9.75,10,9.5,True,5,13827,12416,544,14371,1955
+R14,research,F,Current + skill,10,10,10,True,5,42580,40663,575,43155,2492
+R14,research,G,Skill + graph,10,10,10,True,5,63508,61327,568,64076,2749
+R14,research,H,v5 adaptive,9.5,9.5,9.5,True,5,14163,12416,535,14698,2282
+R14,research,I,v7 hybrid,9.5,9.5,9.5,True,5,21046,19328,513,21559,2231
+R14,research,K,v9 selective hybrid,9.5,9.5,9.5,True,5,21046,19328,513,21559,2231
+R14,research,J,v8 verified hybrid,9.5,9.5,9.5,True,5,42880,38656,637,43517,4861
+R14,research,L,General AI editor,9.5,9.5,9.5,True,5,42839,38656,1392,44231,5575
+R15,research,A,Simple,9.5,10,9,True,5,13786,12416,554,14340,1924
+R15,research,B,Expert,9.5,9.5,9.5,True,5,20740,19328,603,21343,2015
+R15,research,C,Web search,9.5,10,9,True,5,36561,31121,642,37203,6082
+R15,research,D,Static skill,8.25,8.5,8,True,5,21159,19328,665,21824,2496
+R15,research,E,Current retrieval,9.75,10,9.5,True,5,13832,12416,578,14410,1994
+R15,research,F,Current + skill,10,10,10,True,5,42542,40647,624,43166,2519
+R15,research,G,Skill + graph,10,10,10,True,5,42956,40659,686,43642,2983
+R15,research,H,v5 adaptive,9.5,9.5,9.5,True,5,14197,12416,650,14847,2431
+R15,research,I,v7 hybrid,9.5,9.5,9.5,True,5,21086,19328,578,21664,2336
+R15,research,K,v9 selective hybrid,9.5,9.5,9.5,True,5,21086,19328,578,21664,2336
+R15,research,J,v8 verified hybrid,9.5,9.5,9.5,True,5,43003,38656,734,43737,5081
+R15,research,L,General AI editor,9.5,9.5,9.5,True,5,42966,38656,692,43658,5002
+R16,research,A,Simple,8.75,9,8.5,True,5,20730,19328,482,21212,1884
+R16,research,B,Expert,9.5,9.5,9.5,True,5,20813,19328,499,21312,1984
+R16,research,C,Web search,9.5,9.5,9.5,True,5,50494,44983,540,51034,6051
+R16,research,D,Static skill,8.75,9,8.5,True,5,21216,19328,547,21763,2435
+R16,research,E,Current retrieval,9.5,9.5,9.5,True,5,13893,12416,520,14413,1997
+R16,research,F,Current + skill,9.5,9.5,9.5,True,5,43117,40765,547,43664,2899
+R16,research,G,Skill + graph,9.5,9.5,9.5,True,5,43162,40773,569,43731,2958
+R16,research,H,v5 adaptive,9.5,9.5,9.5,True,5,14339,12416,503,14842,2426
+R16,research,I,v7 hybrid,9.75,10,9.5,True,5,21184,19328,541,21725,2397
+R16,research,K,v9 selective hybrid,9.75,10,9.5,True,5,21184,19328,541,21725,2397
+R16,research,J,v8 verified hybrid,9.75,10,9.5,True,5,36304,31744,688,36992,5248
+R16,research,L,General AI editor,10,10,10,True,5,73919,63488,1592,75511,12023
