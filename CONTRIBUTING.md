@@ -148,6 +148,16 @@ benchmarks/.venv/bin/pip install -r benchmarks/requirements.txt pytest
 benchmarks/.venv/bin/pytest -q benchmarks/locomo/test_sota_helpers.py benchmarks/beam/test_beam_helpers.py
 ```
 
+### LangGraph example
+
+Only if you changed `examples/langgraph/`:
+
+```sh
+python -m venv examples/langgraph/.venv
+examples/langgraph/.venv/bin/pip install -r examples/langgraph/requirements.txt
+(cd examples/langgraph && .venv/bin/python -m pytest -q)
+```
+
 ### Console (web UI)
 
 ```sh
