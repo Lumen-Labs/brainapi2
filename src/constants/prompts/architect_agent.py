@@ -241,6 +241,92 @@ STRICT RULES:
 Begin!
 """
 
+COMPACT_BATCH_ARCHITECT_EXTRACT_PROMPT = """
+Role: Graph Structural Architect (compact batch extract).
+Task: Emit ALL event-hub relationships for this unit in ONE JSON response. No tools.
+
+{targeting}
+
+Source Text:
+{text}
+
+Entities (reuse these refs or ids; do not repeat entity objects):
+{entities}
+
+OUTPUT FORMAT:
+{{
+  "new_nodes": [{{"ref": "n0", "name": "Hiring", "type": "EVENT"}}],
+  "relationships": [
+    {{"tail": "e0", "tip": "e1", "name": "MADE", "span_start": 0, "span_end": 24, "amount": 12}}
+  ]
+}}
+
+STRICT RULES:
+- tail and tip MUST be a Scout ref (e0, e1, ...), a Scout id, or a new_nodes ref (n0, n1, ...). Never emit full entity objects.
+- Prefer Scout refs. Only add new_nodes when an EVENT hub is clearly missing from Scout.
+- Never invent type-named placeholders (name must not equal type).
+- Every relationship MUST include span_start and span_end: 0-based character offsets into Source Text for the supporting quote.
+- If offsets are uncertain, include a short quote anchor (a few words copied from Source Text) instead of a long span.
+- Do NOT emit relationship descriptions, entity descriptions, or full source quotes. The server fills those from the offsets.
+- For EVENT hubs include actor and object/content legs when the text supports them.
+- Include amount and happened_at when stated in the text.
+- Keep every stated number (year, price, count, quantity) in amount. Do not copy the number into EVENT names. Differing values are separate facts.
+- "tail" is source/origin; "tip" is destination/target. Never invert them.
+- Do not emit bookkeeping commentary — only the structured response.
+
+Begin!
+"""
+
+COMPACT_BATCH_ARCHITECT_REPAIR_PROMPT = """
+Your previous compact extract had validation errors. Repair ONLY the invalid items.
+Do not re-emit relationships that already validated.
+
+Validation errors:
+{errors}
+
+Invalid items:
+{invalid_items}
+
+Already accepted relationship keys (do not repeat):
+{accepted_keys}
+
+Source Text:
+{text}
+
+Entities (reuse these refs or ids):
+{entities}
+
+STRICT RULES:
+- Emit compact JSON with the same format: tail/tip refs or ids, predicate name, span_start/span_end or a short quote anchor.
+- Do not emit full entity objects, relationship descriptions, or long quotes.
+- Fix missing/unknown ids, bad spans, type-named placeholders, and malformed endpoints.
+- Prefer Scout refs. No type==name placeholders.
+- Keep stated numbers on amount.
+
+Begin!
+"""
+
+COMPACT_BATCH_ARCHITECT_CONTINUE_PROMPT = """
+The previous compact extract was cut off at the output limit. Continue from where it stopped.
+Do not repeat relationships that were already emitted.
+
+Already emitted relationship keys:
+{accepted_keys}
+
+Source Text:
+{text}
+
+Entities (reuse these refs or ids):
+{entities}
+
+STRICT RULES:
+- Emit compact JSON: tail/tip refs or ids, predicate name, span_start/span_end or a short quote anchor.
+- Only emit remaining relationships that were not listed above.
+- Do not emit full entity objects, descriptions, or long quotes.
+
+Begin!
+"""
+
 BATCH_ARCHITECT_REPAIR_PROMPT = """
 Your previous batch extract had validation errors. Repair ONLY the invalid items.
 Keep valid relationships unchanged conceptually; re-emit a complete corrected batch.
