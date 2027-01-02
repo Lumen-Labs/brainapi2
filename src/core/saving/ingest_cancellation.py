@@ -109,7 +109,7 @@ def public_state(brain_id, task_id, payload):
         "publish_partial", "partial_failed",
     }:
         status = "processing" if ingest_phase(run) in {"publishing", "discarding"} else ingest_phase(run)
-        extra = {"status": status, "stage": ingest_phase(run)}
+        extra = {"status": status, "stage": run.get("stage") or ingest_phase(run)}
         units = run.get("units") or {}
         if not run.get("text_batch") and len(units) == 1:
             unit = next(iter(units.values()))
@@ -124,8 +124,18 @@ def public_state(brain_id, task_id, payload):
                     extra["revision_hint"] = REVISION_HINT
         if run.get("rollback_reason"):
             extra["rollback_reason"] = run["rollback_reason"]
-        if run.get("error"):
-            extra["error"] = run["error"]
+        error = run.get("error") or payload.get("error")
+        if not error and status in {"failed", "rollback_failed", "partial_failed"}:
+            error = next(
+                (
+                    unit.get("error")
+                    for unit in units.values()
+                    if isinstance(unit, dict) and unit.get("error")
+                ),
+                None,
+            ) or "Ingestion failed"
+        if error:
+            extra["error"] = error
         if run.get("ocr_pages_accepted") or run.get("ocr_pages_failed") or run.get("ocr_total_pages"):
             extra["ocr_pages_accepted"] = int(run.get("ocr_pages_accepted") or 0)
             extra["ocr_pages_failed"] = int(run.get("ocr_pages_failed") or 0)

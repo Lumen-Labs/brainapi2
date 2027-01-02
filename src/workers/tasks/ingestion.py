@@ -112,6 +112,12 @@ from src.lib.tracing.ingest_telemetry import (
     stamp_started_at,
     telemetry_extra,
 )
+from src.core.saving.ingest_task_errors import (
+    format_task_error,
+    log as ingest_error_log,
+    log_task_failure,
+    sanitize_task_error_text,
+)
 from src.workers.app import ingestion_app
 
 PYPROJECT_PATH = Path(__file__).parent.parent.parent.parent / "pyproject.toml"
@@ -196,7 +202,14 @@ def set_ingestion_task_status(
     if status == "completed":
         payload.pop("error", None)
     elif error is not None:
-        payload["error"] = str(error)[:2000]
+        if isinstance(error, BaseException):
+            payload["error"] = format_task_error(error)
+        else:
+            payload["error"] = sanitize_task_error_text(error, max_length=2000) or (
+                "Ingestion failed" if status == "failed" else ""
+            )
+    elif status == "failed" and not payload.get("error"):
+        payload["error"] = "Ingestion failed"
     if errors is not None:
         payload["errors"] = [
             {
@@ -1776,12 +1789,13 @@ def _ingest_data(self, args, *, staged=False, resolve_mode=None):
             extra["error_code"] = str(error_code)
         if getattr(e, "retryable", False):
             extra["retryable"] = True
+        log_task_failure(self.request.id, "extract", e)
         set_ingestion_task_status(
             self.request.id,
             brain_id,
             "failed",
-            stage="failed",
-            error=str(e),
+            stage="extract",
+            error=format_task_error(e),
             cost=cost_ledger.to_dict() if cost_ledger is not None else None,
             extra=extra,
         )
@@ -1807,24 +1821,39 @@ def finalize_ingestion_task(
     new_chunk_id: Optional[str] = None,
 ):
     try:
-        graph_adapter.rebuild_topic_index(brain_id)
-    except Exception as e:
-        print(f"[!] Topic index rebuild failed: {e}")
-    if status == "completed":
-        snapshot = _payload_from_commit_snapshot(commit_payload, brain_id)
-        if snapshot is not None:
-            _commit_successful_ingest(snapshot, superseded_ids, new_chunk_id)
-    set_ingestion_task_status(
-        parent_task_id,
-        brain_id,
-        status,
-        stage=status,
-        error=error,
-        errors=errors,
-        counts=counts,
-        cost=cost,
-    )
-    return parent_task_id
+        try:
+            graph_adapter.rebuild_topic_index(brain_id)
+        except Exception as e:
+            print(f"[!] Topic index rebuild failed: {e}")
+        if status == "completed":
+            snapshot = _payload_from_commit_snapshot(commit_payload, brain_id)
+            if snapshot is not None:
+                _commit_successful_ingest(snapshot, superseded_ids, new_chunk_id)
+        set_ingestion_task_status(
+            parent_task_id,
+            brain_id,
+            status,
+            stage=status,
+            error=error,
+            errors=errors,
+            counts=counts,
+            cost=cost,
+        )
+        return parent_task_id
+    except Ignore:
+        raise
+    except Exception as exc:
+        log_task_failure(parent_task_id, "save", exc)
+        set_ingestion_task_status(
+            parent_task_id,
+            brain_id,
+            "failed",
+            stage="save",
+            error=format_task_error(exc),
+            counts=counts,
+            cost=cost,
+        )
+        raise
 
 
 RELATIONSHIP_EMBEDDING_TIMEOUT_SECONDS = 180
@@ -2809,11 +2838,13 @@ def process_architect_relationships(self, args: dict):
                 f"[!] Relationship persistence failures ({len(item_errors)}): "
                 f"{item_errors}"
             )
+            first_error = item_errors[0].get("message") if item_errors else None
             set_ingestion_task_status(
                 status_task_id,
                 brain_id,
                 status,
                 stage="persisting",
+                error=first_error or "Relationship persistence failed",
                 errors=item_errors,
                 counts={
                     "relationships": len(relationships_data),
@@ -2908,12 +2939,13 @@ def process_architect_relationships(self, args: dict):
             except Exception:
                 current_status = None
         if current_status not in TERMINAL_TASK_STATUSES:
+            log_task_failure(status_task_id, "persisting", e)
             set_ingestion_task_status(
                 status_task_id,
                 brain_id,
                 "failed",
                 stage="persisting",
-                error=str(e),
+                error=format_task_error(e),
             )
         if session_id:
             from src.lib.redis.client import _redis_client
@@ -3284,12 +3316,13 @@ def _ingest_structured_data(self, args, *, staged=False):
         raise
     except Exception as e:
         brain_id = payload.brain_id if payload else args.get("brain_id", "default")
+        log_task_failure(self.request.id, "extract", e)
         set_ingestion_task_status(
             self.request.id,
             brain_id,
             "failed",
-            stage="failed",
-            error=str(e),
+            stage="extract",
+            error=format_task_error(e),
             extra=telemetry_extra(
                 operation=INGEST_STRUCTURED_OPERATION,
                 kind="structured",
@@ -3477,12 +3510,13 @@ def ingest_file(
         )
         page_markdowns = _extract_file_pages(content_b64, filename)
     except Exception as exc:
+        log_task_failure(self.request.id, "extract", exc)
         set_ingestion_task_status(
             self.request.id,
             brain_id,
             "failed",
-            stage="failed",
-            error=str(exc),
+            stage="extract",
+            error=format_task_error(exc),
             group_tracking=group_tracking,
             extra=telemetry_extra(
                 operation=INGEST_FILE_OPERATION,
@@ -3755,12 +3789,13 @@ def ingest_url(self, args: dict):
         CrawlerFailedError,
         CrawlerTimeoutError,
     ) as exc:
+        log_task_failure(self.request.id, "extract", exc)
         set_ingestion_task_status(
             self.request.id,
             brain_id,
             "failed",
-            stage="failed",
-            error=str(exc),
+            stage="extract",
+            error=format_task_error(exc),
             group_tracking=group_tracking,
             extra=telemetry_extra(
                 operation=INGEST_URL_OPERATION,
@@ -3771,12 +3806,13 @@ def ingest_url(self, args: dict):
         )
         raise
     except Exception as exc:
+        log_task_failure(self.request.id, "extract", exc)
         set_ingestion_task_status(
             self.request.id,
             brain_id,
             "failed",
-            stage="failed",
-            error=str(exc),
+            stage="extract",
+            error=format_task_error(exc),
             group_tracking=group_tracking,
             extra=telemetry_extra(
                 operation=INGEST_URL_OPERATION,
@@ -3878,4 +3914,17 @@ def mark_ingestion_chain_failed(
 ):
     with write_access(brain_id, wait_seconds=3600):
         _unpublish_failed_revision(brain_id, new_chunk_id)
-    set_ingestion_task_status(parent_task_id, brain_id, "failed", stage="failed", error=str(exc))
+    if isinstance(exc, BaseException):
+        log_task_failure(parent_task_id, "save", exc)
+        error = format_task_error(exc)
+    else:
+        error = format_task_error(exc) if exc else "Ingestion failed"
+        if traceback:
+            ingest_error_log.error(
+                "Ingestion task %s failed at stage save\n%s",
+                parent_task_id,
+                traceback,
+            )
+    set_ingestion_task_status(
+        parent_task_id, brain_id, "failed", stage="save", error=error,
+    )

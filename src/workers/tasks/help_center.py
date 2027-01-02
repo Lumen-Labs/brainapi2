@@ -14,12 +14,13 @@ from src.core.saving.help_center_crawl import (
     retained_source_keys,
     retirement_abort_reason,
 )
-
-logger = logging.getLogger(__name__)
 from src.core.saving.ingest_access_gate import guard_worker
+from src.core.saving.ingest_task_errors import format_task_error, log_task_failure
 from src.core.saving.validity import format_instant, utc_now
 from src.lib.tracing.ingest_telemetry import INGEST_URL_OPERATION, now_ms, telemetry_extra
 from src.workers.app import ingestion_app
+
+logger = logging.getLogger(__name__)
 
 
 @ingestion_app.task(
@@ -228,14 +229,15 @@ def recrawl_help_center(self, args: dict | None = None):
             removed_source_keys=[],
             conflict_scan_task_id=spec.last_conflict_scan_task_id,
             task_id=self.request.id,
-            error=str(exc),
+            error=format_task_error(exc),
         )
+        log_task_failure(self.request.id, "extract", exc)
         set_ingestion_task_status(
             self.request.id,
             brain_id,
             "failed",
-            stage="failed",
-            error=str(exc),
+            stage="extract",
+            error=format_task_error(exc),
             group_tracking=group_tracking,
         )
         raise
