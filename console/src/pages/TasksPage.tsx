@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link as RouterLink } from "react-router-dom";
 import {
   Alert,
@@ -15,7 +15,7 @@ import {
 } from "lumen-ui-kit";
 import { RestartIcon, Icon } from "lumen-ui-kit/icons";
 import { apiFetch } from "../lib/api";
-import { JsonInspector, Workbench } from "../components/Workbench";
+import { DetailInspector, JsonInspector, Workbench } from "../components/Workbench";
 
 interface TaskItem {
   id?: string;
@@ -49,6 +49,8 @@ export default function TasksPage() {
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<TaskItem | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const detailRequestRef = useRef(0);
 
   async function loadTasks() {
     try {
@@ -72,12 +74,19 @@ export default function TasksPage() {
   }, []);
 
   async function selectTask(taskId: string) {
+    const requestId = ++detailRequestRef.current;
     setSelectedId(taskId);
+    setDetail(null);
+    setDetailError(null);
     try {
       const res = await apiFetch<TaskItem>(`/tasks/${taskId}`);
+      if (detailRequestRef.current !== requestId) return;
       setDetail(res);
-    } catch {
-      setDetail(null);
+    } catch (err) {
+      if (detailRequestRef.current !== requestId) return;
+      setDetailError(
+        err instanceof Error ? err.message : "Failed to load task detail",
+      );
     }
   }
 
@@ -90,7 +99,9 @@ export default function TasksPage() {
       description={
         loading
           ? "Loading pipeline activity…"
-          : `${tasks.length} tasks · ${activeCount} active · auto-refresh every 5s`
+          : error
+            ? "Failed to load tasks"
+            : `${tasks.length} tasks · ${activeCount} active · auto-refresh every 5s`
       }
       actions={
         <Button type="button" variant="secondary" size="small" onClick={loadTasks}>
@@ -101,27 +112,64 @@ export default function TasksPage() {
       toolbar={
         error ? (
           <Alert variant="danger" title="Failed to load">
-            {error}
+            <p>{error}</p>
+            <Button
+              type="button"
+              variant="secondary"
+              size="small"
+              onClick={loadTasks}
+              className="mt-2"
+            >
+              Retry
+            </Button>
           </Alert>
         ) : undefined
       }
       inspector={
         selectedId ? (
-          <JsonInspector
-            title="Task detail"
-            subtitle={selectedId}
-            value={detail ?? { id: selectedId, status: "loading" }}
-            onClose={() => {
-              setSelectedId(null);
-              setDetail(null);
-            }}
-          />
+          detailError ? (
+            <DetailInspector
+              title="Task detail"
+              subtitle={selectedId}
+              onClose={() => {
+                detailRequestRef.current += 1;
+                setSelectedId(null);
+                setDetail(null);
+                setDetailError(null);
+              }}
+            >
+              <Alert variant="danger" title="Failed to load task detail">
+                <p>{detailError}</p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="small"
+                  onClick={() => selectTask(selectedId)}
+                  className="mt-2"
+                >
+                  Retry
+                </Button>
+              </Alert>
+            </DetailInspector>
+          ) : (
+            <JsonInspector
+              title="Task detail"
+              subtitle={selectedId}
+              value={detail ?? { id: selectedId, status: "loading" }}
+              onClose={() => {
+                detailRequestRef.current += 1;
+                setSelectedId(null);
+                setDetail(null);
+                setDetailError(null);
+              }}
+            />
+          )
         ) : undefined
       }
     >
       {loading ? (
-        <p className="p-6 text-lumen-muted-foreground">Loading…</p>
-      ) : tasks.length === 0 ? (
+        <p role="status" aria-busy="true" className="p-6 text-lumen-muted-foreground">Loading…</p>
+      ) : tasks.length === 0 && !error ? (
         <div className="p-6">
           <EmptyState
             title="No tasks yet"
@@ -135,7 +183,7 @@ export default function TasksPage() {
             </RouterLink>
           </EmptyState>
         </div>
-      ) : (
+      ) : tasks.length === 0 ? null : (
         <Table containerProps={{ "aria-label": "Ingestion tasks" }}>
           <TableHeader>
             <TableRow>
