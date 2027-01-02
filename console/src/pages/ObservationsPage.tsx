@@ -41,6 +41,7 @@ export default function ObservationsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Observation | null>(null);
+  const [reloadCount, setReloadCount] = useState(0);
 
   useEffect(() => {
     apiFetch<{ labels?: string[] }>("/retrieve/observations/labels")
@@ -67,6 +68,8 @@ export default function ObservationsPage() {
         if (!cancelled) setObservations(res.observations ?? []);
       } catch (err) {
         if (!cancelled) {
+          setObservations([]);
+          setSelected(null);
           setError(
             err instanceof Error ? err.message : "Failed to load observations",
           );
@@ -79,7 +82,7 @@ export default function ObservationsPage() {
     return () => {
       cancelled = true;
     };
-  }, [query, resourceId, selectedLabel, skip, limit]);
+  }, [query, resourceId, selectedLabel, skip, limit, reloadCount]);
 
   return (
     <Workbench
@@ -131,7 +134,16 @@ export default function ObservationsPage() {
           </FilterBar>
           {error && (
             <Alert variant="danger" title="Failed to load">
-              {error}
+              <p>{error}</p>
+              <Button
+                type="button"
+                variant="secondary"
+                size="small"
+                onClick={() => setReloadCount((c) => c + 1)}
+                className="mt-2"
+              >
+                Retry
+              </Button>
             </Alert>
           )}
         </div>
@@ -149,11 +161,51 @@ export default function ObservationsPage() {
     >
       <div className="flex min-h-full flex-col">
         {loading ? (
-          <p className="p-6 text-lumen-muted-foreground">Loading…</p>
+          <p role="status" aria-busy="true" className="p-6 text-lumen-muted-foreground">Loading…</p>
         ) : observations.length === 0 ? (
-          <div className="p-6">
-            <EmptyState title="No observations" />
-          </div>
+          error ? null : (
+            <div className="p-6">
+              {skip > 0 ? (
+                <EmptyState
+                  title="No observations on this page"
+                  description="There are no more observations to show."
+                >
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="small"
+                    onClick={() => setSkip(0)}
+                  >
+                    Back to first page
+                  </Button>
+                </EmptyState>
+              ) : query || resourceId || selectedLabel ? (
+                <EmptyState
+                  title="No observations match these filters"
+                  description="Try a different search, resource or label."
+                >
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="small"
+                    onClick={() => {
+                      setQuery("");
+                      setResourceId("");
+                      setSelectedLabel("");
+                      setSkip(0);
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                </EmptyState>
+              ) : (
+                <EmptyState
+                  title="No observations yet"
+                  description="Observations attached to memory resources will appear here."
+                />
+              )}
+            </div>
+          )
         ) : (
           <ResourceList className="divide-y divide-lumen-border">
             {observations.map((obs) => {
