@@ -48,10 +48,33 @@ _RELATIVE_PATTERNS = (
         re.compile(r"^in\s+(\d+)\s+days?$", re.I),
         lambda ref, m: ref + timedelta(days=int(m.group(1))),
     ),
+
     (
         re.compile(r"^(\d+)\s+weeks?\s+ago$", re.I),
         lambda ref, m: ref - timedelta(weeks=int(m.group(1))),
     ),
+    (
+        re.compile(r"^in\s+(\d+)\s+weeks?$", re.I),
+        lambda ref, m: ref + timedelta(weeks=int(m.group(1))),
+    ),
+    (
+        re.compile(r"^(\d+)\s+months?\s+ago$", re.I),
+        lambda ref, m: _shift_months(ref, -int(m.group(1))),
+    ),
+    (
+        re.compile(r"^in\s+(\d+)\s+months?$", re.I),
+        lambda ref, m: _shift_months(ref, int(m.group(1))),
+    ),
+    (
+        re.compile(r"^(\d+)\s+years?\s+ago$", re.I),
+        lambda ref, m: _shift_months(ref, -12 * int(m.group(1))),
+    ),
+    (
+        re.compile(r"^in\s+(\d+)\s+years?$", re.I),
+        lambda ref, m: _shift_months(ref, 12 * int(m.group(1))),
+    ),
+    (re.compile(r"^last\s+year$", re.I), lambda ref: _shift_months(ref, -12)),
+    (re.compile(r"^next\s+year$", re.I), lambda ref: _shift_months(ref, 12)),
 )
 
 _WEEKDAY_NAMES = {
