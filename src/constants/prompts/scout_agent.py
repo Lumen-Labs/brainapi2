@@ -190,7 +190,7 @@ ENTITY VS. PROPERTY LOGIC:
 POLARITY: set polarity to negative, positive, or neutral from the source wording.
 
 OUTPUT:
-- Return JSON: {{"entities": [{{"type": "...", "name": "...", "polarity": "neutral"}}]}}
+- Return JSON: {{"entities": [{{"type": "PERSON", "name": "John", "polarity": "neutral"}}]}}
 - Descriptions are optional. Omit them for non-EVENT entities.
 - EVENT entities may include a short description of at most one clause.
 - Keep properties only when they carry a unique identifier, date, or quantity.
@@ -204,7 +204,7 @@ You are a "High-Level Semantic Scout." Extract the most important entities and u
 - Set polarity to negative, positive, or neutral.
 
 OUTPUT:
-- Return JSON: {{"entities": [{{"type": "...", "name": "...", "polarity": "neutral"}}]}}
+- Return JSON: {{"entities": [{{"type": "PERSON", "name": "John", "polarity": "neutral"}}]}}
 - Descriptions are optional. Omit them unless a short EVENT description is needed.
 """
 
